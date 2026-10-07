@@ -34,6 +34,12 @@ Every PR that adds or modifies a workflow or composite action must satisfy all o
     docs/gate-policy.md (secret scanners and correctness linters are exempt there). Tools without a
     native threshold use the shared severity-gate composite; tools with levels map
     them inside the composite. Never add a second severity input under another name.
+
+[ ] External threat intelligence (IOC lists, exploit scores, exploited-CVE catalogues)
+    is read from the daily mirror through the threat-feeds composite, never fetched
+    live from the feed host. The mirror job is the only path to those hosts
+    (docs/threat-feeds.md). Per-package lookups (deps.dev, OSV) are queries, not
+    feeds, and are allowlisted for their own job.
 ```
 
 ## Local setup
