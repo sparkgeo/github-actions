@@ -20,7 +20,7 @@ gate, across all tools and all teams.
 uses that word natively. New workflows must not introduce other aliases.
 
 Defaults: `critical` for osv-scanner (`dep-scan-app.yml`) and the shared
-`severity-gate`; `high` for `dependency-review` (`license-scan.yml`) and for
+`severity-gate`; `high` for `dependency-review` (`license-scan.yml`), checkov (`iac-scan.yml`) and
 tflint (`lint-iac.yml`), whose findings are configuration errors rather than
 CVEs. A consuming repo tightens by passing a lower value.
 
@@ -82,6 +82,7 @@ findings file the gate cannot read fails the job rather than passing it.
 | Workflow / composite | Native gate | How the vocabulary is applied |
 |---|---|---|
 | `dep-scan-app.yml` / `osv-scanner` | no | `severity-gate`, format `osv-json` |
+| `iac-scan.yml` / `checkov` | no severities without a Prisma Cloud API key | every finding counts as `high`: `high`, `medium`, `low` block on any finding; `critical` and `none` never block |
 | `lint-iac.yml` / `tflint` | `--minimum-failure-severity` | mapped in the composite; `minimum-failure-severity` input kept as a deprecated alias |
 | `dependency-review` | `fail-on-severity` + `vulnerability-check` | `medium` → `moderate`; `none` → `vulnerability-check: false`, which turns vulnerability reporting off (upstream has no report-only mode that keeps the licence gate blocking); the licence check still runs |
 | `secrets-precommit.yml`, `secrets-scan.yml` | n/a | not configurable, see above |

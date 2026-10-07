@@ -19,7 +19,7 @@ This is enforced at: **Org Settings → Actions → General → Allow selected a
 | `useblacksmith/checkout` | Blacksmith | `25227e61` (v1.8.1) | every workflow (replaces `actions/checkout`) | Fork of `actions/checkout` that reuses a git mirror on a Blacksmith sticky disk. Receives `github.token` (checkout default) and keeps a copy of the repository on Blacksmith storage, evicted after 7 days unused. `lint-app.yml` sets `dissociate: true` so the MegaLinter container does not depend on the mirror | 2026-10-27 |
 | `actions/upload-artifact` | GitHub (org-owned) | `043fb46d` (v7.0.1) | `scorecard` | Upload SARIF as retained artifact | 2026-05-21 |
 | `actions/dependency-review-action` | GitHub (org-owned) | `a1d282b3` (v5.0.0) | `dependency-review` | Block PRs with vulnerable/denied-license deps | 2026-05-21 |
-| `github/codeql-action/upload-sarif` | GitHub (org-owned) | `6f2ac81f` (v4.39.0) | `scorecard`, `zizmor`, `trufflehog`, `osv-scanner`, `lint-app.yml` | Upload SARIF to GitHub Security tab | 2026-05-21 |
+| `github/codeql-action/upload-sarif` | GitHub (org-owned) | `6f2ac81f` (v4.39.0) | `scorecard`, `zizmor`, `trufflehog`, `osv-scanner`, `checkov`, `lint-app.yml` | Upload SARIF to GitHub Security tab | 2026-05-21 |
 | `ossf/scorecard-action` | OpenSSF | `4eaacf05` (v2.4.3) | `scorecard` | OpenSSF Scorecard supply-chain checks | 2026-05-21 |
 | `reviewdog/action-actionlint` | reviewdog | `6fb7acc9` (v1.72.0) | `github-actionlint` | Actionlint via reviewdog; posts workflow annotations | 2026-05-21 |
 | `zizmorcore/zizmor-action` | zizmorcore | `5f14fd08` (v0.5.6) | `zizmor` | Zizmor static security analysis; uploads SARIF | 2026-05-21 |
@@ -74,6 +74,7 @@ These are not GitHub Actions (no `uses:` reference) so the org allowlist does no
 | `tflint` | `tflint` composite action, `lint-iac.yml` | `v0.63.1` | Binary downloaded from the GitHub release and **verified against the published SHA-256 checksum** before use. The `terraform-linters/setup-tflint` Action is avoided to keep the supply chain to a single checksum-verified download. Plugin rule sets are pinned in each consuming repo's `.tflint.hcl`. | 2026-06-23 |
 | `kubeconform` | `kubeconform` composite action, `lint-helm.yml` | `v0.8.0` | Binary downloaded from the GitHub release and **verified against the published SHA-256 checksum** before use. helm and kustomize are preinstalled on GitHub-hosted runners. | 2026-06-23 |
 | `osv-scanner` | `osv-scanner` composite action, `dep-scan-app.yml` | `v2.4.0` | Binary downloaded from the GitHub release and **verified against the published SHA-256 checksum** before use. Queries `osv.dev` / `deps.dev` at scan time — sends package names, versions, and file hashes (no source code). The composite has no offline mode; a repository that cannot send this metadata should not use this gate. | 2026-07-16 |
+| `checkov` | `checkov` composite action, `iac-scan.yml` | `3.3.25` | Binary (`checkov_linux_X86_64.zip`) downloaded from the GitHub release and **verified against a sha256 recorded in the action** (the project publishes no checksum file). x86_64 only. Scans locally; no Prisma Cloud API key, so nothing is sent to Bridgecrew. | 2026-12-06 |
 
 When bumping a version, update it in all locations listed above and re-confirm the checksum download path.
 
