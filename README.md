@@ -44,6 +44,7 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | Test (Node) | [`test-node.yml`](.github/workflows/test-node.yml) | `workflow_call` | Reusable vitest / jest gate with the same contract. See [Test (Node)](#test-node) |
 | Test (Go) | [`test-go.yml`](.github/workflows/test-go.yml) | `workflow_call` | Reusable `go test -race` gate with the same contract. See [Test (Go)](#test-go) |
 | K8s Policy | [`k8s-policy.yml`](.github/workflows/k8s-policy.yml) | `workflow_call` | Reusable conftest gate — renders Helm charts / Kustomize overlays and enforces Sparkgeo org policy (approved registries, pinned images, resource requests/limits, non-root, no privileged) with the bundled Rego, plus the [tagging standard](#tagging-standard) as required labels (`require-tags`); blocks on `fail-on-severity` (a deny is `high`, a warn `medium`), on a render failure, or when nothing was found; outputs `deny-count`, `warn-count`; `runs-on` defaults to Blacksmith x64 (x64 or arm64); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#77) |
+| Container Lint | [`container-lint.yml`](.github/workflows/container-lint.yml) | `workflow_call` | Reusable hadolint gate — Dockerfile best practices and shellcheck on `RUN`, inline PR annotations, SARIF to Security tab; blocks on `fail-on-severity` and on any base image not pinned by digest |
 
 ## Composite Actions
 
@@ -80,6 +81,7 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | Go Test Coverage Gate | [`go-test`](.github/actions/go-test/action.yml) | Runs `go test -race -json -covermode=atomic -coverprofile`; fails on test failures or statement coverage below the threshold. Inline annotations at the failing `_test.go:N` line, counts and coverage in the step summary, JUnit (converted from the JSON stream) + coverprofile kept as an artifact. Module/build cache keyed on `go.sum` | `working-directory` (default: `.`), `go-version` (default: `""` — `go.mod`), `coverage-threshold` (default: `80`; `0` disables), `packages` (default: `./...`), `extra-args` (default: `""`), `race` (default: `true`), `artifact-name` (default: `go-test-results`) |
 | Playwright E2E | [`playwright`](.github/actions/playwright/action.yml) | Runs `playwright test` with the `github`, `junit` and `blob` reporters: annotations per failure, counts in the summary and as outputs, HTML report, traces and videos uploaded on failure. Node and package manager from the lockfile; browsers cached on the installed `@playwright/test` version | `working-directory` (default: `.`), `target-url` (`BASE_URL`), `project`, `browsers` (default: `chromium`), `shard-index`/`shard-total`, `extra-args`, `node-version`, `install-command`, `pnpm-version`, `artifact-name` (default: `playwright`). Outputs: `tests-total`, `tests-failed`, `tests-skipped`, `playwright-version`, `out` |
 | K8s Policy | [`k8s-policy`](.github/actions/k8s-policy/action.yml) | Renders Helm charts / Kustomize overlays and evaluates them with conftest against the bundled org policy set ([`policies/`](.github/actions/k8s-policy/policies)); error annotations + job summary per violation. Installs a checksum-verified conftest binary | `version` (default: `0.71.1`), `charts-dir` (default: `charts`), `kustomize-dir` (default: `""`), `policy-path` (default: `""`), `data-path` (default: `""`), `fail-on-severity` (default: `high`), `require-tags` (default: `true`). Outputs `deny-count`, `warn-count`. x64 and arm64 |
+| Hadolint | [`hadolint`](.github/actions/hadolint/action.yml) | Dockerfile lint (hadolint rules, CIS practices, shellcheck on `RUN`) plus a digest-pin check on every `FROM`; annotations + SARIF; gate per `fail-on-severity`. Installs a checksum-verified hadolint binary | `version` (default: `2.15.1`), `dockerfile-pattern` (default: `**/Dockerfile*,**/*.dockerfile`), `fail-on-severity` (default: `high`), `ignore-rules` (default: `""`), `require-digest-pin` (default: `true`), `sarif-upload` (default: `true`) |
 | Infracost | [`infracost`](.github/actions/infracost/action.yml) | Checksum-verified Infracost with `breakdown`, `diff` (plus the `gate.py` threshold gate) and `comment` modes over per-stack plan JSON; `plan.sh` and `mkconfig.sh` next to it produce the plans and the config file | `mode` (required), `api-key`, `stacks-file`, `plans-dir`, `usage-file`, `compare-to`, `out-file`, `max-monthly-increase` (default: `0`), `max-percent-increase` (default: `0`), `pull-request`, `github-token`, `version` (default: `0.10.46`) |
 | Verification Map | [`verify-map`](.github/actions/verify-map/action.yml) | Validates `verify.yml` with jsonschema, maps the changed files, checks the PR body table, writes `verify-map.json` | `map-path` (default: `verify.yml`), `high-risk-globs`, `changed-list`, `pr-body-path`, `require-table` (default: `false`), `strict-high-risk` (default: `false`), `output-path` |
 | Threat Feeds | [`threat-feeds`](.github/actions/threat-feeds/action.yml) | Downloads the daily threat-intelligence snapshot from this repo's releases, checks each file against `SHA256SUMS` and the envelope `schema_version`, warns when stale, caches per snapshot; exposes `feeds-dir` with one JSON per feed. GitHub is the only egress | `feeds` (default: `kev,epss,feodo`), `ref` (default: `latest`), `repository` (default: `sparkgeo/github-actions`), `token` (default: `github.token`), `max-age-days` (default: `3`) |
@@ -586,6 +588,52 @@ The PR-stage gate for Helm charts and Kustomize overlays. For each chart under `
 Findings are emitted as job-level error annotations naming the failing chart/overlay — rendered manifests have no source-line mapping, so inline annotations aren't possible.
 
 For the local fast-feedback stage, copy [`examples/helm.pre-commit-config.yaml`](examples/helm.pre-commit-config.yaml) to your repo root as `.pre-commit-config.yaml` (`helm lint`) and gate it in CI with `lint-precommit.yml`.
+
+### Container Lint (hadolint)
+
+The pre-build gate for Dockerfiles. [hadolint](https://github.com/hadolint/hadolint) parses the Dockerfile into an AST and checks it against Docker best practices and the CIS Docker Benchmark, running shellcheck on every `RUN` line. No image build and no Docker daemon, so it is fast enough for pre-commit. The composite adds one check hadolint does not have: every `FROM` must be pinned by digest.
+
+```yaml
+# .github/workflows/container-lint.yml  (in each consuming repo)
+name: Container Lint
+on: [pull_request]
+jobs:
+  hadolint:
+    uses: sparkgeo/github-actions/.github/workflows/container-lint.yml@<SHA>
+    permissions:
+      contents: read
+      security-events: write   # required for SARIF upload
+    with:
+      actions-ref: <SHA>
+      fail-on-severity: high   # default: hadolint 'error'; 'medium' adds warnings such as DL3007 (:latest)
+```
+
+**Severity.** `high` blocks on hadolint `error` findings, `medium` on `warning` (this is where `DL3007` `:latest` and `DL3013` unpinned `pip install` live), `low` on `info`/`style`, `none` reports only.
+
+**Digest pinning.** Independent of severity: with `require-digest-pin: true` (default) any `FROM` that is not `image:tag@sha256:…` fails the job. Stage aliases (`FROM build`), `scratch`, `--platform=` flags, and `FROM ${ARG}` with an in-file `ARG` default are handled. Renovate keeps the digests current (#86). Prefer `cgr.dev/chainguard/*` (Wolfi) base images.
+
+```dockerfile
+FROM cgr.dev/chainguard/python:latest@sha256:<digest> AS build
+```
+
+**Suppressing a rule.** Inline, above the instruction, with a reason in a comment; `ignore-rules` disables a rule for the whole run and should be rare:
+
+```dockerfile
+# Build tool only; version floats with the base image on purpose.
+# hadolint ignore=DL3008
+RUN apt-get install -y make
+```
+
+**Pre-commit hook.** Same tool locally; the digest check runs only in CI.
+
+```yaml
+repos:
+  - repo: https://github.com/hadolint/hadolint
+    rev: v2.15.1
+    hooks:
+      - id: hadolint-docker
+        args: [--failure-threshold, error]
+```
 
 ### K8s Policy (conftest)
 
