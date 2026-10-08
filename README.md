@@ -21,6 +21,7 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | Lint Helm | [`lint-helm.yml`](.github/workflows/lint-helm.yml) | `workflow_call` | Reusable kubeconform gate — renders Helm charts / Kustomize overlays and validates against Kubernetes API schemas; blocks on schema errors |
 | Dependency Scan (App) | [`dep-scan-app.yml`](.github/workflows/dep-scan-app.yml) | `workflow_call` | Reusable osv-scanner gate — scans all lockfiles against the OSV database; blocks on `fail-on-severity` and, with `fail-on-malicious` (default `true`), on any `MAL-*` advisory; SARIF to Security tab; `runs-on` defaults to Blacksmith x64 (#5) |
 | SBOM Generate | [`sbom-generate.yml`](.github/workflows/sbom-generate.yml) | `workflow_call` | Reusable syft build step — generates CycloneDX and SPDX SBOMs, uploads them as a workflow artefact, attaches them to the GitHub release on `release` events; `runs-on` defaults to Blacksmith x64 (#62) |
+| SBOM Scan | [`sbom-scan.yml`](.github/workflows/sbom-scan.yml) | `workflow_call` | Reusable grype gate — downloads the SBOM artefact, matches it against the vulnerability database, blocks at or above `fail-on-severity` via the shared severity gate, uploads SARIF to the Security tab; `runs-on` defaults to Blacksmith x64 (#63) |
 
 ## Composite Actions
 
@@ -49,6 +50,7 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | OSV-Scanner | [`osv-scanner`](.github/actions/osv-scanner/action.yml) | Scans lockfiles against the OSV database; job-level annotations + SARIF; fails at/above the CVSS threshold. Installs a checksum-verified osv-scanner binary (x64 or arm64) | `version` (default: `2.4.0`), `directory` (default: `.`), `fail-on-severity` (default: `critical`), `fail-on-malicious` (default: `true`), `sarif-upload` (default: `true`) |
 | Severity Gate | [`severity-gate`](.github/actions/severity-gate/action.yml) | Shared pass/fail gate for scanners without a native threshold: reads a findings file, annotates per package, outputs `max-score`/`max-severity`, fails at/above `fail-on-severity`; for `osv-json`, any OpenSSF malicious-package (`MAL-*`) advisory fails unless `fail-on-malicious` is `false`. Vocabulary in [docs/gate-policy.md](docs/gate-policy.md) | `findings-file` (required), `format` (default: `osv-json`), `fail-on-severity` (default: `critical`), `fail-on-malicious` (default: `true`) |
 | Syft SBOM | [`syft`](.github/actions/syft/action.yml) | Generates a Software Bill of Materials (CycloneDX JSON, SPDX JSON) from a directory or an image reference; writes `sbom/sbom.cyclonedx.json` and `sbom/sbom.spdx.json`. Installs a checksum-verified syft binary (x64 or arm64) | `version` (default: `1.54.1`), `target` (default: `.`), `formats` (default: `cyclonedx-json,spdx-json`), `output-dir` (default: `sbom`) |
+| Grype SBOM Scan | [`grype`](.github/actions/grype/action.yml) | Matches an SBOM file against the grype vulnerability database; the shared `severity-gate` annotates each affected package and blocks at or above `fail-on-severity`; uploads SARIF. Installs a checksum-verified grype binary (x64 or arm64) | `version` (default: `0.122.1`), `sbom` (default: `sbom/sbom.cyclonedx.json`), `fail-on-severity` (default: `critical`), `only-fixed` (default: `false`), `sarif-upload` (default: `true`) |
 
 ### GitHub Actionlint
 
@@ -465,7 +467,7 @@ jobs:
 `fail-on-severity` maps to CVSS: `critical` ≥ 9.0, `high` ≥ 7.0, `medium` ≥ 4.0, `low` ≥ 0.1, `none` never fails. Same vocabulary on every scanner in this repo: [docs/gate-policy.md](docs/gate-policy.md). An advisory group with no CVSS score is scored from a severity label on any of its advisories (GitHub advisories carry one), at the threshold the label names: `CRITICAL` 9.0, `HIGH` 7.0, `MODERATE` 4.0, `LOW` 0.1. A group with neither (for example a `GO-*` advisory with no GitHub alias) cannot be gated by severity: its warning says to review it by hand. On a private repo with no GitHub Code Security license, set `sarif-upload: false` (findings still appear as job annotations and in the log).
 ### SBOM Generate (syft)
 
-The build-stage inventory. [syft](https://github.com/anchore/syft) scans a source directory (lockfiles, vendored packages) or a container image reference and writes one SBOM per format: `sbom/sbom.cyclonedx.json` and `sbom/sbom.spdx.json`. The workflow uploads the directory as a workflow artefact (`sbom` by default) on every run and, on a `release` event, attaches the files to that release as assets. The planned grype gate (issue #63) will scan this artefact, so the inventory that is published is the one that was scanned.
+The build-stage inventory. [syft](https://github.com/anchore/syft) scans a source directory (lockfiles, vendored packages) or a container image reference and writes one SBOM per format: `sbom/sbom.cyclonedx.json` and `sbom/sbom.spdx.json`. The workflow uploads the directory as a workflow artefact (`sbom` by default) on every run and, on a `release` event, attaches the files to that release as assets. [SBOM Scan](#sbom-scan-grype) scans this artefact, so the inventory that is published is the one that was scanned.
 
 ```yaml
 # .github/workflows/release.yml
@@ -490,6 +492,29 @@ On `pull_request` (or any non-release trigger) call it from a separate job with 
 For an image target the runner pulls from the registry directly. `sbom-generate.yml` runs in its own job, so a login in your workflow does not reach it: it scans directories and public images only. For a private image, run the `syft` composite in your own job after `docker login` (or set `SYFT_REGISTRY_AUTH_*` in that job). Scanning a directory needs no credentials. Package counts per file are written to the job summary.
 
 The attach job runs on `release` events only. A release created with `GITHUB_TOKEN` (release-please, semantic-release, `gh release create` in a workflow) does not start `release` workflows, so nothing is attached; the artefact is still uploaded on whatever trigger called the workflow.
+
+### SBOM Scan (grype)
+
+The PR/CI counterpart to SBOM Generate. [grype](https://github.com/anchore/grype) matches the SBOM artefact against its vulnerability database, so the inventory that is published is the one that was checked. The JSON results go to the shared [severity gate](docs/gate-policy.md) (format `grype-json`): one annotation per affected package, an `error` at or above `fail-on-severity` (which fails the job), else a `warning`. Every match goes to the Security tab as SARIF (category `grype`).
+
+```yaml
+# .github/workflows/release.yml (add to the same file as the sbom job)
+  sbom-scan:
+    needs: sbom
+    uses: sparkgeo/github-actions/.github/workflows/sbom-scan.yml@<SHA>
+    permissions:
+      contents: read
+      security-events: write   # SARIF upload; drop when sarif-upload is false
+    with:
+      actions-ref: <SHA>
+      sbom-artifact: sbom              # default; must match sbom-generate's artifact-name
+      sbom-file: sbom.cyclonedx.json   # default
+      fail-on-severity: critical       # default
+      only-fixed: false                # true ignores matches with no fix yet
+      runs-on: blacksmith-2vcpu-ubuntu-2404   # default; x64 or arm64
+```
+
+`fail-on-severity` takes `critical`, `high`, `medium`, `low` or `none`, as in every gate here ([gate policy](docs/gate-policy.md)): `critical` enforces the 48 h SLA row in CI, `high` adds the 7 d row, and so on. A match scores its highest CVSS base score; with none, grype's severity label stands in (Critical 9.0, High 7.0, Medium 4.0, Low 0.1). `Negligible` and `Unknown` matches score 0, are reported for review by hand and never block.
 
 ## Consuming repo CI setup
 

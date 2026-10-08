@@ -57,7 +57,7 @@ control *what counts as a finding*, not how severe it is:
 
 Tools with a native threshold (`actions/dependency-review-action`, tflint) get
 the canonical value translated inside their composite. Tools with no native
-gate (osv-scanner today; grype and trivy when added) hand their findings file to
+gate (osv-scanner, grype; trivy when added) hand their findings file to
 the shared `severity-gate` gate, which emits one annotation per affected
 package (titled with the scanner's name) and applies the table above. The
 `severity-gate` composite also exposes `max-score`, `max-severity` and
@@ -82,6 +82,7 @@ findings file the gate cannot read fails the job rather than passing it.
 | Workflow / composite | Native gate | How the vocabulary is applied |
 |---|---|---|
 | `dep-scan-app.yml` / `osv-scanner` | no | `severity-gate`, format `osv-json` |
+| `sbom-scan.yml` / `grype` | yes, but labels only | `severity-gate`, format `grype-json`: highest CVSS base score per match, else grype's label (Critical 9.0, High 7.0, Medium 4.0, Low 0.1; Negligible and Unknown 0) |
 | `iac-scan.yml` / `checkov` | no severities without a Prisma Cloud API key | every finding counts as `high`: `high`, `medium`, `low` block on any finding; `critical` and `none` never block. Unparsable files block like a finding |
 | `lint-iac.yml` / `tflint` | `--minimum-failure-severity` | mapped in the composite; `minimum-failure-severity` input kept as a deprecated alias |
 | `dependency-review` | `fail-on-severity` + `vulnerability-check` | `medium` → `moderate`; `none` → `vulnerability-check: false`, which turns vulnerability reporting off (upstream has no report-only mode that keeps the licence gate blocking); the licence check still runs |

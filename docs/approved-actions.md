@@ -17,10 +17,10 @@ This is enforced at: **Org Settings → Actions → General → Allow selected a
 | Action | Publisher | Current pinned version | Used in | Purpose | Review date |
 |---|---|---|---|---|---|
 | `useblacksmith/checkout` | Blacksmith | `25227e61` (v1.8.1) | every workflow (replaces `actions/checkout`) | Fork of `actions/checkout` that reuses a git mirror on a Blacksmith sticky disk. Receives `github.token` (checkout default) and keeps a copy of the repository on Blacksmith storage, evicted after 7 days unused. `lint-app.yml` sets `dissociate: true` so the MegaLinter container does not depend on the mirror | 2026-10-27 |
-| `actions/download-artifact` | GitHub (org-owned) | `9000827c` (v8.0.2) | `sbom-generate.yml` | Fetch the SBOM artefact in the release-attach job | 2026-12-06 |
+| `actions/download-artifact` | GitHub (org-owned) | `9000827c` (v8.0.2) | `sbom-generate.yml`, `sbom-scan.yml`, `ci.yml` | Fetch the SBOM artefact (release-attach job, grype scan) | 2026-12-06 |
 | `actions/upload-artifact` | GitHub (org-owned) | `cf430e03` (v7.0.2) | `scorecard`, `sbom-generate.yml`, `ci.yml` | Upload SARIF and SBOM files as retained artifacts | 2026-12-06 |
 | `actions/dependency-review-action` | GitHub (org-owned) | `a1d282b3` (v5.0.0) | `dependency-review` | Block PRs with vulnerable/denied-license deps | 2026-05-21 |
-| `github/codeql-action/upload-sarif` | GitHub (org-owned) | `6f2ac81f` (v4.39.0) | `scorecard`, `zizmor`, `trufflehog`, `osv-scanner`, `checkov`, `lint-app.yml` | Upload SARIF to GitHub Security tab | 2026-05-21 |
+| `github/codeql-action/upload-sarif` | GitHub (org-owned) | `6f2ac81f` (v4.39.0) | `scorecard`, `zizmor`, `trufflehog`, `osv-scanner`, `checkov`, `grype`, `lint-app.yml` | Upload SARIF to GitHub Security tab | 2026-05-21 |
 | `ossf/scorecard-action` | OpenSSF | `4eaacf05` (v2.4.3) | `scorecard` | OpenSSF Scorecard supply-chain checks | 2026-05-21 |
 | `reviewdog/action-actionlint` | reviewdog | `6fb7acc9` (v1.72.0) | `github-actionlint` | Actionlint via reviewdog; posts workflow annotations | 2026-05-21 |
 | `zizmorcore/zizmor-action` | zizmorcore | `5f14fd08` (v0.5.6) | `zizmor` | Zizmor static security analysis; uploads SARIF | 2026-05-21 |
@@ -77,6 +77,7 @@ These are not GitHub Actions (no `uses:` reference) so the org allowlist does no
 | `osv-scanner` | `osv-scanner` composite action, `dep-scan-app.yml` | `v2.4.0` | Binary downloaded from the GitHub release and **verified against the published SHA-256 checksum** before use. Queries `osv.dev` / `deps.dev` at scan time — sends package names, versions, and file hashes (no source code). The composite has no offline mode; a repository that cannot send this metadata should not use this gate. | 2026-07-16 |
 | `checkov` | `checkov` composite action, `iac-scan.yml` | `3.3.25` | Binary (`checkov_linux_X86_64.zip`) downloaded from the GitHub release and **verified against a sha256 recorded in the action** (the project publishes no checksum file). x86_64 only. Scans locally: no Prisma Cloud API key, `--skip-download` (no Prisma Cloud guide lookup, so no guide links in results) and `CKV_SKIP_PACKAGE_UPDATE_CHECK` (no PyPI version check). No telemetry. | 2026-12-06 |
 | `syft` | `syft` composite action, `sbom-generate.yml`, `ci.yml` | `v1.54.1` | Binary (amd64 or arm64 from `RUNNER_ARCH`) downloaded from the GitHub release and **verified against the published SHA-256 checksum** before use. `SYFT_CHECK_FOR_APP_UPDATE=false`: no update check. Image targets are pulled from their registry. | 2026-12-06 |
+| `grype` | `grype` composite action, `sbom-scan.yml`, `ci.yml` | `v0.122.1` | Binary (amd64 or arm64 from `RUNNER_ARCH`) downloaded from the GitHub release and **verified against the published SHA-256 checksum** before use. `GRYPE_CHECK_FOR_APP_UPDATE=false`: no update check. Downloads the grype vulnerability database at scan time (sends no package data). | 2026-12-06 |
 
 When bumping a version, update it in all locations listed above and re-confirm the checksum download path.
 

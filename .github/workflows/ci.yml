@@ -374,6 +374,57 @@ jobs:
       artifact-name: sbom-generate
       attach-to-release: false
 
+  # Match each SBOM from the sbom job against the grype database at the
+  # critical threshold. The gate itself is tested in the severity-gate job.
+  sbom-scan:
+    name: SBOM Scan (${{ matrix.arch }})
+    needs: sbom
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, runner: blacksmith-2vcpu-ubuntu-2404}
+          - {arch: arm64, runner: blacksmith-2vcpu-ubuntu-2404-arm}
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      security-events: write  # SARIF upload to the Security tab
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Download SBOM artefact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: sbom-${{ matrix.arch }}
+          path: ${{ runner.temp }}/sbom
+
+      - uses: ./.github/actions/grype
+        with:
+          sbom: ${{ runner.temp }}/sbom/sbom.cyclonedx.json
+          fail-on-severity: critical
+          # One upload per commit and category; the arm64 leg only checks the binary.
+          sarif-upload: ${{ matrix.arch == 'x64' }}
+
+  # sbom-scan.yml as consumers call it, on the artefact from sbom-generate.
+  sbom-scan-workflow:
+    name: SBOM Scan Workflow
+    if: github.event_name == 'pull_request'
+    needs: sbom-generate
+    permissions:
+      contents: read
+    uses: ./.github/workflows/sbom-scan.yml
+    with:
+      actions-ref: ${{ github.event.pull_request.head.sha }}
+      sbom-artifact: sbom-generate
+      sarif-upload: false
+
   # Security-scan workflow and action YAML files with zizmor.
   zizmor:
     name: Zizmor

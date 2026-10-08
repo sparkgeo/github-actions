@@ -10,12 +10,13 @@ description: |
 
   Formats:
     osv-json   output of `osv-scanner scan --format json`
+    grype-json output of `grype -o json`
 inputs:
   findings-file:
     description: "Path to the findings file."
     required: true
   format:
-    description: "Findings format: osv-json"
+    description: "Findings format: osv-json or grype-json"
     default: "osv-json"
   fail-on-severity:
     description: "Lowest severity that fails the job: critical, high, medium, low, or none."

@@ -33,6 +33,13 @@ osv-node-cvss-8.1.json|osv-json|high|1|high
 osv-node-cvss-8.1.json|osv-json|moderate|1|high
 osv-node-cvss-8.1.json|osv-json|bogus|1|
 osv-node-cvss-8.1.json|unknown-format|high|1|
+grype-empty.json|grype-json|low|0|none
+grype-vuln.json|grype-json|critical|0|high
+grype-vuln.json|grype-json|high|1|high
+grype-vuln.json|grype-json|medium|1|high
+grype-vuln.json|grype-json|none|0|high
+grype-label-only.json|grype-json|critical|1|critical
+osv-python-cvss-8.9.json|grype-json|low|1|
 CASES
 echo "$fails failure(s)"
 exit "$fails"
