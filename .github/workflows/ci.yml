@@ -1286,6 +1286,9 @@ jobs:
         with:
           base-ref: ${{ github.event_name == 'push' && github.event.before || '' }}
           head-ref: ${{ github.event_name == 'push' && github.sha || '' }}
+          # MPL-2.0 tool run in CI, never redistributed (also used by the
+          # terramate-opentofu-setup composite).
+          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu
 
   # Unit and drift checks for the licence gate scripts (#69): the allowlist
   # resolution, the no-licence denial, and the doc and hook lists.
