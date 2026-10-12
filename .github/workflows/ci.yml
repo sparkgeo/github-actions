@@ -1402,6 +1402,67 @@ jobs:
           [ -f "${CACHE}/PYPI/requests@2.34.2.json" ] || { echo "::error title=dependency-reputation::cache entry not written"; exit 1; }
           cat report.md
 
+  # Asset inventory (#115): parser, renderer and diff fixtures, then the
+  # composite on the recorded plan and template fixtures. Real plan artefacts
+  # come from consuming repos; asset-inventory.yml is exercised there.
+  asset-inventory:
+    name: Asset Inventory
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Install check-jsonschema
+        run: python3 -m pip install --quiet --user check-jsonschema
+
+      - name: Parser, renderer and diff fixtures
+        run: tests/asset-inventory/run.sh
+
+      - name: Composite on the OpenTofu fixture
+        id: tofu
+        uses: ./.github/actions/asset-inventory
+        with:
+          stack: tofu
+          input-dir: tests/asset-inventory/fixtures/tofu
+          base-inventory: tests/asset-inventory/fixtures/base-inventory.json
+          output-dir: ${{ runner.temp }}/asset-inventory-tofu
+
+      - name: Composite on the CDK fixture
+        id: cdk
+        uses: ./.github/actions/asset-inventory
+        with:
+          stack: cdk
+          input-dir: tests/asset-inventory/fixtures/cdk/cdk.out
+          output-dir: ${{ runner.temp }}/asset-inventory-cdk
+
+      - name: Outputs and SVG
+        env:
+          TOFU_COUNT: ${{ steps.tofu.outputs.resource-count }}
+          TOFU_ADDED: ${{ steps.tofu.outputs.added-count }}
+          CDK_VIOLATIONS: ${{ steps.cdk.outputs.violation-count }}
+          DIR: ${{ runner.temp }}/asset-inventory-tofu
+        run: |
+          set -euo pipefail
+          [ "${TOFU_COUNT}" = "8" ] || { echo "::error title=asset-inventory::expected 8 tofu resources, got ${TOFU_COUNT}"; exit 1; }
+          [ "${TOFU_ADDED}" = "6" ] || { echo "::error title=asset-inventory::expected 6 added, got ${TOFU_ADDED}"; exit 1; }
+          [ "${CDK_VIOLATIONS}" = "2" ] || { echo "::error title=asset-inventory::expected 2 cdk violations, got ${CDK_VIOLATIONS}"; exit 1; }
+          grep -q '<svg' "${DIR}/inventory.svg"
+          ( cd "${DIR}" && sha256sum -c SHA256SUMS )
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: asset-inventory-fixtures
+          path: ${{ runner.temp }}/asset-inventory-tofu/
+
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
   # is its exit code, which needs continue-on-error + if:always; those are
