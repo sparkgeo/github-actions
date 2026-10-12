@@ -32,6 +32,14 @@ on:
           once your hooks/plugins are known to have arm64 builds.
         default: 'blacksmith-2vcpu-ubuntu-2404'
         type: string
+      require-tags:
+        description: 'Also enforce the Sparkgeo tagging standard (owner, project, environment, data-class) with the bundled tflint config'
+        default: true
+        type: boolean
+      tags-provider:
+        description: 'Bundled tagging config to run: aws or azurerm'
+        default: 'aws'
+        type: string
       actions-ref:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the tflint
@@ -82,3 +90,5 @@ jobs:
           directory: ${{ inputs.directory }}
           fail-on-severity: ${{ inputs.fail-on-severity }}
           minimum-failure-severity: ${{ inputs.minimum-failure-severity }}
+          require-tags: ${{ inputs.require-tags }}
+          tags-provider: ${{ inputs.tags-provider }}
