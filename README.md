@@ -19,6 +19,7 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | IOC Check | [`ioc-check.yml`](.github/workflows/ioc-check.yml) | `workflow_call` | Reusable gate — matches IPs, CIDRs, domains and URLs in IaC, container and dependency sources against the Feodo Tracker (default), ThreatFox and URLhaus C2 and malware feeds; advisory by default; changed files only on PRs, one updating PR comment; `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#110) |
 | Dependency Reputation | [`dependency-reputation.yml`](.github/workflows/dependency-reputation.yml) | `workflow_call` | Reusable gate — for every dependency added in a PR, asks deps.dev for OSV malicious-package advisories, the upstream OpenSSF Scorecard and release recency; blocks on `MAL-*` and on a score below `min-scorecard`; one updating PR comment |
 | Asset Inventory | [`asset-inventory.yml`](.github/workflows/asset-inventory.yml) | `workflow_call` | Reusable register — merges the `inventory.json` artefacts that plan jobs build with the `asset-inventory` composite, renders a tag-grouped diagram, diffs against the last published inventory on PRs and publishes a rolling `asset-inventory-latest` release on the default branch |
+| Asset Drift | [`asset-drift.yml`](.github/workflows/asset-drift.yml) | `workflow_call` | Reusable scheduled check — Steampipe reads every taggable resource of an AWS account through a read-only OIDC role and reports untagged, unmanaged (not in any repo's inventory) and orphaned (declared, absent) resources against the org register; tracking issue per account, artefacts kept 90 days |
 | Secrets Pre-commit | [`secrets-precommit.yml`](.github/workflows/secrets-precommit.yml) | `workflow_call` | Reusable Gitleaks gate — call from a consuming repo's PR workflow to block secrets in CI |
 | Secrets PR Scan | [`secrets-scan.yml`](.github/workflows/secrets-scan.yml) | `workflow_call` | Reusable TruffleHog gate — verifies matched credentials are live; hard-blocks on verified secrets; uploads SARIF to the Security tab |
 | Lint Pre-commit | [`lint-precommit.yml`](.github/workflows/lint-precommit.yml) | `workflow_call` | Reusable gate that runs the consuming repo's `.pre-commit-config.yaml` hooks in CI; language-agnostic; shared across app/IaC/Helm lint stages |
@@ -80,6 +81,7 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | Dependency Reputation | [`dependency-reputation`](.github/actions/dependency-reputation/action.yml) | Diffs changed lockfiles (npm, pnpm, yarn, `requirements*.txt`, poetry, uv, `go.sum`, `Cargo.lock`) against `base-sha` and checks each added `package@version` on deps.dev: `MAL-*` advisories, Scorecard score and checks, latest release; responses cached per package across runs | `base-sha`, `ecosystems` (default: `npm,pypi,go,cargo`), `min-scorecard` (default: `0`), `max-age-days` (default: `365`), `fail-on-malicious` (default: `true`), `fail-on-unmaintained` (default: `false`), `exclude`, `cache-dir` (default: `$RUNNER_TEMP/deps-dev-cache`), `output-dir` |
 | Asset Inventory | [`asset-inventory`](.github/actions/asset-inventory/action.yml) | One record per planned resource (id, type, stack, region, tags, missing required tags, source) from OpenTofu plan JSON or CDK templates, or a merge of earlier `inventory.json` files; Graphviz DOT and SVG (installs graphviz if missing) plus Mermaid grouped project, environment, owner; diff against a base inventory. Run it in the plan job. Never fails on findings | `stack` (required: `tofu`, `cdk` or `inventory`), `input-dir` (required), `required-tags`, `account`, `base-inventory`, `mermaid-max-nodes` (default: `60`), `svg` (default: `true`), `output-dir` |
 | Asset Register | [`asset-register`](.github/actions/asset-register/action.yml) | Org-wide register from every repo's `asset-inventory-latest` release (`inventory.json` checked against `SHA256SUMS`): `assets.json`, `owners.md`, `unowned.md` (tag violations or a `team-*` owner outside the team list), `data-classes.md`, Graphviz diagram, `SHA256SUMS`; flags inventories that lag their default branch, counts skipped repos. Run only in a private repo ([`docs/examples/asset-register-rollup.yml`](docs/examples/asset-register-rollup.yml)) | `org` + `token` (collect), `inventories-dir` (required), `teams-file` (default: bundled `policies/tags/teams.yml`, empty: team check off with a warning), `stale-days` (default: `7`), `svg` (default: `true`), `output-dir` (default: `register`) |
+| Steampipe | [`steampipe`](.github/actions/steampipe/action.yml) | Installs a checksum-verified Steampipe binary and pinned plugins, runs one SQL query against the live account with the ambient credentials and writes the JSON result; `drift.py` next to it compares `aws_tagging_resource` rows with the register | `version` (default: `2.4.7`), `plugins` (default: `aws@1.34.0`), `query` (empty installs only), `output-file` |
 
 ### GitHub Actionlint
 
@@ -1143,6 +1145,32 @@ python3 -I .github/actions/asset-inventory/inventory.py --stack tofu --input pla
 The [`asset-register`](.github/actions/asset-register/action.yml) composite builds the org-wide register from every repository's published inventory (issue #116): one `assets.json` with the repo attached to each record, `owners.md` (assets per owner, project, environment), `unowned.md` (tag violations, or a `team-*` owner missing from the team list), `data-classes.md` (confidential and restricted assets, for the storage-location inventory of the classification policy), `register.svg`, `summary.md` and `SHA256SUMS`. It runs daily from a **private** repo only, because the register names private repositories and where confidential data lives: copy [`docs/examples/asset-register-rollup.yml`](docs/examples/asset-register-rollup.yml). That workflow updates `asset-register-latest` in place, adds `asset-register-YYYY-MM-DD` (90 kept), and keeps one "Asset register: unowned or stale assets" issue open while any asset is unowned, any inventory lags its default branch or any repository was skipped.
 
 Reading private repositories needs a GitHub App with `contents: read` and `metadata: read` installed on the org, its key stored in an environment limited to the default branch. Nothing in the roll-up can write to a consuming repository. Format, ownership rule, staleness and how to clear each entry: [`docs/asset-inventory.md`](docs/asset-inventory.md#org-wide-register).
+
+### Asset Drift (Steampipe)
+
+IaC declares what should exist; the account shows what does. [`asset-drift.yml`](.github/workflows/asset-drift.yml) closes that gap on a schedule (issue #117): the `aws-oidc-auth` composite assumes a read-only role, the `steampipe` composite runs `select arn, name, region, account_id, tags from aws_tagging_resource` (every taggable resource through the Resource Groups Tagging API), the org register `assets.json` is downloaded from this repo's `asset-register-<ref>` release and checksum-verified, and `drift.py` produces three lists: **untagged** (live resources missing a required tag), **unmanaged** (live resources whose ARN name matches no register `identifier`) and **orphaned** (register records whose `identifier` matches no live ARN). Register records with no stated identifier (ids generated at apply time) are counted as unmatchable, not orphaned.
+
+```yaml
+# .github/workflows/asset-drift.yml in the consuming repo
+on:
+  schedule:
+    - cron: '0 7 * * 1-5'
+  workflow_dispatch:
+jobs:
+  drift:
+    permissions:
+      id-token: write   # OIDC
+      contents: read
+      issues: write     # tracking issue
+    uses: sparkgeo/github-actions/.github/workflows/asset-drift.yml@<SHA>
+    with:
+      actions-ref: <SHA>
+      role-arn: arn:aws:iam::123456789012:role/github-asset-drift
+```
+
+The role needs only `tag:GetResources`, `tag:GetTagKeys`, `tag:GetTagValues` and `sts:GetCallerIdentity`; policy and trust in [`docs/oidc-trust-policies.md`](docs/oidc-trust-policies.md). One issue per account ("Asset drift: account 123456789012") is opened or updated while any list is non-empty and closed by the next clean run; `drift.json`, the report and the raw query are kept 90 days in the `asset-drift-<account>` artefact.
+
+**Egress** for the Steampipe composite: `github.com`, `release-assets.githubusercontent.com` (binary and embedded Postgres), `hub.steampipe.io`, `ghcr.io`, `pkg-containers.githubusercontent.com` (plugins), plus the AWS API endpoints. **Other clouds:** the same shape works with the `gcp` and `azure` plugins over `gcp_project`/`azure_resource` tag columns; Turbot's `steampipe-mod-gcp-tags` and `steampipe-mod-azure-tags` carry the equivalent controls. The mods, including `steampipe-mod-aws-tags`, run under Powerpipe since Steampipe 1.0 and are not wired here; the mandatory-tag control they implement is the untagged list above.
 
 ## Consuming repo CI setup
 

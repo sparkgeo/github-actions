@@ -144,6 +144,26 @@ Every same-repo pull request can assume this role, and `tofu plan` runs the pull
 
 Attach the AWS managed `ReadOnlyAccess` policy alongside it for the provider's `Describe*`, `Get*` and `List*` calls; the explicit deny wins over it. A stack whose plan reads a secret or parameter value through a data source fails to plan under this role: pass the value another way, or allow that one ARN. If the state is encrypted with a customer-managed KMS key, add that key's ARN to `NotResource`. The workflows plan with `-lock=false`, so the role never needs `dynamodb:PutItem`; with S3 native locking (`use_lockfile = true`) the lock-table statement is not needed at all.
 
+### Asset drift role (read-only)
+
+`asset-drift.yml` (issue #117) assumes one role per account to read every taggable resource through the Resource Groups Tagging API. The role needs no write permission of any kind; attach this policy and the standard trust policy above, scoped to the repository that runs the drift schedule:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadTaggedResources",
+      "Effect": "Allow",
+      "Action": ["tag:GetResources", "tag:GetTagKeys", "tag:GetTagValues", "sts:GetCallerIdentity"],
+      "Resource": "*"
+    }
+  ]
+}
+```
+
+`tag:GetResources` returns ARNs and tags only; the role cannot describe, list or modify the resources themselves. If a later query needs resource details (for example `aws_s3_bucket` for encryption state), add the matching `Describe*`/`Get*`/`List*` actions one at a time and record them here.
+
 ## GitHub environments and environment-scoped secrets
 
 For production deployments, gate the job on a GitHub environment with protection rules:

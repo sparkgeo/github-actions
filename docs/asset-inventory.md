@@ -31,6 +31,7 @@
 | `stack` | directory of the plan file under the input directory; `dir/stem` when one directory holds more than one plan | template file name without `.template.json` (`asset.*` bundles skipped) |
 | `region` | `region` of the resource's provider configuration, aliases (`aws.west`) and `var.*` references resolved; inherited through module calls | null (templates are region-agnostic) |
 | `account` | from the `account` input, else null | same |
+| `identifier` | first stated name among `bucket`, `function_name`, `identifier`, `cluster_identifier`, `cluster_name`, `table_name`, `repository_name`, `domain_name`, `name`; null when apply time generates it | first set `*Name` property (`BucketName`, `FunctionName`, `RoleName`, ...); null for CDK-generated names |
 | `taggable` | the type exposes `tags`, `tags_all`, `labels` or `effective_labels` | a common taggable type, or a tag property present |
 | `tags` | `tags_all`, else `tags`, else `effective_labels`, else `labels`; a value unknown until apply is `(known after apply)` | `Properties.Tags`, or the type's own property (`FileSystemTags`, `HostedZoneTags`, `UserPoolTags`, `BackupVaultTags`, `BackupPlanTags`); list or map form |
 | `source.path` | null: plan JSON carries no source positions | `Metadata["aws:cdk:path"]` |
