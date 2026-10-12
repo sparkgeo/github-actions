@@ -198,12 +198,14 @@ def parse_threatfox(text):
             raise ValueError(f"query_status {data['query_status']}")
         rows, k_value, k_first, k_last = data.get("data") or [], "ioc", "first_seen", "last_seen"
     else:
-        rows = [i for iocs in data.values() for i in iocs]
+        rows = [dict(i, id=k) for k, iocs in data.items() for i in iocs]  # the legacy export keys rows by IOC id
         k_value, k_first, k_last = "ioc_value", "first_seen_utc", "last_seen_utc"
 
     def convert(i):
         typ, value = i["ioc_type"], i[k_value]
-        meta = {"malware": i.get("malware"), "threat_type": i.get("threat_type"), "tags": i.get("tags")}
+        # id lets consumers cite an indicator without repeating a malware URL (#110).
+        meta = {"malware": i.get("malware"), "threat_type": i.get("threat_type"), "tags": i.get("tags"),
+                "id": None if i.get("id") is None else str(i["id"])}
         if typ == "ip:port":
             host, _, port = value.rpartition(":")
             typ, value = "ip", host

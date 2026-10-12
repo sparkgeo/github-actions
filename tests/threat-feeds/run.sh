@@ -51,6 +51,7 @@ norm threatfox "${FIX}/threatfox.json"
 [ "$(field threatfox .skipped_count)" = "1" ] || fail "threatfox skipped_count"
 [ "$(field threatfox '[.entries[] | .type + ":" + .value] | sort | join(" ")')" = "domain:evil.example.com ip:203.0.113.10 url:http://198.51.100.7/loader.bin" ] || fail "threatfox entries"
 [ "$(field threatfox '.entries[] | select(.type == "ip") | .meta.port')" = "4444" ] || fail "threatfox ip port"
+[ "$(field threatfox '.entries[] | select(.type == "ip") | .meta.id')" = "1000002" ] || fail "threatfox ioc id kept for redaction"
 [ "$(field threatfox '.entries[] | select(.type == "ip") | .confidence')" = "75" ] || fail "threatfox confidence"
 [ "$(field threatfox '.entries[] | select(.type == "ip") | .expires_at')" = "2026-11-05T09:00:00Z" ] || fail "ip expiry = last_seen + 30 d"
 [ "$(field threatfox '.entries[] | select(.type == "domain") | .expires_at')" = "2027-01-04T12:00:00Z" ] || fail "domain expiry = first_seen + 90 d"
@@ -175,7 +176,7 @@ norm epss "${TMP}/epss.csv.gz"
 echo "== threatfox: Auth-Key API shape, malformed rows skipped, IPv6, confidence clamped"
 cat > "${TMP}/tf-api.json" <<'JSON'
 {"query_status": "ok", "data": [
- {"ioc": "203.0.113.10:4444", "ioc_type": "ip:port", "first_seen": "2026-10-01 08:00:00 UTC", "last_seen": "2026-10-06 09:00:00 UTC", "confidence_level": 150, "malware": "win.cobalt_strike", "threat_type": "botnet_cc", "tags": null},
+ {"id": 1234567, "ioc": "203.0.113.10:4444", "ioc_type": "ip:port", "first_seen": "2026-10-01 08:00:00 UTC", "last_seen": "2026-10-06 09:00:00 UTC", "confidence_level": 150, "malware": "win.cobalt_strike", "threat_type": "botnet_cc", "tags": null},
  {"ioc": "[2001:db8::1]:443", "ioc_type": "ip:port", "first_seen": "2026-10-06 08:00:00 UTC", "last_seen": null, "confidence_level": 75},
  {"ioc": "203.0.113.11:notaport", "ioc_type": "ip:port", "first_seen": "2026-10-06 08:00:00 UTC", "confidence_level": 75},
  {"ioc": "999.1.1.1:80", "ioc_type": "ip:port", "first_seen": "2026-10-06 08:00:00 UTC", "confidence_level": 75},
@@ -190,6 +191,7 @@ norm threatfox "${TMP}/tf-api.json"
 [ "$(field threatfox .skipped_count)" = "4" ] || fail "threatfox api skipped_count"
 [ "$(field threatfox '[.entries[].value] | sort | join(" ")')" = "2001:db8::1 203.0.113.10 evil.example.net" ] || fail "threatfox api values"
 [ "$(field threatfox '.entries[] | select(.value == "203.0.113.10") | .confidence')" = "100" ] || fail "confidence clamp"
+[ "$(field threatfox '.entries[] | select(.value == "203.0.113.10") | .meta.id')" = "1234567" ] || fail "threatfox api ioc id kept for redaction"
 [ "$(field threatfox '.entries[] | select(.value == "203.0.113.10") | .expires_at')" = "2026-11-05T09:00:00Z" ] || fail "' UTC' timestamps"
 echo '{"query_status": "illegal_auth_key", "data": null}' > "${TMP}/tf-bad.json"
 norm threatfox "${TMP}/tf-bad.json"
