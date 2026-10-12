@@ -57,6 +57,8 @@ outputs:
 runs:
   using: "composite"
   steps:
+    # Detect, pnpm, setup-node and install are mirrored in
+    # playwright/action.yml: change both together.
     - name: Detect Node version, package manager and test runner
       id: detect
       shell: bash
@@ -93,7 +95,11 @@ runs:
             echo "::error title=node-test::neither vitest nor jest in package.json; set the test-command input"; exit 1
           fi
         fi
-        { echo "version=${v}"; echo "pm=${pm}"; echo "lockfile=${lock}"; echo "runner=${runner}"; echo "provider=${provider}"; } >> "${GITHUB_OUTPUT}"
+        # setup-node's yarn cache runs the runner's global Yarn 1, which refuses
+        # a project that declares packageManager yarn@2+; skip its cache there.
+        cache="${pm}"
+        if [ "${pm}" = yarn ] && node -e 'const m=(require("./package.json").packageManager||"").match(/^yarn@(\d+)/); process.exit(m && +m[1] >= 2 ? 0 : 1)'; then cache=""; fi
+        { echo "version=${v}"; echo "pm=${pm}"; echo "lockfile=${lock}"; echo "cache=${cache}"; echo "runner=${runner}"; echo "provider=${provider}"; } >> "${GITHUB_OUTPUT}"
         echo "node ${v}; package manager ${pm:-custom} (${lock:-no lockfile}); runner ${runner:-custom}"
 
     - name: Install pnpm
@@ -108,8 +114,8 @@ runs:
     - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020  # v7.0.0
       with:
         node-version: ${{ steps.detect.outputs.version }}
-        cache: ${{ steps.detect.outputs.pm }}
-        cache-dependency-path: ${{ steps.detect.outputs.lockfile != '' && format('{0}/{1}', inputs.working-directory, steps.detect.outputs.lockfile) || '' }}
+        cache: ${{ steps.detect.outputs.cache }}
+        cache-dependency-path: ${{ steps.detect.outputs.cache != '' && format('{0}/{1}', inputs.working-directory, steps.detect.outputs.lockfile) || '' }}
 
     - name: Install dependencies
       shell: bash
