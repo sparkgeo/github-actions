@@ -3,3 +3,4 @@
 policies/dr/*.yaml
 policies/serverless/*.yaml
 policies/ai/*.yaml
+policies/tags/checkov/*.yaml
