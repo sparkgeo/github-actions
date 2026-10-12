@@ -19,6 +19,7 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | IOC Check | [`ioc-check.yml`](.github/workflows/ioc-check.yml) | `workflow_call` | Reusable gate — matches IPs, CIDRs, domains and URLs in IaC, container and dependency sources against the Feodo Tracker (default), ThreatFox and URLhaus C2 and malware feeds; advisory by default; changed files only on PRs, one updating PR comment; `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#110) |
 | Dependency Reputation | [`dependency-reputation.yml`](.github/workflows/dependency-reputation.yml) | `workflow_call` | Reusable gate — for every dependency added in a PR, asks deps.dev for OSV malicious-package advisories, the upstream OpenSSF Scorecard and release recency; blocks on `MAL-*` and on a score below `min-scorecard`; one updating PR comment |
 | Asset Inventory | [`asset-inventory.yml`](.github/workflows/asset-inventory.yml) | `workflow_call` | Reusable register — merges the `inventory.json` artefacts that plan jobs build with the `asset-inventory` composite, renders a tag-grouped diagram, diffs against the last published inventory on PRs and publishes a rolling `asset-inventory-latest` release on the default branch |
+| Load Test | [`load-test.yml`](.github/workflows/load-test.yml) | `workflow_call` | Reusable pre-release load test — runs the repo's k6 script against a staging URL; the script's thresholds (p95, error rate, checks) are the gate; summary JSON as artefact and in the job summary |
 | Secrets Pre-commit | [`secrets-precommit.yml`](.github/workflows/secrets-precommit.yml) | `workflow_call` | Reusable Gitleaks gate — call from a consuming repo's PR workflow to block secrets in CI |
 | Secrets PR Scan | [`secrets-scan.yml`](.github/workflows/secrets-scan.yml) | `workflow_call` | Reusable TruffleHog gate — verifies matched credentials are live; hard-blocks on verified secrets; uploads SARIF to the Security tab |
 | Lint Pre-commit | [`lint-precommit.yml`](.github/workflows/lint-precommit.yml) | `workflow_call` | Reusable gate that runs the consuming repo's `.pre-commit-config.yaml` hooks in CI; language-agnostic; shared across app/IaC/Helm lint stages |
@@ -112,6 +113,7 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | Lean | [`lean`](.github/actions/lean/action.yml) | elan from the checksum-verified release, the project's toolchain, the Mathlib cache, `lake build --wfail`; annotates errors and `sorry` | `project-dir` (default: `proofs/`), `lean-toolchain`, `use-mathlib-cache` (default: `true`), `elan-version` (default: `4.2.4`), `elan-sha256`, `output-dir`, `gate` (default: `true`) |
 | Kani | [`kani`](.github/actions/kani/action.yml) | Detects `kani::proof` in tracked `.rs` files, installs `kani-verifier` pinned, runs `cargo kani` per crate | `working-directory` (default: `.`), `kani-version` (default: `0.68.0`), `output-dir`, `gate` (default: `true`) |
 | Cosign Sign / Verify | [`cosign`](.github/actions/cosign/action.yml) | Signs (`mode: sign`) or verifies (`mode: verify`) a container image digest with Sigstore keyless signing; rejects tag references. Installs cosign checked against a recorded sha256 (x64 only) | `version` (default: `3.1.6`), `version-sha256` (change with `version`), `mode` (required), `image` (required, digest reference), `certificate-identity-regexp` (default: `""`), `certificate-oidc-issuer` (default: `https://token.actions.githubusercontent.com`), `certificate-github-workflow-repository` (required for verify), `certificate-github-workflow-ref` (default: `""`) |
+| k6 Load Test | [`k6`](.github/actions/k6/action.yml) | Runs a k6 script with `BASE_URL` set to `target-url`; fails when the script's thresholds are crossed; renders requests, p95, error rate, checks and every threshold into the job summary. Installs a checksum-verified k6 binary | `version` (default: `2.3.0`), `script` (default: `tests/load/script.js`), `target-url` (required), `vus` (default: `10`), `duration` (default: `1m`), `extra-args`, `summary-file` |
 
 ### GitHub Actionlint
 
@@ -1555,6 +1557,32 @@ jobs:
 ```
 
 Both workflows log in to GHCR with the job token automatically. For another registry (ECR, Docker Hub) pass `registry-username` and `registry-password` as workflow secrets; for ECR obtain them in a prior job with `aws-oidc-auth` and `aws ecr get-login-password`. Only digest references are accepted; a tag can be re-pointed after signing, so signing a tag proves nothing. Fulcio records the workflow that ran cosign as the certificate identity, so a signature made through `container-sign.yml` carries `container-sign.yml@<SHA>`, not the caller's workflow; the caller's repository and ref are separate certificate claims. `source-repository` is therefore required and `source-ref` recommended: the identity alone matches any repository that calls the same reusable workflow. The identity regexp must start with `^` (verify refuses anything else) and should end with `$`. Signing uses the public Sigstore instance, so the certificate, which names the caller's repository, workflow, ref and commit SHA, is published in the public Rekor log for good: a private repository whose name or branches must stay private should not sign this way (GitHub artifact attestations use a private Sigstore instance for private repositories). A workflow that runs the `cosign` composite itself (no reusable workflow) has its own file as the identity. The verify workflow's `identity` output names the signer for legacy-format signatures only; cosign v3 signs in the Sigstore bundle format, for which cosign does not report the subject, so treat the regexp as the record of what was enforced.
+
+### Load Test (k6)
+
+A load test is a gate, not a report: the k6 script in the consuming repo declares thresholds, and [`load-test.yml`](.github/workflows/load-test.yml) fails when any is crossed (issue #74). Run it against staging or a preview URL before a production release, never against production.
+
+```yaml
+# .github/workflows/load-test.yml in the consuming repo
+on:
+  workflow_dispatch:
+    inputs:
+      target-url:
+        default: https://stac-staging.example.com
+jobs:
+  load:
+    permissions:
+      contents: read
+    uses: sparkgeo/github-actions/.github/workflows/load-test.yml@<SHA>
+    with:
+      actions-ref: <SHA>
+      script: tests/load/script.js
+      target-url: ${{ inputs.target-url }}
+      vus: 20
+      duration: 2m
+```
+
+The script reads `__ENV.BASE_URL`. [`docs/examples/k6/stac-search.js`](docs/examples/k6/stac-search.js) exercises `GET /collections` and `POST /search` with a bbox on a STAC API with thresholds `p(95)<800`, `rate<0.01` failed requests and every check passing; copy it to `tests/load/script.js` and adjust the bbox. `vus` and `duration` are ignored when the script defines `scenarios`. The job summary shows requests, requests per second, p95 and max latency, error rate, checks and a pass/fail row per threshold; `k6-summary.json` is the artefact. k6's usage report is disabled (`K6_NO_USAGE_REPORT`).
 
 ## Consuming repo CI setup
 
