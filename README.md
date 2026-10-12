@@ -14,6 +14,7 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | DR Check (OpenTofu) | [`dr-check-tofu.yml`](.github/workflows/dr-check-tofu.yml) | `workflow_call` | Reusable DR-readiness check — curated checkov backup and DR checks plus the `SPK_DR_*` graph policies; one updating PR comment grouped by resource with remediation; `strict-checks` subset fails the job |
 | Serverless Scan | [`serverless-scan.yml`](.github/workflows/serverless-scan.yml) | `workflow_call` | Reusable serverless gate — trivy over Lambda deployment packages and layers, curated checkov checks plus the `SPK_SLS_*` custom policies (own role, no wildcard grants, declared log group with retention, dead-letter queue, no secrets in the environment), and a shared-role check over JSON and YAML templates (#183; see [`docs/serverless.md`](docs/serverless.md)) |
 | E2E | [`e2e-playwright.yml`](.github/workflows/e2e-playwright.yml) | `workflow_call` | Reusable Playwright gate — browsers and dependencies cached, optional sharding, one check annotation per failure, traces on failure, merged HTML report |
+| Cost Diff (OpenTofu) | [`cost-diff-tofu.yml`](.github/workflows/cost-diff-tofu.yml) | `workflow_call` | Reusable PR cost gate — plans changed Terramate stacks (or one OpenTofu root) on base and head with a read-only OIDC role, prices both with Infracost, keeps one updating PR comment with the diff and the cost gate line, fails above the thresholds |
 | Secrets Pre-commit | [`secrets-precommit.yml`](.github/workflows/secrets-precommit.yml) | `workflow_call` | Reusable Gitleaks gate — call from a consuming repo's PR workflow to block secrets in CI |
 | Secrets PR Scan | [`secrets-scan.yml`](.github/workflows/secrets-scan.yml) | `workflow_call` | Reusable TruffleHog gate — verifies matched credentials are live; hard-blocks on verified secrets; uploads SARIF to the Security tab |
 | Lint Pre-commit | [`lint-precommit.yml`](.github/workflows/lint-precommit.yml) | `workflow_call` | Reusable gate that runs the consuming repo's `.pre-commit-config.yaml` hooks in CI; language-agnostic; shared across app/IaC/Helm lint stages |
@@ -67,6 +68,7 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | Go Test Coverage Gate | [`go-test`](.github/actions/go-test/action.yml) | Runs `go test -race -json -covermode=atomic -coverprofile`; fails on test failures or statement coverage below the threshold. Inline annotations at the failing `_test.go:N` line, counts and coverage in the step summary, JUnit (converted from the JSON stream) + coverprofile kept as an artifact. Module/build cache keyed on `go.sum` | `working-directory` (default: `.`), `go-version` (default: `""` — `go.mod`), `coverage-threshold` (default: `80`; `0` disables), `packages` (default: `./...`), `extra-args` (default: `""`), `race` (default: `true`), `artifact-name` (default: `go-test-results`) |
 | Playwright E2E | [`playwright`](.github/actions/playwright/action.yml) | Runs `playwright test` with the `github`, `junit` and `blob` reporters: annotations per failure, counts in the summary and as outputs, HTML report, traces and videos uploaded on failure. Node and package manager from the lockfile; browsers cached on the installed `@playwright/test` version | `working-directory` (default: `.`), `target-url` (`BASE_URL`), `project`, `browsers` (default: `chromium`), `shard-index`/`shard-total`, `extra-args`, `node-version`, `install-command`, `pnpm-version`, `artifact-name` (default: `playwright`). Outputs: `tests-total`, `tests-failed`, `tests-skipped`, `playwright-version`, `out` |
 | K8s Policy | [`k8s-policy`](.github/actions/k8s-policy/action.yml) | Renders Helm charts / Kustomize overlays and evaluates them with conftest against the bundled org policy set ([`policies/`](.github/actions/k8s-policy/policies)); error annotations + job summary per violation. Installs a checksum-verified conftest binary | `version` (default: `0.71.1`), `charts-dir` (default: `charts`), `kustomize-dir` (default: `""`), `policy-path` (default: `""`), `data-path` (default: `""`), `fail-on-severity` (default: `high`). Outputs `deny-count`, `warn-count`. x64 and arm64 |
+| Infracost | [`infracost`](.github/actions/infracost/action.yml) | Checksum-verified Infracost with `breakdown`, `diff` (plus the `gate.py` threshold gate) and `comment` modes over per-stack plan JSON; `plan.sh` and `mkconfig.sh` next to it produce the plans and the config file | `mode` (required), `api-key`, `stacks-file`, `plans-dir`, `usage-file`, `compare-to`, `out-file`, `max-monthly-increase` (default: `0`), `max-percent-increase` (default: `0`), `pull-request`, `github-token`, `version` (default: `0.10.46`) |
 
 ### GitHub Actionlint
 
@@ -849,6 +851,31 @@ jobs:
 **Output.** The `github` reporter puts one check annotation per failure at the spec file and line; the step summary lists tests per file and every failure with its message. The workflow outputs `tests-total`, `tests-failed` and `tests-skipped`, summed over all shards by the report job. Artefacts (prefix `artifact-name`): `playwright-results[-N]` (JUnit and blob; also the HTML report when unsharded and the run wrote a blob) always, `playwright-traces[-N]` (`test-results/`: traces, videos, screenshots) only when tests fail, and with `shards > 1` a merged `playwright-report`. The report job builds that report with `npx @playwright/test@<installed version>` (install scripts off).
 
 **Artefacts can hold secrets.** Traces and reports record typed values, request headers, cookies and screenshots, and are kept 14 days. In a public repo anyone can download them: use throwaway test accounts, and never let tests type a real credential. Egress: the npm registry and `cdn.playwright.dev` for browser downloads. Pair with the `axe-core` checks from #70 inside the same suite for accessibility.
+### Cost Diff (Infracost)
+
+[`cost-diff-tofu.yml`](.github/workflows/cost-diff-tofu.yml) prices every pull request to an OpenTofu repository (issues #89 and #91). With Terramate it plans only the stacks changed against the base branch; without it, the `directory` input. Both refs are planned with the same read-only role (`tofu init`, `tofu plan -lock=false`, `tofu show -json`), the base plans are priced with `infracost breakdown`, the head plans with `infracost diff --compare-to`, and the result is one PR comment (marker `<!-- infracost -->`, edited in place) ending with the cost gate line from [`docs/cost-gate.md`](docs/cost-gate.md). The job fails when `max-monthly-increase` or `max-percent-increase` is crossed; both at 0 is comment-only.
+
+```yaml
+# .github/workflows/cost.yml in the consuming repo
+on:
+  pull_request:
+jobs:
+  cost:
+    permissions:
+      id-token: write       # OIDC plan role
+      contents: read
+      pull-requests: write  # the comment
+    uses: sparkgeo/github-actions/.github/workflows/cost-diff-tofu.yml@<SHA>
+    with:
+      actions-ref: <SHA>
+      role-arn: arn:aws:iam::123456789012:role/github-plan
+      max-monthly-increase: 200
+      max-percent-increase: 10
+    secrets:
+      INFRACOST_API_KEY: ${{ secrets.INFRACOST_API_KEY }}
+```
+
+The plan role is documented in [`docs/oidc-trust-policies.md`](docs/oidc-trust-policies.md) (read-only account access plus the state bucket and lock table). `INFRACOST_API_KEY` is an org secret (free Infracost account). Usage-based resources need an `infracost-usage.yml` at the repo root ([starter](docs/examples/infracost-usage.yml)); the comment warns when it is missing. Artefact `infracost` holds both JSONs, the gate snippet and the plan JSONs. Egress: `pricing.api.infracost.io` and `dashboard.api.infracost.io` (API key validation) besides GitHub and the cloud APIs; update checks and Infracost Cloud uploads are off.
 
 ## Consuming repo CI setup
 
