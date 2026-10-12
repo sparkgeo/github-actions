@@ -261,11 +261,11 @@ jobs:
           custom="$(grep -hoE 'id(: |=)"SPK_DR_[0-9]+"' policies/dr/*.yaml policies/dr/*.py | grep -oE 'SPK_DR_[0-9]+' | sort -u | paste -sd, -)"
           echo "checks=${builtin},${custom}" >> "${GITHUB_OUTPUT}"
 
-      - name: Install checkov through the composite (pass fixture, zero findings)
+      - name: Install checkov through the composite (compliant example, zero findings)
         id: pass
         uses: ./.github/actions/checkov
         with:
-          directory: tests/dr-check/fixtures/pass
+          directory: docs/examples/dr/aws
           frameworks: terraform
           checks: ${{ steps.ids.outputs.checks }}
           external-checks-dir: policies/dr
@@ -295,19 +295,19 @@ jobs:
           FAIL_FAILED: ${{ steps.failing.outputs.failed-count }}
           RESULTS: ${{ steps.failing.outputs.results-json }}
         run: |
-          [ "${PASS_FAILED}" = "0" ] || { echo "::error title=dr-check::pass fixture had ${PASS_FAILED} findings"; exit 1; }
+          [ "${PASS_FAILED}" = "0" ] || { echo "::error title=dr-check::docs/examples/dr/aws had ${PASS_FAILED} findings"; exit 1; }
           [ "${FAIL_FAILED}" = "12" ] || { echo "::error title=dr-check::expected 12 findings on the fail fixture, got ${FAIL_FAILED}"; exit 1; }
           python3 -I .github/actions/checkov/dr-report.py --json "${RESULTS}" --report "${RUNNER_TEMP}/dr-report.md" --directory tests/dr-check/fixtures/fail > /dev/null
 
   # The reusable workflow as consumers call it: check-list parsing, report,
-  # artefact and a strict run that must pass on the compliant fixture.
+  # artefact and a strict run that must pass on the compliant example.
   dr-check-workflow:
     name: DR Check (workflow)
     uses: ./.github/workflows/dr-check-tofu.yml
     permissions:
       contents: read
     with:
-      directory: tests/dr-check/fixtures/pass
+      directory: docs/examples/dr/aws
       strict-checks: CKV_AWS_133,CKV_AWS_28,SPK_DR_4
       comment: false
       actions-ref: ${{ github.event.pull_request.head.sha }}
