@@ -2,7 +2,7 @@
 """Asset inventory from OpenTofu plan JSON or CDK synth templates (issue #115).
 
 Usage: inventory.py --stack tofu|cdk|inventory --input DIR --repo OWNER/NAME --output inventory.json
-                    [--required-tags owner,project,environment,data-class] [--account ID]
+                    [--required-tags owner,project,environment,data-class,exposure] [--account ID]
                     [--dot FILE] [--svg FILE] [--mermaid FILE] [--mermaid-max-nodes 60]
                     [--diff-base inventory.json] [--report report.md] [--now ISO8601]
 
@@ -42,7 +42,7 @@ from pathlib import Path
 TITLE = "asset-inventory"
 MARKER = "<!-- asset-inventory -->"
 # Mirrors policies/tags/standard.yml; tests/tagging/run.sh fails when it drifts.
-DEFAULT_REQUIRED = "owner,project,environment,data-class"
+DEFAULT_REQUIRED = "owner,project,environment,data-class,exposure"
 TOFU_TAG_ATTRS = ("tags_all", "tags", "effective_labels", "labels")
 UNKNOWN = "(known after apply)"
 # CloudFormation types that take tags, by tag property. Types not listed here

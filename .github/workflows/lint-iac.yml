@@ -33,7 +33,7 @@ on:
         default: 'blacksmith-2vcpu-ubuntu-2404'
         type: string
       require-tags:
-        description: 'Also enforce the Sparkgeo tagging standard (owner, project, environment, data-class) with the bundled tflint config'
+        description: 'Also enforce the Sparkgeo tagging standard (owner, project, environment, data-class, exposure) with the bundled tflint config'
         default: true
         type: boolean
       tags-provider:
