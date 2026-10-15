@@ -5,10 +5,11 @@ description: |
   SHA256SUMS) into inventories-dir; then merges the inventories into
   assets.json, owners.md, unowned.md (tag violations or a team-* owner outside
   the team list), data-classes.md (confidential and restricted),
-  register.dot/svg, summary.md and SHA256SUMS. Flags inventories that lag
+  high-value.md (derived high-value assets plus the high-value file),
+  kri.json (Section 3 key risk indicators with thresholds), register.dot/svg, summary.md and SHA256SUMS. Flags inventories that lag
   their default branch by more than stale-days, and counts every repository
   it had to skip. Never fails on findings; fails when the repository list
-  cannot be read or the team list cannot be parsed.
+  cannot be read, or the team list or high-value file cannot be parsed.
 
   Run it only in a PRIVATE repository: the register names private
   repositories and where confidential data lives (docs/asset-inventory.md,
@@ -27,6 +28,12 @@ inputs:
     required: true
   teams-file:
     description: "Team list (format: policies/tags/teams.yml). Empty uses the bundled file. An empty list switches the team check off with a warning."
+    default: ""
+  high-value-file:
+    description: "High-value list (format: docs/examples/high-value.json) kept in the private register repository. Empty: only derived high-value assets."
+    default: ""
+  easm-findings:
+    description: "findings.json from the latest EASM scan (easm composite). Empty leaves the unknown-asset KRI unset."
     default: ""
   stale-days:
     description: "An inventory more than this many days behind its repository's default branch is stale."
@@ -56,6 +63,12 @@ outputs:
   teams-checked:
     description: "true when the team list was non-empty."
     value: ${{ steps.build.outputs.teams-checked }}
+  high-value-count:
+    description: "High-value assets: derived ones plus the high-value file's external entries."
+    value: ${{ steps.build.outputs.high-value-count }}
+  kri-breached:
+    description: "Comma-separated names of breached key risk indicators; empty when none."
+    value: ${{ steps.build.outputs.kri-breached }}
   summary-path:
     description: "Markdown summary for the tracking issue."
     value: ${{ steps.build.outputs.summary-path }}
@@ -88,6 +101,8 @@ runs:
         ORG: ${{ inputs.org }}
         INVENTORIES: ${{ inputs.inventories-dir }}
         TEAMS: ${{ inputs.teams-file }}
+        HIGH_VALUE: ${{ inputs.high-value-file }}
+        EASM_FINDINGS: ${{ inputs.easm-findings }}
         STALE_DAYS: ${{ inputs.stale-days }}
         SVG: ${{ inputs.svg }}
         OUTPUT_DIR: ${{ inputs.output-dir }}
@@ -96,5 +111,7 @@ runs:
         set -euo pipefail
         args=(--inventories "${INVENTORIES}" --output-dir "${OUTPUT_DIR}" --teams "${TEAMS:-${BUNDLED_TEAMS}}" --stale-days "${STALE_DAYS}")
         if [ -n "${ORG}" ]; then args+=(--org "${ORG}"); fi
+        if [ -n "${HIGH_VALUE}" ]; then args+=(--high-value "${HIGH_VALUE}"); fi
+        if [ -n "${EASM_FINDINGS}" ]; then args+=(--easm-findings "${EASM_FINDINGS}"); fi
         if [ "${SVG}" = "true" ]; then args+=(--svg); fi
         python3 -I "${GITHUB_ACTION_PATH}/rollup.py" "${args[@]}"
