@@ -76,6 +76,7 @@ def main():
     ap.add_argument("--report", help="ZAP JSON report; omit to only check the rules file")
     ap.add_argument("--fail-on-severity", default="high", choices=sorted(THRESHOLD))
     ap.add_argument("--rules", default="")
+    ap.add_argument("--title", default="ZAP baseline", help="annotation and summary title (zap-api passes 'ZAP API scan')")
     args = ap.parse_args()
 
     rules, scope = load_rules(args.rules)
@@ -106,15 +107,15 @@ def main():
             msg = (f"{name} ({RISK.get(risk, risk)}, plugin {plugin}) on {len(uris)} URL(s), "
                    f"e.g. {uris[0] if uris else site.get('@name', '')}")
             if blocks:
-                print(f"::error title=ZAP baseline::{esc(msg)}", file=sys.stderr)
+                print(f"::error title={esc(args.title, True)}::{esc(msg)}", file=sys.stderr)
             elif risk >= 1:
-                print(f"::warning title=ZAP baseline::{esc(msg)}", file=sys.stderr)
+                print(f"::warning title={esc(args.title, True)}::{esc(msg)}", file=sys.stderr)
             status = "blocks" if blocks else (rule or "reported")
             rows.append((-risk, f"| {RISK.get(risk, risk)} | {cell(name)} | {cell(plugin)} | {len(uris)} | {status} |"))
 
     totals = (f"High {counts['high']}, Medium {counts['medium']}, Low {counts['low']}, "
               f"Informational {counts['info']}; {counts['blocking']} blocking.")
-    summary = [f"### ZAP baseline (fail-on-severity: {args.fail_on_severity})", "", totals, ""]
+    summary = [f"### {cell(args.title)} (fail-on-severity: {args.fail_on_severity})", "", totals, ""]
     if rows:
         summary += ["| Risk | Alert | Plugin | URLs | Status |", "|---|---|---|---|---|",
                     *(line for _, line in sorted(rows))]
