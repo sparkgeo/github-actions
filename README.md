@@ -77,6 +77,8 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | Container Sign | [`container-sign.yml`](.github/workflows/container-sign.yml) | `workflow_call` | Reusable cosign step — signs a pushed image digest keylessly (certificate identity: `container-sign.yml@<ref>`; the caller's repository and ref are certificate claims); signature stored in the registry. `runs-on` defaults to Blacksmith x64 (use `ubuntu-latest` without the Blacksmith app); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
 | Container Verify | [`container-verify.yml`](.github/workflows/container-verify.yml) | `workflow_call` | Reusable cosign pre-deploy gate — blocks unless the image digest carries a signature from the expected workflow identity, repository (`source-repository`, required) and ref (`source-ref`). Output `identity` (empty for bundle-format signatures). `runs-on` defaults to Blacksmith x64; `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
 | Sigma Lint | [`sigma-lint.yml`](.github/workflows/sigma-lint.yml) | `workflow_call` | Reusable gate for detection as code: `sigma check` on the rules, one test case per rule (technique, source, expect), conversion to the SIEM backend (splunk, lucene/esql for Elastic, opensearch_lucene, kusto, secops, loki, ...) as `<rule id>.txt`, uploaded as `artifact-name` (default `sigma-<backend>`) on a push to the default branch. Outputs `rule-count`, `converted-count`, `missing-test-count`, `error-count` (#177) |
+| Falco Rules Lint | [`falco-rules-lint.yml`](.github/workflows/falco-rules-lint.yml) | `workflow_call` | Reusable PR gate for runtime-sensor rules — `falco --validate` on custom Falco rules, or kubeconform + no-enforcement check on Tetragon TracingPolicies |
+| Falco Deploy | [`falco-deploy.yml`](.github/workflows/falco-deploy.yml) | `workflow_call` | Reusable EKS deploy of the runtime sensor (Falco, or Tetragon) with the repo's custom rules; lints first; OIDC auth |
 
 ## Composite Actions
 
@@ -164,6 +166,8 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | Retention Check | [`retention`](.github/actions/retention/action.yml) | Compares `retention.yml` with a plan JSON or CloudFormation template: policies `SPK_RET_1` to `SPK_RET_6` and `SPK_RES_1`; summary, comment body, `retention-report.json` | `retention-path` (default: `retention.yml`), `plan-json`, `template`, `manifest`, `region`, `name`, `fail-on` (default: `mismatch`), `comment-path`, `output-path` |
 | Privacy Review Gate | [`privacy-review-gate`](.github/actions/privacy-review-gate/action.yml) | Reads the PR, its reviews, the privacy team and the privado-report artefact through the API, decides whether review is needed and whether it is complete, posts one updating comment | `privacy-paths`, `ropa-path`, `retention-path`, `privacy-owner` (default: `sparkgeo/privacy`), `privacy-reviewers`, `pia-link-pattern` (default: `docs/pia/`), `pia-heading`, `label` (default: `privacy-review`), `use-privado-signal` (default: `true`), `privado-name`, `token` (team read only), `comment` |
 | cdk-nag | [`cdk-nag`](.github/actions/cdk-nag/action.yml) | Installs the app's dependencies (node or python), synthesises with `CDK_NAG=1` through a pinned `aws-cdk` CLI, reads `cdk.out/validation-report.json`, reports resilience violations and acknowledgements (flagging reasons under `min-reason-length`), updates one PR comment, gates on `strict-rules` | `working-directory` (default: `.`), `runtime` (default: `node`), `rules` (default: the policy file), `strict-rules` (default: `""`), `min-reason-length` (default: `20`), `cdk-version` (default: `2.1145.0`), `install` (default: `true`), `comment` (default: `true`) |
+| Sensor Rules Lint | [`sensor-rules-lint`](.github/actions/sensor-rules-lint/action.yml) | Validates Falco rules (`falco --validate` after the default rules, pinned image, no kernel driver) or Tetragon TracingPolicies (kubeconform against schemas from the v1.7.1 CRDs in `policies/tetragon/schemas`; enforcement actions fail) | `sensor` (default: `falco`), `rules-dir` (default: `.falco`), `falco-image`, `allow-enforcement` (default: `false`) |
+| Runtime Sensor | [`runtime-sensor`](.github/actions/runtime-sensor/action.yml) | Installs or upgrades Falco (chart 9.2.0, modern eBPF, custom rules, optional falcosidekick webhook) or Tetragon (chart 1.7.1, TracingPolicies applied) into the current kubectl context; charts pinned by SHA-256 | `sensor`, `rules-dir`, `namespace`, `falco-chart-version`/`-sha256`, `tetragon-chart-version`/`-sha256`, `sidekick-webhook`, `extra-values` |
 
 ### GitHub Actionlint
 
@@ -2357,6 +2361,43 @@ The workflow runs on `pull_request` only, and fails on any other event. Fork PRs
 No AWS credentials are needed unless the app performs context lookups (`Vpc.fromLookup`, hosted zones). In that case pass `role-arn` for a read-only role and grant `id-token: write`. PR code runs with that role, so give it the `DenyDataPlaneReads` statement from [`docs/oidc-trust-policies.md`](docs/oidc-trust-policies.md), as for the OpenTofu plan role; the credentials are cleared before pricing. That statement denies `ssm:GetParameter`, which `StringParameter.valueFromLookup` needs: commit `cdk.context.json` so CI reuses cached lookups, or exclude only those parameter ARNs from the deny. When the base ref has no CDK app at `working-directory` (a new app), every resource on the head counts as added and the gate applies to that total. Infracost covers fewer CloudFormation resource types than Terraform ones: the PR comment lists skipped resources, and the job summary totals every resource type it did not estimate. Every stack in the synthesised assembly is priced: stack names in `synth-args` do not narrow it, because `cdk synth` writes the whole assembly. Synth builds assets (Lambda bundles, Docker images); if that slows the job, pass context flags in `synth-args` that the app reads to skip them.
 
 `tests/cost-diff-cdk/run.sh` (14 checks) synthesises `tests/cost-diff-cdk/fixtures/app` (a plain stack and one inside a `Stage`) through `synth-pair.sh` and checks the template layout, the new-app and no-head-app paths, the usage-file path on the base, the `synth.sh` error exits and cleanup, the generated Infracost config and the not-estimated summary. Infracost itself needs an API key, so CI does not run it, and the Python runtime has no fixture.
+
+### Runtime threat detection (Falco, Tetragon)
+
+SecOps plan Step 41 (issue #16): an eBPF sensor on every cluster node reports shells in containers, credential reads, privilege escalation and unexpected connections at runtime, which build-time scanners cannot see. Falco is the default; Tetragon (`sensor: tetragon`) is the alternative, observe-only at Standard tier: a TracingPolicy with `Sigkill`, `Override`, `NotifyEnforcer` or `Signal` fails the lint until `allow-enforcement: true`, which needs a Step 40 emulation test and a kill switch first.
+
+```yaml
+# .github/workflows/falco.yml in the platform repo
+name: Falco
+on:
+  pull_request:
+    paths: ['.falco/**']
+  push:
+    branches: [main]
+    paths: ['.falco/**']
+jobs:
+  lint:
+    if: github.event_name == 'pull_request'
+    uses: sparkgeo/github-actions/.github/workflows/falco-rules-lint.yml@<SHA>
+    permissions:
+      contents: read
+    with:
+      actions-ref: <SHA>
+  deploy:
+    if: github.event_name == 'push'
+    uses: sparkgeo/github-actions/.github/workflows/falco-deploy.yml@<SHA>
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      actions-ref: <SHA>
+      cluster-name: prescient-prod
+      aws-role-arn: arn:aws:iam::<account>:role/falco-deploy
+      aws-region: us-west-2
+      sidekick-webhook: http://wazuh-manager:55000/falco   # optional: alerts to the SIEM (Step 9)
+```
+
+Custom Falco rules may use the macros and lists from Falco's default `falco_rules.yaml` (for example `spawned_process`, `container`, `shell_binaries`); rules from the incubating or sandbox files are not loaded during the lint. CI installs each sensor on a kind cluster with the fixture rules, starts a shell in a workload (Falco) or reads its `/etc/shadow` (Tetragon), and requires the alert.
 
 ## Consuming repo CI setup
 
