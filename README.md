@@ -33,6 +33,7 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | Verify (Dafny) | [`verify-dafny.yml`](.github/workflows/verify-dafny.yml) | `workflow_call` | Reusable Dafny check: `dafny verify` over the tree (pinned, checksum-verified release), then each target (py, go, js) translated and diffed against the committed compiled output so services import the proven code; failed proof or drift blocks; a read-only `dafny` job and a `report` job that posts one rolling PR comment (by marker), gate last (#128). Outputs `dafny`, `drift`, `blocking`; `runs-on` defaults to Blacksmith x64 (use `ubuntu-latest` without the Blacksmith app); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
 | Verify (Gobra) | [`verify-gobra.yml`](.github/workflows/verify-gobra.yml) | `workflow_call` | Reusable Gobra check: proves `//@ requires` / `//@ ensures` annotations on pure Go packages (from the input or the `gobra` rung in `verify.yml`) with the digest-pinned Gobra image and a cached Viper backend; verification, unsupported-construct and type-check errors reported apart (#129). Inputs: `packages`, `working-directory` (default `.`), `map-path` (default `verify.yml`), `gobra-image` (digest), `fail-on-unsupported` (default `true`), `timeout-minutes` per package (default 20), `verify-timeout-minutes` (default 45). Outputs `gobra`, `blocking`. A read-only `gobra` job and a `report` job that posts one rolling PR comment (by marker), gate last. `runs-on` defaults to Blacksmith x64 (use `ubuntu-latest` without the Blacksmith app); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
 | Verify (Models) | [`verify-models.yml`](.github/workflows/verify-models.yml) | `workflow_call` | Reusable model checking: TLC (optionally Apalache) on every changed `.tla` with a `.cfg` and Alloy on every changed `.als`, plus the specs whose mapped code changed; violations, counterexample instances and vacuous runs block with the trace in the PR comment; a model-drift reminder when covered code changed without its spec (#130). Inputs: `specs` (explicit list), `specs-dir` (default `specs/`), `map-path`, `tlc-workers`, `use-apalache`, `timeout-minutes` (default 30), `artifact-name`. Outputs `tla`, `alloy`, `blocking`. A read-only `models` job and a `report` job that posts one rolling PR comment (by marker), gate last. `runs-on` defaults to Blacksmith x64 (x64 only; use `ubuntu-latest` without the Blacksmith app); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
+| Verify (Lean) | [`verify-lean.yml`](.github/workflows/verify-lean.yml) | `workflow_call` | Reusable machine-checked proof gate: `lake build --wfail` (any `sorry` fails) with the Mathlib cache, `.olean` tree and build log kept as evidence (400 days); a `kani` job runs `cargo kani` when a `kani::proof` harness exists; one comment and gate over both (#131) |
 | Lint Helm | [`lint-helm.yml`](.github/workflows/lint-helm.yml) | `workflow_call` | Reusable kubeconform gate — renders Helm charts / Kustomize overlays and validates against Kubernetes API schemas; blocks on schema errors |
 | Dependency Scan (App) | [`dep-scan-app.yml`](.github/workflows/dep-scan-app.yml) | `workflow_call` | Reusable osv-scanner gate — scans all lockfiles against the OSV database; blocks on `fail-on-severity` and, with `fail-on-malicious` (default `true`), on any `MAL-*` advisory; SARIF to Security tab; `runs-on` defaults to Blacksmith x64 (#5) |
 | SBOM Generate | [`sbom-generate.yml`](.github/workflows/sbom-generate.yml) | `workflow_call` | Reusable syft build step — generates CycloneDX and SPDX SBOMs, uploads them as a workflow artefact, attaches them to the GitHub release on `release` events; `runs-on` defaults to Blacksmith x64 (#62) |
@@ -96,6 +97,8 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | Gobra | [`gobra`](.github/actions/gobra/action.yml) | Runs the pinned Gobra image per package with `--module`/`--include` from `go.mod`, annotates errors by category, writes `gobra.json`, the brief and `summary.json` | `working-directory` (default: `.`), `packages`, `map-json`, `gobra-image`, `java-xss` (default: `1g`), `java-xmx` (default: `4g`), `package-timeout-minutes` (default: `15`), `verify-timeout-minutes` (default: `45`), `backend` (default: `VSWITHSILICON`), `cache-dir` (default: `RUNNER_TEMP/gobra-cache`, outside the tree), `fail-on-unsupported` (default: `true`), `output-dir`, `gate` (default: `true`) |
 | TLA+ | [`tlaplus`](.github/actions/tlaplus/action.yml) | TLC from a checksum-verified `tla2tools.jar` on a pinned Temurin JDK, optional Apalache; parses violations and traces | `specs-dir` (default: `specs/`), `specs-list`, `workers` (default: `auto`), `timeout-seconds` (default: `480`), `tla-version` (default: `1.7.4`), `tla-sha256`, `java-version` (default: `21`), `use-apalache` (default: `false`), `apalache-version` (default: `0.62.3`), `apalache-length` (default: `10`), `output-dir`, `gate` (default: `true`) |
 | Alloy | [`alloy`](.github/actions/alloy/action.yml) | Alloy 6 CLI from the checksum-verified release; every `check` and `run`, with `expect` | `specs-dir` (default: `specs/`), `specs-list`, `alloy-version` (default: `6.2.0`), `alloy-sha256`, `timeout-seconds` (default: `480`), `output-dir`, `gate` (default: `true`) |
+| Lean | [`lean`](.github/actions/lean/action.yml) | elan from the checksum-verified release, the project's toolchain, the Mathlib cache, `lake build --wfail`; annotates errors and `sorry` | `project-dir` (default: `proofs/`), `lean-toolchain`, `use-mathlib-cache` (default: `true`), `elan-version` (default: `4.2.4`), `elan-sha256`, `output-dir`, `gate` (default: `true`) |
+| Kani | [`kani`](.github/actions/kani/action.yml) | Detects `kani::proof` in tracked `.rs` files, installs `kani-verifier` pinned, runs `cargo kani` per crate | `working-directory` (default: `.`), `kani-version` (default: `0.68.0`), `output-dir`, `gate` (default: `true`) |
 
 ### GitHub Actionlint
 
@@ -266,6 +269,15 @@ jobs:
       # specs-dir: specs/
       # use-apalache: true        # symbolic check; specs need @type annotations
       # runs-on: ubuntu-latest   # default is Blacksmith x64; without the Blacksmith app the job waits until cancelled
+
+  verify-lean:
+    permissions:
+      contents: read
+      pull-requests: write     # the rolling brief comment
+    uses: sparkgeo/github-actions/.github/workflows/verify-lean.yml@<SHA>
+    with:
+      actions-ref: <SHA>
+      # project-dir: proofs/
 ```
 
 A contracted module with a Hypothesis property and a CrossHair-confirmed postcondition: [`docs/examples/verify/python/`](docs/examples/verify/python/).
@@ -279,6 +291,8 @@ A Dafny quadkey core proven once (`Decode(Encode(x, y, zoom)) == (x, y, zoom)`) 
 An orientation predicate with Gobra pre- and postconditions: [`docs/examples/verify/go-gobra/`](docs/examples/verify/go-gobra/).
 
 A retry-with-idempotency-key protocol in TLA+ and a tenant-isolation model in Alloy: [`docs/examples/verify/models/`](docs/examples/verify/models/).
+
+A Mathlib proof that every longitude lands in an existing XYZ tile column: [`docs/examples/verify/lean/`](docs/examples/verify/lean/).
 
 ### Storage Optimizer
 
