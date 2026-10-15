@@ -1,0 +1,82 @@
+name: AI Inventory Check
+
+# Reusable PR gate (issue #102, plan Step 26): any file that configures an AI
+# agent, assistant or MCP server must have a row in docs/ai-agents.md with an
+# owner, class, risk tier, lifecycle state and kill switch. The inventory is
+# the agent registry: nothing gets a credential until it is on the list.
+#
+# Deliberately does NOT use step-security/harden-runner: this workflow runs in
+# the caller's context and may be consumed by private repos where third-party
+# CI telemetry is not acceptable. It reaches github.com only (checkout).
+
+on:
+  workflow_call:
+    inputs:
+      inventory-path:
+        description: 'Inventory file, relative to the repository root'
+        default: 'docs/ai-agents.md'
+        type: string
+      extra-patterns:
+        description: 'Additional config-file globs, comma-separated'
+        default: ''
+        type: string
+      exclude:
+        description: 'Comma-separated directories never matched; the composite checkout is always excluded'
+        default: '.git,node_modules'
+        type: string
+      actions-ref:
+        description: >-
+          Ref or commit SHA of sparkgeo/github-actions to load the composite
+          and the pattern list from. Pin this to the SAME SHA you pinned
+          ai-inventory-check.yml to; the default main floats (#282).
+        default: 'main'
+        type: string
+      runs-on:
+        description: 'Runner label; use ubuntu-latest without Blacksmith'
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      timeout-minutes:
+        description: 'Job timeout in minutes'
+        default: 5
+        type: number
+    outputs:
+      file-count:
+        description: 'Configuration files matched'
+        value: ${{ jobs.inventory.outputs.file-count }}
+
+# No permissions block: a reusable workflow inherits the caller job's granted
+# permissions. The caller grants `contents: read`.
+jobs:
+  inventory:
+    name: AI inventory
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    outputs:
+      file-count: ${{ steps.check.outputs.file-count }}
+    steps:
+      - name: Checkout repository under test
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      # Load the composite action and the bundled pattern list at actions-ref
+      # into a fixed path, then invoke it locally. Immutable only when the
+      # caller pins actions-ref to a SHA; the default main floats (#282).
+      - name: Checkout ai-inventory composite action
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          persist-credentials: false
+          dissociate: true
+          sparse-checkout: |
+            .github/actions/ai-inventory
+            policies/ai
+
+      - id: check
+        uses: ./.sparkgeo-github-actions/.github/actions/ai-inventory
+        with:
+          inventory-path: ${{ inputs.inventory-path }}
+          extra-patterns: ${{ inputs.extra-patterns }}
+          exclude: ${{ format('{0},.sparkgeo-github-actions', inputs.exclude) }}
