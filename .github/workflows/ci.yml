@@ -5059,3 +5059,31 @@ jobs:
           [ "${EOL}" = "0" ] || { echo "::error title=eol-check::expected eol-count 0, got '${EOL}'"; exit 1; }
           [ -n "${WARN}" ] || { echo "::error title=eol-check::warn-count output is empty"; exit 1; }
           [ "${UNKNOWN}" = "0" ] || { echo "::error title=eol-check::expected unknown-count 0 (endoflife.date answered), got '${UNKNOWN}'"; exit 1; }
+
+  # Pipeline posture (issue #234): dogfood the composite on this repository
+  # (scope repo, report-only, no upload), then the installed poutine on the
+  # fixture repository, which must report the injection and the
+  # pull_request_target head checkout. Audit egress: github.com release assets.
+  pipeline-posture:
+    name: Pipeline posture
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - id: posture
+        uses: ./.github/actions/pipeline-posture
+        with:
+          sarif-upload: "false"
+
+      - name: Fixture repository
+        run: tests/poutine/run.sh "${RUNNER_TEMP}/poutine"
