@@ -1,0 +1,651 @@
+{
+  "matches": [
+    {
+      "vulnerability": {
+        "id": "GHSA-xqr8-7jwr-rhp7",
+        "dataSource": "https://github.com/advisories/GHSA-xqr8-7jwr-rhp7",
+        "namespace": "github:language:python",
+        "severity": "High",
+        "urls": [
+          "https://github.com/certifi/python-certifi/security/advisories/GHSA-xqr8-7jwr-rhp7",
+          "https://github.com/certifi/python-certifi/commit/8fb96ed81f71e7097ed11bc4d9b19afd7ea5c909",
+          "https://nvd.nist.gov/vuln/detail/CVE-2023-37920",
+          "https://groups.google.com/a/mozilla.org/g/dev-security-policy/c/C-HrP1SEq1A",
+          "https://github.com/pypa/advisory-database/tree/main/vulns/certifi/PYSEC-2023-135.yaml",
+          "https://lists.fedoraproject.org/archives/list/package-announce@lists.fedoraproject.org/message/5EX6NG7WUFNUKGFHLM35KHHU3GAKXRTG",
+          "https://security.netapp.com/advisory/ntap-20240912-0002"
+        ],
+        "description": "Removal of e-Tugra root certificate",
+        "cvss": [
+          {
+            "type": "Secondary",
+            "version": "3.1",
+            "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N",
+            "metrics": {
+              "baseScore": 7.5,
+              "exploitabilityScore": 3.9,
+              "impactScore": 3.6
+            },
+            "vendorMetadata": {}
+          }
+        ],
+        "epss": [
+          {
+            "cve": "CVE-2023-37920",
+            "epss": 0.00568,
+            "percentile": 0.485,
+            "date": "2026-12-05"
+          }
+        ],
+        "cwes": [
+          {
+            "cve": "CVE-2023-37920",
+            "cwe": "CWE-345",
+            "source": "security-advisories@github.com",
+            "type": "Secondary"
+          },
+          {
+            "cve": "CVE-2023-37920",
+            "cwe": "CWE-345",
+            "source": "nvd@nist.gov",
+            "type": "Primary"
+          }
+        ],
+        "fix": {
+          "versions": [
+            "2023.7.22"
+          ],
+          "state": "fixed",
+          "available": [
+            {
+              "version": "2023.7.22",
+              "date": "2023-08-17",
+              "kind": "first-observed"
+            }
+          ]
+        },
+        "advisories": [],
+        "risk": 0.426
+      },
+      "relatedVulnerabilities": [
+        {
+          "id": "CVE-2023-37920",
+          "dataSource": "https://nvd.nist.gov/vuln/detail/CVE-2023-37920",
+          "namespace": "nvd:cpe",
+          "severity": "Critical",
+          "urls": [
+            "https://github.com/certifi/python-certifi/commit/8fb96ed81f71e7097ed11bc4d9b19afd7ea5c909",
+            "https://github.com/certifi/python-certifi/security/advisories/GHSA-xqr8-7jwr-rhp7",
+            "https://groups.google.com/a/mozilla.org/g/dev-security-policy/c/C-HrP1SEq1A",
+            "https://lists.fedoraproject.org/archives/list/package-announce@lists.fedoraproject.org/message/5EX6NG7WUFNUKGFHLM35KHHU3GAKXRTG/",
+            "https://security.netapp.com/advisory/ntap-20240912-0002/"
+          ],
+          "description": "Certifi is a curated collection of Root Certificates for validating the trustworthiness of SSL certificates while verifying the identity of TLS hosts. Certifi prior to version 2023.07.22 recognizes \"e-Tugra\" root certificates. e-Tugra's root certificates were subject to an investigation prompted by reporting of security issues in their systems. Certifi 2023.07.22 removes root certificates from \"e-Tugra\" from the root store.",
+          "cvss": [
+            {
+              "source": "nvd@nist.gov",
+              "type": "Primary",
+              "version": "3.1",
+              "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+              "metrics": {
+                "baseScore": 9.8,
+                "exploitabilityScore": 3.9,
+                "impactScore": 5.9
+              },
+              "vendorMetadata": {}
+            },
+            {
+              "source": "security-advisories@github.com",
+              "type": "Secondary",
+              "version": "3.1",
+              "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N",
+              "metrics": {
+                "baseScore": 7.5,
+                "exploitabilityScore": 3.9,
+                "impactScore": 3.6
+              },
+              "vendorMetadata": {}
+            }
+          ],
+          "epss": [
+            {
+              "cve": "CVE-2023-37920",
+              "epss": 0.00568,
+              "percentile": 0.485,
+              "date": "2026-12-05"
+            }
+          ],
+          "cwes": [
+            {
+              "cve": "CVE-2023-37920",
+              "cwe": "CWE-345",
+              "source": "security-advisories@github.com",
+              "type": "Secondary"
+            },
+            {
+              "cve": "CVE-2023-37920",
+              "cwe": "CWE-345",
+              "source": "nvd@nist.gov",
+              "type": "Primary"
+            }
+          ]
+        }
+      ],
+      "matchDetails": [
+        {
+          "type": "exact-direct-match",
+          "matcher": "python-matcher",
+          "searchedBy": {
+            "language": "python",
+            "namespace": "github:language:python",
+            "package": {
+              "name": "certifi",
+              "version": "2022.12.7"
+            }
+          },
+          "found": {
+            "vulnerabilityID": "GHSA-xqr8-7jwr-rhp7",
+            "versionConstraint": ">=2015.4.28,<2023.7.22 (python)"
+          },
+          "fix": {
+            "suggestedVersion": "2023.7.22"
+          }
+        }
+      ],
+      "artifact": {
+        "id": "pkg:pypi/certifi@2022.12.7?package-id=fixture",
+        "name": "certifi",
+        "version": "2022.12.7",
+        "type": "python",
+        "locations": null,
+        "language": "python",
+        "licenses": [],
+        "cpes": [],
+        "purl": "pkg:pypi/certifi@2022.12.7",
+        "upstreams": []
+      }
+    },
+    {
+      "vulnerability": {
+        "id": "GHSA-248v-346w-9cwc",
+        "dataSource": "https://github.com/advisories/GHSA-248v-346w-9cwc",
+        "namespace": "github:language:python",
+        "severity": "Low",
+        "urls": [
+          "https://github.com/certifi/python-certifi/security/advisories/GHSA-248v-346w-9cwc",
+          "https://github.com/certifi/python-certifi/commit/bd8153872e9c6fc98f4023df9c2deaffea2fa463",
+          "https://nvd.nist.gov/vuln/detail/CVE-2024-39689",
+          "https://groups.google.com/a/mozilla.org/g/dev-security-policy/c/XpknYMPO8dI",
+          "https://security.netapp.com/advisory/ntap-20241206-0001",
+          "https://github.com/pypa/advisory-database/tree/main/vulns/certifi/PYSEC-2024-230.yaml"
+        ],
+        "description": "Certifi removes GLOBALTRUST root certificate",
+        "cvss": [],
+        "epss": [
+          {
+            "cve": "CVE-2024-39689",
+            "epss": 0.01049,
+            "percentile": 0.65386,
+            "date": "2026-12-05"
+          }
+        ],
+        "cwes": [
+          {
+            "cve": "CVE-2024-39689",
+            "cwe": "CWE-345",
+            "source": "security-advisories@github.com",
+            "type": "Secondary"
+          },
+          {
+            "cve": "CVE-2024-39689",
+            "cwe": "CWE-345",
+            "source": "nvd@nist.gov",
+            "type": "Primary"
+          }
+        ],
+        "fix": {
+          "versions": [
+            "2024.7.4"
+          ],
+          "state": "fixed",
+          "available": [
+            {
+              "version": "2024.7.4",
+              "date": "2025-02-12",
+              "kind": "first-observed"
+            }
+          ]
+        },
+        "advisories": [],
+        "risk": 0.3147
+      },
+      "relatedVulnerabilities": [
+        {
+          "id": "CVE-2024-39689",
+          "dataSource": "https://nvd.nist.gov/vuln/detail/CVE-2024-39689",
+          "namespace": "nvd:cpe",
+          "severity": "High",
+          "urls": [
+            "https://github.com/certifi/python-certifi/commit/bd8153872e9c6fc98f4023df9c2deaffea2fa463",
+            "https://github.com/certifi/python-certifi/security/advisories/GHSA-248v-346w-9cwc",
+            "https://groups.google.com/a/mozilla.org/g/dev-security-policy/c/XpknYMPO8dI",
+            "https://security.netapp.com/advisory/ntap-20241206-0001/"
+          ],
+          "description": "Certifi is a curated collection of Root Certificates for validating the trustworthiness of SSL certificates while verifying the identity of TLS hosts. Certifi starting in 2021.5.30 and prior to 2024.7.4 recognized root certificates from `GLOBALTRUST`. Certifi 2024.7.04 removes root certificates from `GLOBALTRUST` from the root store. These are in the process of being removed from Mozilla's trust store. `GLOBALTRUST`'s root certificates are being removed pursuant to an investigation which identified \"long-running and unresolved compliance issues.\"",
+          "cvss": [
+            {
+              "source": "nvd@nist.gov",
+              "type": "Primary",
+              "version": "3.1",
+              "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N",
+              "metrics": {
+                "baseScore": 7.5,
+                "exploitabilityScore": 3.9,
+                "impactScore": 3.6
+              },
+              "vendorMetadata": {}
+            },
+            {
+              "source": "security-advisories@github.com",
+              "type": "Secondary",
+              "version": "3.1",
+              "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N",
+              "metrics": {
+                "baseScore": 7.5,
+                "exploitabilityScore": 3.9,
+                "impactScore": 3.6
+              },
+              "vendorMetadata": {}
+            }
+          ],
+          "epss": [
+            {
+              "cve": "CVE-2024-39689",
+              "epss": 0.01049,
+              "percentile": 0.65386,
+              "date": "2026-12-05"
+            }
+          ],
+          "cwes": [
+            {
+              "cve": "CVE-2024-39689",
+              "cwe": "CWE-345",
+              "source": "security-advisories@github.com",
+              "type": "Secondary"
+            },
+            {
+              "cve": "CVE-2024-39689",
+              "cwe": "CWE-345",
+              "source": "nvd@nist.gov",
+              "type": "Primary"
+            }
+          ]
+        }
+      ],
+      "matchDetails": [
+        {
+          "type": "exact-direct-match",
+          "matcher": "python-matcher",
+          "searchedBy": {
+            "language": "python",
+            "namespace": "github:language:python",
+            "package": {
+              "name": "certifi",
+              "version": "2022.12.7"
+            }
+          },
+          "found": {
+            "vulnerabilityID": "GHSA-248v-346w-9cwc",
+            "versionConstraint": ">=2021.5.30,<2024.7.4 (python)"
+          },
+          "fix": {
+            "suggestedVersion": "2024.7.4"
+          }
+        }
+      ],
+      "artifact": {
+        "id": "pkg:pypi/certifi@2022.12.7?package-id=fixture",
+        "name": "certifi",
+        "version": "2022.12.7",
+        "type": "python",
+        "locations": null,
+        "language": "python",
+        "licenses": [],
+        "cpes": [],
+        "purl": "pkg:pypi/certifi@2022.12.7",
+        "upstreams": []
+      }
+    }
+  ],
+  "source": {
+    "type": "sbom-file",
+    "target": "tests/vex/fixtures/sbom.cyclonedx.json"
+  },
+  "distro": {
+    "name": "",
+    "version": "",
+    "idLike": null
+  },
+  "descriptor": {
+    "name": "grype",
+    "version": "0.122.1",
+    "configuration": {
+      "output": [
+        "json"
+      ],
+      "file": "tests/vex/fixtures/results/without-vex.json",
+      "pretty": false,
+      "distro": "",
+      "add-cpes-if-none": false,
+      "output-template-file": "",
+      "check-for-app-update": true,
+      "only-fixed": false,
+      "only-notfixed": false,
+      "ignore-wontfix": "",
+      "platform": "",
+      "search": {
+        "scope": "squashed",
+        "unindexed-archives": false,
+        "indexed-archives": true
+      },
+      "ignore": [
+        {
+          "vulnerability": "",
+          "include-aliases": false,
+          "reason": "",
+          "namespace": "",
+          "fix-state": "",
+          "package": {
+            "name": "kernel-headers",
+            "version": "",
+            "language": "",
+            "type": "rpm",
+            "location": "",
+            "upstream-name": "kernel"
+          },
+          "vex-status": "",
+          "vex-justification": "",
+          "match-type": "exact-indirect-match"
+        },
+        {
+          "vulnerability": "",
+          "include-aliases": false,
+          "reason": "",
+          "namespace": "",
+          "fix-state": "",
+          "package": {
+            "name": "linux(-.*)?-headers-.*",
+            "version": "",
+            "language": "",
+            "type": "deb",
+            "location": "",
+            "upstream-name": "linux.*"
+          },
+          "vex-status": "",
+          "vex-justification": "",
+          "match-type": "exact-indirect-match"
+        },
+        {
+          "vulnerability": "",
+          "include-aliases": false,
+          "reason": "",
+          "namespace": "",
+          "fix-state": "",
+          "package": {
+            "name": "linux-libc-dev",
+            "version": "",
+            "language": "",
+            "type": "deb",
+            "location": "",
+            "upstream-name": "linux"
+          },
+          "vex-status": "",
+          "vex-justification": "",
+          "match-type": "exact-indirect-match"
+        },
+        {
+          "vulnerability": "",
+          "include-aliases": false,
+          "reason": "",
+          "namespace": "",
+          "fix-state": "",
+          "package": {
+            "name": "linux-kbuild-.*",
+            "version": "",
+            "language": "",
+            "type": "deb",
+            "location": "",
+            "upstream-name": "linux.*"
+          },
+          "vex-status": "",
+          "vex-justification": "",
+          "match-type": "exact-indirect-match"
+        }
+      ],
+      "exclude": [],
+      "externalSources": {
+        "enable": false,
+        "maven": {
+          "searchUpstreamBySha1": true,
+          "baseUrl": "https://search.maven.org/solrsearch/select",
+          "rateLimit": 300000000
+        }
+      },
+      "match": {
+        "java": {
+          "using-cpes": false
+        },
+        "jvm": {
+          "using-cpes": true
+        },
+        "dotnet": {
+          "using-cpes": false
+        },
+        "golang": {
+          "using-cpes": false,
+          "always-use-cpe-for-stdlib": false,
+          "allow-main-module-pseudo-version-comparison": false
+        },
+        "javascript": {
+          "using-cpes": false
+        },
+        "python": {
+          "using-cpes": false
+        },
+        "ruby": {
+          "using-cpes": false
+        },
+        "rust": {
+          "using-cpes": false
+        },
+        "hex": {
+          "using-cpes": false
+        },
+        "stock": {
+          "using-cpes": true
+        },
+        "dpkg": {
+          "using-cpes": false,
+          "missing-epoch-strategy": "zero",
+          "use-cpes-for-eol": false
+        },
+        "rpm": {
+          "using-cpes": false,
+          "missing-epoch-strategy": "auto",
+          "use-cpes-for-eol": false
+        }
+      },
+      "fail-on-severity": "",
+      "registry": {
+        "insecure-skip-tls-verify": false,
+        "insecure-use-http": false,
+        "ca-cert": ""
+      },
+      "show-suppressed": false,
+      "include-matcher-suppressions": false,
+      "by-cve": false,
+      "SortBy": {
+        "sort-by": "risk"
+      },
+      "name": "",
+      "default-image-pull-source": "",
+      "from": null,
+      "vex-documents": [],
+      "vex-add": [],
+      "match-upstream-kernel-headers": false,
+      "fix-channel": {
+        "redhat-eus": {
+          "apply": "auto",
+          "versions": ">= 8.0"
+        },
+        "ubuntu-esm": {
+          "apply": "auto",
+          "versions": ""
+        }
+      },
+      "timestamp": true,
+      "alerts": {
+        "enable-eol-distro-warnings": true
+      },
+      "db": {
+        "cache-dir": "/home/mehul/.cache/grype/db",
+        "update-url": "https://grype.anchore.io/databases",
+        "ca-cert": "",
+        "auto-update": true,
+        "validate-by-hash-on-start": true,
+        "validate-age": true,
+        "max-allowed-built-age": 432000000000000,
+        "require-update-check": false,
+        "update-available-timeout": 30000000000,
+        "update-download-timeout": 300000000000,
+        "max-update-check-frequency": 7200000000000
+      },
+      "exp": {},
+      "dev": {
+        "db": {
+          "debug": false
+        }
+      }
+    },
+    "db": {
+      "status": {
+        "schemaVersion": "v6.1.10",
+        "from": "https://grype.anchore.io/databases/v6/vulnerability-db_v6.1.10_2026-12-06T00:22:39Z_1796538004.tar.zst?checksum=sha256%3A0a1374c49ff7d19ba620501b73b6316fcac293a89651ed2dd2bd01dcf15c7e3c",
+        "built": "2026-12-06T06:20:04Z",
+        "path": "/home/mehul/.cache/grype/db/6/vulnerability.db",
+        "valid": true
+      },
+      "providers": {
+        "alma": {
+          "captured": "2026-12-06T00:23:12Z",
+          "input": "xxh64:506fd6757d904ada"
+        },
+        "alpine": {
+          "captured": "2026-12-06T00:22:39Z",
+          "input": "xxh64:0953ee09bb06cafe"
+        },
+        "amazon": {
+          "captured": "2026-12-06T00:23:26Z",
+          "input": "xxh64:50c05d4bd397c660"
+        },
+        "arch": {
+          "captured": "2026-12-06T00:23:18Z",
+          "input": "xxh64:5b1e3055ca5d7306"
+        },
+        "bitnami": {
+          "captured": "2026-12-06T00:23:07Z",
+          "input": "xxh64:dbe92c8aefcc4edc"
+        },
+        "chainguard": {
+          "captured": "2026-12-06T00:22:54Z",
+          "input": "xxh64:f9a2133ca22364f2"
+        },
+        "chainguard-libraries": {
+          "captured": "2026-12-06T00:22:57Z",
+          "input": "xxh64:86980b3a7bb9d451"
+        },
+        "debian": {
+          "captured": "2026-12-06T00:23:05Z",
+          "input": "xxh64:567a0ddcc095e9d9"
+        },
+        "dhi": {
+          "captured": "2026-12-06T00:23:58Z",
+          "input": "xxh64:7e195bb79991d6f4"
+        },
+        "echo": {
+          "captured": "2026-12-06T00:22:42Z",
+          "input": "xxh64:32058234c987045a"
+        },
+        "eol": {
+          "captured": "2026-12-06T00:22:47Z",
+          "input": "xxh64:1aca70d7eb525510"
+        },
+        "epss": {
+          "captured": "2026-12-06T00:23:04Z",
+          "input": "xxh64:68f81d12886210b2"
+        },
+        "fedora": {
+          "captured": "2026-12-06T00:22:54Z",
+          "input": "xxh64:25fc0a7e70c163c7"
+        },
+        "github": {
+          "captured": "2026-12-06T00:23:13Z",
+          "input": "xxh64:64b5072e8e70d7f6"
+        },
+        "govulndb": {
+          "captured": "2026-12-06T00:23:02Z",
+          "input": "xxh64:4d42e8604f5f6a86"
+        },
+        "hummingbird": {
+          "captured": "2026-12-06T00:25:03Z",
+          "input": "xxh64:4545cab3f4c94b1d"
+        },
+        "kev": {
+          "captured": "2026-12-06T00:23:22Z",
+          "input": "xxh64:a91088735ace84da"
+        },
+        "mariner": {
+          "captured": "2026-12-06T00:23:05Z",
+          "input": "xxh64:517e663b93890a95"
+        },
+        "minimos": {
+          "captured": "2026-12-06T00:22:49Z",
+          "input": "xxh64:94a89cfc348c5bec"
+        },
+        "nvd": {
+          "captured": "2026-12-06T00:24:05Z",
+          "input": "xxh64:dcdfb744c02e0c9d"
+        },
+        "oracle": {
+          "captured": "2026-12-06T00:23:04Z",
+          "input": "xxh64:03db94d9a634d12f"
+        },
+        "photon": {
+          "captured": "2026-12-06T00:22:42Z",
+          "input": "xxh64:dfeef9bc289585db"
+        },
+        "rhel": {
+          "captured": "2026-12-06T00:23:59Z",
+          "input": "xxh64:0f3358850b8f4ce9"
+        },
+        "secureos": {
+          "captured": "2026-12-06T00:23:24Z",
+          "input": "xxh64:d1abb0b1c75400e0"
+        },
+        "sles": {
+          "captured": "2026-12-06T00:24:20Z",
+          "input": "xxh64:f6750883ef5b02ff"
+        },
+        "ubuntu": {
+          "captured": "2026-12-06T00:24:04Z",
+          "input": "xxh64:fe6af4594d6475a7"
+        },
+        "wolfi": {
+          "captured": "2026-12-06T00:22:49Z",
+          "input": "xxh64:3984d1cc4251bf75"
+        }
+      }
+    },
+    "timestamp": "2026-12-06T20:01:31.116871821-07:00"
+  }
+}

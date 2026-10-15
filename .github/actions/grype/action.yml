@@ -34,6 +34,9 @@ inputs:
   only-fixed:
     description: "Ignore matches that have no fix available yet."
     default: "false"
+  vex:
+    description: "Optional merged OpenVEX document (from the vex composite, issue #232). grype drops the matches it marks not_affected or fixed before the gate; they are listed as not affected per VEX, and statements that match nothing are flagged stale."
+    default: ""
   sarif-upload:
     description: "Upload SARIF results to the GitHub Security tab (needs security-events: write)."
     default: "true"
@@ -47,6 +50,12 @@ outputs:
   max-severity:
     description: "max-score as a severity: critical, high, medium, low or none."
     value: ${{ steps.gate.outputs.max-severity }}
+  vex-suppressed-count:
+    description: "Matches the vex document covered (empty without vex)."
+    value: ${{ steps.vex.outputs.vex-suppressed-count }}
+  vex-stale-count:
+    description: "VEX statements that match no finding grype reports (empty without vex)."
+    value: ${{ steps.vex.outputs.vex-stale-count }}
 runs:
   using: "composite"
   steps:
@@ -75,6 +84,7 @@ runs:
       env:
         SBOM: ${{ inputs.sbom }}
         ONLY_FIXED: ${{ inputs.only-fixed }}
+        VEX: ${{ inputs.vex }}
         GRYPE_CHECK_FOR_APP_UPDATE: "false"
       run: |
         set -euo pipefail
@@ -88,6 +98,10 @@ runs:
         ARGS=(--quiet -o "json=${RESULTS}" -o "sarif=${SARIF}")
         if [ "${ONLY_FIXED}" = "true" ]; then
           ARGS+=(--only-fixed)
+        fi
+        if [ -n "${VEX}" ]; then
+          [ -f "${VEX}" ] || { echo "::error title=grype::VEX document not found: ${VEX}"; exit 2; }
+          ARGS+=(--vex "${VEX}")
         fi
         # The gate decides pass/fail. grype exits 2 when a fail-on-severity in the
         # caller's .grype.yaml trips; it has still written its results then.
@@ -106,6 +120,15 @@ runs:
       with:
         sarif_file: ${{ steps.scan.outputs.sarif }}
         category: ${{ inputs.sarif-category }}
+
+    - name: VEX report
+      id: vex
+      if: ${{ !cancelled() && steps.scan.outcome == 'success' && inputs.vex != '' }}
+      shell: bash
+      env:
+        RESULTS: ${{ steps.scan.outputs.results }}
+        VEX: ${{ inputs.vex }}
+      run: bash "${GITHUB_ACTION_PATH}/vex-report.sh"
 
     # Annotate and gate even when the SARIF upload failed.
     - name: Enforce gate
