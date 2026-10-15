@@ -127,14 +127,20 @@ def resolve(changed, entries, high_risk):
 
 
 def covers_warnings(changed, entries):
-    out = []
+    """Code a model `covers` changed while the model did not: one warning per
+    covers glob, and one stale_models entry per model (verify-models.yml)."""
+    out, stale = [], []
     for e in entries:
         model_touched = any(glob_match(f, e["glob"]) for f in changed)
+        code = set()
         for cg in e.get("covers", []) or []:
             touched = [f for f in changed if glob_match(f, cg)]
             if touched and not model_touched:
                 out.append(f"{', '.join(touched[:3])} changed but the model {e['glob']} did not")
-    return out
+                code.update(touched)
+        if code:
+            stale.append({"model": e["glob"], "code": sorted(code)})
+    return out, stale
 
 
 def summary_text(changed, files, mapped, bare, fallback, table, errors, warnings):
@@ -176,7 +182,8 @@ def main():
     where = "the HIGH_RISK_GLOBS fallback (no verify.yml)" if fallback else args.map
     for f in bare:
         (errors if args.strict_high_risk else warnings).append(f"{f}: high-risk path with no rung in {where}")
-    warnings += covers_warnings(changed, entries)
+    covers, stale = covers_warnings(changed, entries)
+    warnings += covers
 
     table = None  # None: no PR body to check; otherwise the filled-row count
     if args.pr_body and os.path.exists(args.pr_body):
@@ -209,7 +216,7 @@ def main():
         with open(args.output, "w") as fh:
             json.dump({"version": 1, "fallback": fallback, "high_risk_globs": high_risk, "files": files, "mapped": mapped,
                        "bare_high_risk": bare, "table_rows": table, "errors": errors, "warnings": warnings,
-                       "by_tool": dict(sorted(by_tool.items())),
+                       "stale_models": stale, "by_tool": dict(sorted(by_tool.items())),
                        "by_rung": {r: sorted(f for f in mapped if r in files[f]["rungs"])
                                    for r in sorted({r for f in mapped for r in files[f]["rungs"]})}}, fh, indent=1)
             fh.write("\n")
