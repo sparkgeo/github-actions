@@ -137,6 +137,10 @@ Rules:
 - Pin the verification to the signing workflow and the release ref (`certificate-identity-regexp` for cosign; `--signer-workflow` plus `--source-ref` for `gh attestation verify`). A regexp of `.*` accepts any GitHub Actions workflow anywhere, and a missing `--source-ref` accepts attestations made on any branch. `build-provenance.yml` attests whatever its caller passes, so also check that `buildConfigURI` names your release workflow.
 - The SBOM that is attested is the SBOM that `sbom-scan.yml` checked; do not regenerate it between scan and release.
 
+## Verification
+
+Changes on paths listed in the repository's `verify.yml` (or matching the high-risk fallback globs) carry the rungs the map names: a contract, a property, a fuzz target, a Dafny lemma, a TLA+ invariant or a Lean theorem. The PR body's `## Verification` table cites which covers each acceptance criterion. Verdict wording, budgets and what blocks at each tier: [`docs/verification.md`](docs/verification.md).
+
 ## Security pillars reference
 
 | Pillar | Issue | Summary |
