@@ -1,0 +1,102 @@
+name: "dast-report"
+description: |
+  Combines the scheduled DAST results (ZAP full scan, ZAP API scan, nuclei;
+  issue #68), gates them on fail-on-severity (docs/gate-policy.md), and opens
+  or updates one tracking issue per target host when there are High or
+  Critical findings. ZAP alerts go through the zap-baseline gate's rules file
+  and target filter. A results file that is named but missing fails the job:
+  its scan did not finish. Tracking issues are never opened in a public
+  repository, where they would publish the findings; the step warns instead. The issue's body
+  always shows the current High and Critical list; a run that finds a new
+  one also comments, so watchers are notified.
+
+  guard.py, in the same directory, is the production guard the scheduled
+  workflow runs before any scan.
+
+  Required permissions on the calling job: contents: read, plus issues: write
+  when open-issues is true.
+inputs:
+  target-url:
+    description: "The scanned URL (names the tracking issue)."
+    required: true
+  zap-reports:
+    description: "Newline-separated ZAP JSON reports; each must exist."
+    default: ""
+  nuclei-results:
+    description: "nuclei JSON export; must exist when set."
+    default: ""
+  rules-file:
+    description: "ZAP rules file the scans used (same format as zap-baseline)."
+    default: ""
+  fail-on-severity:
+    description: "docs/gate-policy.md level that fails the job: critical, high, medium, low or none."
+    default: "high"
+  open-issues:
+    description: "Open or update the tracking issue for High and Critical findings (private repositories only)."
+    default: "true"
+  github-token:
+    description: "Token for the issue step."
+    default: ${{ github.token }}
+outputs:
+  high-count:
+    description: "High findings."
+    value: ${{ steps.report.outputs.high-count }}
+  critical-count:
+    description: "Critical findings."
+    value: ${{ steps.report.outputs.critical-count }}
+  blocking-count:
+    description: "Findings at or above fail-on-severity."
+    value: ${{ steps.report.outputs.blocking-count }}
+  findings:
+    description: "Path of the High and Critical findings JSON."
+    value: ${{ steps.report.outputs.findings }}
+runs:
+  using: "composite"
+  steps:
+    - name: Combine results
+      id: report
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target-url }}
+        ZAP: ${{ inputs.zap-reports }}
+        NUCLEI: ${{ inputs.nuclei-results }}
+        RULES: ${{ inputs.rules-file }}
+        FAIL_ON: ${{ inputs.fail-on-severity }}
+      run: |
+        set -euo pipefail
+        OUT="${RUNNER_TEMP}/dast-findings.json"
+        args=(--out "${OUT}" --fail-on-severity "${FAIL_ON}" --target "${TARGET}" --rules "${RULES}")
+        while IFS= read -r f; do [ -z "${f}" ] || args+=(--zap "${f}"); done <<< "${ZAP}"
+        [ -z "${NUCLEI}" ] || args+=(--nuclei "${NUCLEI}")
+        status=0
+        python3 -I "${GITHUB_ACTION_PATH}/report.py" "${args[@]}" >> "${GITHUB_OUTPUT}" || status=$?
+        # 1 is "findings block"; anything else (unreadable results, bad input) fails here, before the issue step.
+        [ "${status}" -le 1 ] || exit "${status}"
+        echo "findings=${OUT}" >> "${GITHUB_OUTPUT}"
+        echo "status=${status}" >> "${GITHUB_OUTPUT}"
+
+    - name: Open or update the tracking issue
+      if: inputs.open-issues == 'true'
+      shell: bash
+      env:
+        PRIVATE: ${{ github.event.repository.private }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        REPO: ${{ github.repository }}
+        TARGET: ${{ inputs.target-url }}
+        FINDINGS: ${{ steps.report.outputs.findings }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        if [ "${PRIVATE}" != "true" ]; then
+          echo "::warning title=dast-scheduled::not opening a tracking issue: ${REPO} is not private, and the issue would publish the findings; see the job summary"
+          exit 0
+        fi
+        bash "${GITHUB_ACTION_PATH}/issue.sh"
+
+    - name: Gate
+      if: steps.report.outputs.status != '0'
+      shell: bash
+      env:
+        FAIL_ON: ${{ inputs.fail-on-severity }}
+      run: |
+        echo "::error title=dast-scheduled::findings at or above '${FAIL_ON}'; see the job summary and the tracking issue"
+        exit 1
