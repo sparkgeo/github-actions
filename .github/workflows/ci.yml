@@ -4986,3 +4986,39 @@ jobs:
           # six and github.com/pkg/errors, both analysed.
           [ "${SCANNED}/${ERRORS}" = "2/0" ] || { echo "::error title=guarddog::expected 2 analysed, got ${SCANNED} scanned, ${ERRORS} errors"; exit 1; }
           [ "${VSIX_OUTCOME}/${VSIX_BLOCKING}" = "failure/1" ] || { echo "::error title=guarddog::expected the .vsix to block, got ${VSIX_OUTCOME}, ${VSIX_BLOCKING} blocking"; exit 1; }
+
+  # End-of-life check (issue #230): eol.py against recorded endoflife.date
+  # responses with a fixed date (detection, eol/warn/ok, cache fallback) and
+  # issues.sh against a fake gh (open once, then update), then a live smoke
+  # run of the composite with open-issues off. Audit egress: endoflife.date.
+  eol-check:
+    name: End-of-life check
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Recorded-response fixtures
+        run: tests/eol-check/run.sh
+
+      - id: live
+        uses: ./.github/actions/eol-check
+        with:
+          working-directory: .github
+          products: python:3.12
+          open-issues: "false"
+
+      - name: Assert the live smoke run
+        env:
+          EOL: ${{ steps.live.outputs.eol-count }}
+        run: |
+          [ "${EOL}" = "0" ] || { echo "::error title=eol-check::python 3.12 reported past end of life (${EOL})"; exit 1; }
