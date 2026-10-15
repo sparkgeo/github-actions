@@ -40,6 +40,8 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | Verify (Models) | [`verify-models.yml`](.github/workflows/verify-models.yml) | `workflow_call` | Reusable model checking: TLC (optionally Apalache) on every changed `.tla` with a `.cfg` and Alloy on every changed `.als`, plus the specs whose mapped code changed; violations, counterexample instances and vacuous runs block with the trace in the PR comment; a model-drift reminder when covered code changed without its spec (#130). Inputs: `specs` (explicit list), `specs-dir` (default `specs/`), `map-path`, `tlc-workers`, `use-apalache`, `timeout-minutes` (default 30), `artifact-name`. Outputs `tla`, `alloy`, `blocking`. A read-only `models` job and a `report` job that posts one rolling PR comment (by marker), gate last. `runs-on` defaults to Blacksmith x64 (x64 only; use `ubuntu-latest` without the Blacksmith app); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
 | Verify (Lean) | [`verify-lean.yml`](.github/workflows/verify-lean.yml) | `workflow_call` | Reusable machine-checked proof gate: `lake build --wfail` (any `sorry` fails) with the Mathlib cache, `.olean` tree and build log kept as evidence (400 days); a `kani` job runs `cargo kani` when a `kani::proof` harness exists; one comment and gate over both (#131). Inputs: `project-dir` (default `proofs/`), `lean-toolchain`, `use-mathlib-cache`, `retain-artifacts-days` (default 400), `kani-dir`, `kani-version`, `timeout-minutes` (default 60), `artifact-name`, `gate` (default `true`; `false` reports only). Outputs `lean`, `kani`, `blocking`. Read-only `lean` and `kani` jobs and a `report` job that posts one rolling PR comment (by marker), gate last; the Lean cache is saved only from the default branch. `runs-on` defaults to Blacksmith x64 (x64 only; use `ubuntu-latest` without the Blacksmith app); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
 | Accessibility Scan | [`a11y-scan.yml`](.github/workflows/a11y-scan.yml) | `workflow_call` | Reusable WCAG 2.1 AA gate — axe-core against a preview URL or a static build served in the job, rules scoped by `tags`, JSON and HTML reports as an artefact, violations in the job summary; `fail-on-violations: false` is report-only (#70). Inputs: `target-url`, `build-dir` (default `dist`), `build-command`, `node-version` (default `22`), `spa-fallback`, `urls-file`, `tags`, `fail-on-violations` (default `true`), `load-delay`, `page-timeout` (default `90` s), `artifact-name` (default `a11y-report`; distinct per call), `retention-days` (default `14`), `runs-on` (default `blacksmith-2vcpu-ubuntu-2404`; `ubuntu-latest` without Blacksmith), `timeout-minutes` (default `20`), `actions-ref` (pin to the same SHA as the workflow). Outputs (strings, empty if the job fails early): `violation-count`, `element-count`, `page-count`. Caller grants `contents: read` |
+| Lint IaC | [`lint-iac.yml`](.github/workflows/lint-iac.yml) | `workflow_call` | Reusable tflint gate — recursive Terraform/OpenTofu lint, provider-agnostic via `.tflint.hcl`, inline PR annotations, plugin caching |
+| Fuzz | [`fuzz.yml`](.github/workflows/fuzz.yml) | `workflow_call` | Reusable scheduled fuzz run — atheris (python), `go test -fuzz` (go) or cargo-fuzz (rust) per target for `duration`; crash inputs and corpus as artefacts, corpus cached between runs, a `fuzz-crash` tracking issue opened or updated on a new crash (#76) |
 | Lint Helm | [`lint-helm.yml`](.github/workflows/lint-helm.yml) | `workflow_call` | Reusable kubeconform gate — renders Helm charts / Kustomize overlays and validates against Kubernetes API schemas; blocks on schema errors |
 | Container Scan | [`container-scan.yml`](.github/workflows/container-scan.yml) | `workflow_call` | Reusable trivy gate — OS and language-package CVEs plus embedded secrets in a built image (registry ref or `docker save` artifact); SARIF to Security tab; blocks on `fail-on-severity` (CVSS, shared `severity-gate`) and on any secret. Inputs: `image-ref` or `image-artifact` (+ `image-tar`, default `image.tar`), `scanners` (default `vuln,secret`), `fail-on-severity` (default `critical`), `ignore-unfixed` (default `false`), `trivyignore-path` (default `.trivyignore`), `sarif-upload` (default `true`), `sarif-category` (default `trivy-image`), `vex-artifact`, `registry` and `registry-username` with secret `registry-password`. Outputs `max-severity`, `max-score`, `secret-count`, `vex-suppressed-count`. `runs-on` defaults to Blacksmith x64 (x64 only; use `ubuntu-latest` without the Blacksmith app); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
 | Dependency Scan (App) | [`dep-scan-app.yml`](.github/workflows/dep-scan-app.yml) | `workflow_call` | Reusable osv-scanner gate — scans all lockfiles against the OSV database; blocks on `fail-on-severity` and, with `fail-on-malicious` (default `true`), on any `MAL-*` advisory; SARIF to Security tab; `runs-on` defaults to Blacksmith x64 (#5) |
@@ -126,6 +128,7 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | govulncheck | [`govulncheck`](.github/actions/govulncheck/action.yml) | Installs the stable Go toolchain and a pinned govulncheck; classifies every advisory as reachable, imported or module-only from the JSON call traces; inline error annotation at the calling line for reachable ones, notice for imported ones; uploads govulncheck SARIF; fails on reachable advisories when `fail-on` is `reachable` | `working-directory` (default: `.`), `go-version` (default: `stable`; the toolchain that builds and runs govulncheck), `stdlib-version` (default: `""`, the `toolchain` line of go.mod, else its `go` line), `version` (default: `v1.9.0`), `fail-on` (default: `reachable`), `packages` (default: `./...`; split on whitespace), `sarif-upload` (default: `true`), `sarif-category` (default: `govulncheck`). A failed scan (module does not build, database unreachable) fails the step. Outputs `reachable-count`, `imported-count`, `module-count`, `report-file` |
 | Sigma Lint | [`sigma-lint`](.github/actions/sigma-lint/action.yml) | Installs sigma-cli and the supported backends from a hash-locked `requirements.txt` into a virtualenv, runs `sigma check`, checks the per-rule test cases, converts every rule on its own (with filters, correlations with their rules) to `<rule id>.txt` and lists conversion failures, rules without a test case, rules per logsource product and rules not modified in `stale-days` in the job summary | `rules-dir` (default: `detections/rules`), `tests-dir` (default: `detections/tests`), `backend` (default: `none`), `pipeline`, `require-test-case` (default: `true`), `output-dir` (default: `converted`), `stale-days` (default: `365`), `exclude-validators` (default: `attacktag,d3_fendtag`) |
 | Accessibility Scan | [`axe`](.github/actions/axe/action.yml) | Runs `@axe-core/cli` 4.13.0 from a hash-locked `package-lock.json` (`npm ci --ignore-scripts`) with the runner image's Chrome and ChromeDriver (`CHROMEWEBDRIVER`; GitHub-hosted ubuntu-24.04 and Blacksmith ubuntu-2404 have both) against `target-url` or a locally served `build-dir` for each path in `urls-file`. Every URL must answer 2xx and get a result, or the step fails in any mode. Writes `results.json` and `report.html`, annotates every failing element, fails on any violation unless report-only. Outputs `violation-count`, `element-count`, `page-count`, `output-dir`; needs `contents: read` | `target-url`, `build-dir` (default: `dist`), `spa-fallback` (default: `false`), `urls-file`, `tags` (default: `wcag2a,wcag2aa,wcag21aa`), `fail-on-violations` (default: `true`), `output-dir` (default: `a11y`), `load-delay`, `timeout` (default: `90`) |
+| Fuzz | [`fuzz`](.github/actions/fuzz/action.yml) | Runs each fuzz target for the time box with the engine the caller installed, collects crash inputs into `crash-dir/<target>/`, annotates them and writes the summary and `report.json`; exit 1 on a crash or a target that did not run | `runtime` (python/go/rust), `targets`, `duration` (default: `10m`), `working-directory`, `corpus-dir` (default: `testdata/fuzz`), `crash-dir` (default: `fuzz-crashes`), `python` |
 
 ### GitHub Actionlint
 
@@ -343,6 +346,41 @@ jobs:
 ```
 
 **Report-only mode (Baseline tier)**: set `fail-on-violations: false`. The scan still runs on every PR, writes the reports and the summary, and annotates violations as warnings; violations never fail the job, and the summary notes the mode. The job still fails when a URL does not answer 2xx, the build directory is missing, or axe returns no result for a page: those are broken scans, not clean ones. Adopt it first, fix the backlog from the HTML report, then switch to `true` (the default) for the Standard-tier gate. Widen or narrow the rule set with `tags` (for example add `best-practice`, or drop `wcag21aa` for a legacy target).
+
+### Fuzz (scheduled, input-handling code)
+
+SecOps plan Step 39 Advanced (issue #76): services parse untrusted input (GeoJSON, STAC items, COG headers, tile requests), and fuzzing finds the crashes and hangs in that code that unit tests do not. Fuzzing never finishes, so it is time-boxed and scheduled, not a PR gate; the short per-PR replay of changed packages is #126, and both share the `Fuzz*` naming and the `testdata/fuzz` corpus so a crasher found here replays on every PR. Targets: atheris scripts (`python`), `<package>:<FuzzFunc>` (`go`), cargo-fuzz target names (`rust`). Crash inputs and the corpus are uploaded as `fuzz-crashes-<runtime>` and `fuzz-corpus-<runtime>`, the corpus is cached between runs, and a crash opens one `fuzz-crash` issue per target (later runs comment on it).
+
+```yaml
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+jobs:
+  fuzz-python:
+    permissions:
+      contents: read
+      issues: write          # the tracking issue; drop with open-issue: false
+    uses: sparkgeo/github-actions/.github/workflows/fuzz.yml@<SHA>
+    with:
+      actions-ref: <SHA>     # same SHA as above
+      runtime: python
+      targets: fuzz/fuzz_geojson.py,fuzz/fuzz_stac.py
+      setup-command: pip install -e .
+      duration: 10m
+  fuzz-go:
+    permissions:
+      contents: read
+      issues: write
+    uses: sparkgeo/github-actions/.github/workflows/fuzz.yml@<SHA>
+    with:
+      actions-ref: <SHA>
+      runtime: go
+      targets: ./internal/tiles:FuzzParseTileRequest,./internal/cog:FuzzHeader
+```
+
+Set `fail-on-crash: false` to keep the scheduled job green and rely on the issue and the artefacts instead. Rust targets need `cargo fuzz init` in the repository; the workflow installs nightly and cargo-fuzz but that path is not exercised by this repository's CI.
 
 ### Storage Optimizer
 
