@@ -48,6 +48,7 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | DSAR Test | [`dsar-test.yml`](.github/workflows/dsar-test.yml) | `workflow_call` | Reusable scheduled harness for the repository's DSAR export and erasure scripts: PostGIS (or Postgres) service container pinned by digest, synthetic subject and bystander, assertions from `ropa.yml` `subject_keys`, evidence retained 400 days, failure issue (#122) |
 | RoPA Check | [`ropa-check.yml`](.github/workflows/ropa-check.yml) | `workflow_call` | Reusable record-of-processing gate: validates `ropa.yml` against the schema and checks every sensitive store (asset inventory) and every third-party sink (privado report) has a row; one updating PR comment (skipped on fork and Dependabot PRs). Inputs: `ropa-path` (default: `ropa.yml`), `inventory-path` (default: the `asset-inventory-latest` release), `privado-report-path` (default: the newest `privado-baseline` artefact from the default branch), `privado-name`, `fail-on` (default: `missing`; `none`/`missing`/`all`), `comment` (default: `true`), `runs-on`, `timeout-minutes` (default: `10`), `actions-ref` (default: `main`; pin it to the same SHA). Outputs: `activity-count`, `missing-count`, `orphan-count`, `error-count` (#119) |
 | Retention Check | [`retention-check.yml`](.github/workflows/retention-check.yml) | `workflow_call` | Reusable retention and residency gate: `retention.yml` against the OpenTofu plan JSON or the CDK template (S3 lifecycle, log-group retention, RDS backups, DynamoDB TTL, AWS Backup expiry, regions); one updating PR comment per store declared/implemented/status; `fail-on` none/mismatch/all (#120). Inputs: `retention-path` (default `retention.yml`, repository root), `plan-artifact` (from an earlier job; never commit a plan), `plan-json` or `template` (path inside it), `name` (distinct per call), `region`, `fail-on` (default `mismatch`), `comment` (default `true`), `runs-on` (default `blacksmith-2vcpu-ubuntu-2404`; `ubuntu-latest` without Blacksmith), `timeout-minutes` (default `10`), `actions-ref` (pin to the same SHA as the workflow). Outputs: `store-count`, `finding-count`, `error-count`. Caller grants `contents: read`, `pull-requests: write` |
+| Privacy Review Gate | [`privacy-review-gate.yml`](.github/workflows/privacy-review-gate.yml) | `workflow_call` | Reusable PR gate for changes touching personal data: triggered by privacy paths, a store from `ropa.yml`, a new privado data flow or a filled-in PIA section; requires the `privacy-review` label, the privacy owner's approval on the current head and a PIA link; re-evaluates on review events (#121) |
 | Lint Helm | [`lint-helm.yml`](.github/workflows/lint-helm.yml) | `workflow_call` | Reusable kubeconform gate — renders Helm charts / Kustomize overlays and validates against Kubernetes API schemas; blocks on schema errors |
 | Container Scan | [`container-scan.yml`](.github/workflows/container-scan.yml) | `workflow_call` | Reusable trivy gate — OS and language-package CVEs plus embedded secrets in a built image (registry ref or `docker save` artifact); SARIF to Security tab; blocks on `fail-on-severity` (CVSS, shared `severity-gate`) and on any secret. Inputs: `image-ref` or `image-artifact` (+ `image-tar`, default `image.tar`), `scanners` (default `vuln,secret`), `fail-on-severity` (default `critical`), `ignore-unfixed` (default `false`), `trivyignore-path` (default `.trivyignore`), `sarif-upload` (default `true`), `sarif-category` (default `trivy-image`), `vex-artifact`, `registry` and `registry-username` with secret `registry-password`. Outputs `max-severity`, `max-score`, `secret-count`, `vex-suppressed-count`. `runs-on` defaults to Blacksmith x64 (x64 only; use `ubuntu-latest` without the Blacksmith app); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
 | Dependency Scan (App) | [`dep-scan-app.yml`](.github/workflows/dep-scan-app.yml) | `workflow_call` | Reusable osv-scanner gate — scans all lockfiles against the OSV database; blocks on `fail-on-severity` and, with `fail-on-malicious` (default `true`), on any `MAL-*` advisory; SARIF to Security tab; `runs-on` defaults to Blacksmith x64 (#5) |
@@ -141,6 +142,7 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | DSAR Test | [`dsar-test`](.github/actions/dsar-test/action.yml) | Seeds a subject and a bystander, runs the export and erase scripts, asserts coverage, erasure, no leakage of the bystander and referential integrity; writes the evidence bundle and `dsar-log.md` | `ropa-path` (default: `ropa.yml`), `activities`, `seed-command`, `export-command` (default: `scripts/dsar/export.sh`), `erase-command` (default: `scripts/dsar/erase.sh`), `output-dir`, `psql`. Reads `ropa.yml` with PyYAML from a hash-locked venv |
 | RoPA Check | [`ropa`](.github/actions/ropa/action.yml) | Validates `ropa.yml` with jsonschema, checks completeness against `inventory.json` and the privado report, reports orphans and placeholders; summary, comment body, `ropa-report.json` | `ropa-path` (default: `ropa.yml`), `schema-path` (default: bundled), `inventory-path`, `privado-report-path`, `fail-on` (default: `missing`), `comment-path`, `output-path` |
 | Retention Check | [`retention`](.github/actions/retention/action.yml) | Compares `retention.yml` with a plan JSON or CloudFormation template: policies `SPK_RET_1` to `SPK_RET_6` and `SPK_RES_1`; summary, comment body, `retention-report.json` | `retention-path` (default: `retention.yml`), `plan-json`, `template`, `manifest`, `region`, `name`, `fail-on` (default: `mismatch`), `comment-path`, `output-path` |
+| Privacy Review Gate | [`privacy-review-gate`](.github/actions/privacy-review-gate/action.yml) | Reads the PR, its reviews, the privacy team and the privado-report artefact through the API, decides whether review is needed and whether it is complete, posts one updating comment | `privacy-paths`, `privacy-owner` (default: `sparkgeo/privacy`), `privacy-reviewers`, `pia-link-pattern` (default: `docs/pia/`), `pia-heading`, `label` (default: `privacy-review`), `use-privado-signal` (default: `true`), `token`, `comment` |
 
 ### GitHub Actionlint
 
@@ -526,6 +528,25 @@ jobs:
 ```
 
 Never commit plan JSON: it holds sensitive values in plaintext. The plan job, CDK and the other inputs: [`docs/retention.md`](docs/retention.md#consuming).
+
+### Privacy Review Gate
+
+SecOps plan Step 36 Standard (issue #121): a change that touches personal or location data merges only after a privacy review. The gate triggers on privacy paths (`ropa.yml`, `retention.yml`, migrations, models, schemas, IaC naming a `ropa.yml` store), on a new data flow in the privado report (#99) or on a filled-in PIA section in the PR body, and then requires the `privacy-review` label, an approving review on the current head from the privacy owner team and a link to a PIA written from [`docs/pia-template.md`](docs/pia-template.md). Setup, the PR template section, the CODEOWNERS snippet and the ruleset guidance: [`docs/privacy-review.md`](docs/privacy-review.md).
+
+```yaml
+on:
+  pull_request:
+  pull_request_review:
+jobs:
+  gate:
+    permissions:
+      contents: read
+      pull-requests: write
+      actions: read
+    uses: sparkgeo/github-actions/.github/workflows/privacy-review-gate.yml@<SHA>
+    with:
+      actions-ref: <SHA>   # same SHA as above
+```
 
 ### Storage Optimizer
 
