@@ -38,6 +38,8 @@ This is enforced at: **Org Settings → Actions → General → Allow selected a
 | `actions/create-github-app-token` | GitHub (org-owned) | `bcd2ba49` (v3.2.0) | `docs/examples/asset-register-rollup.yml` (copied into a private repo) | Mints a short-lived installation token for the read-only asset-register App (`contents: read`, `metadata: read`); nothing else in the roll-up can reach other repositories | 2026-12-07 |
 | `ghcr.io/oxsecurity/megalinter[-<flavor>]` (Docker image, not an action) | OX Security | tag `v9.6.0` (`MEGALINTER_VERSION` in `lint-app.yml`) | `lint-app.yml` | All-language lint/format gate; auto-detects languages, emits SARIF. Run with `docker run` so the `flavor` input selects the image and only one image is pulled; not in the dependency graph, so no licence exemption needed (AGPL-3.0, run in CI only, never redistributed) | 2026-06-10 |
 | `ghcr.io/viperproject/gobra` (Docker image, not an action) | Viper project, ETH Zurich | `v26.02`, digest `sha256:d9dc17cdb3725818943a6224872628610e130c349e059ad393ef4f88878cca19` (`gobra-image` default in `.github/actions/gobra` and `verify-gobra.yml`) | `verify-gobra.yml` | Gobra deductive verifier for annotated Go packages (#129); run with `docker run` by digest, so the image cannot change under a tag. The digest is a single-platform linux/amd64 manifest (the runners are x64); bump it here and in both defaults together. Egress `ghcr.io`, `pkg-containers.githubusercontent.com`. MPL-2.0, run in CI only | 2026-12-08 |
+| `actions/create-github-app-token` | GitHub (org-owned) | `64ab729a` (v3.3.0) | `renovate.yml` | Mint a short-lived installation token from the sparkgeo-renovate App | 2026-10-15 |
+| `renovatebot/github-action` | Renovate (Mend) | `f0f41e5f` (v46.3.8), renovate `44.161.1` | `renovate.yml` | Run self-hosted Renovate in the `ghcr.io/renovatebot/renovate` image | 2026-10-15 |
 
 ## Data handling and third-party telemetry
 
@@ -140,7 +142,7 @@ Before approving a new action, verify all of the following:
 
 ## SHA update policy
 
-Dependabot owns `github-actions` updates (issue #87, [docs/dependabot.md](dependabot.md)); Renovate (#86) does not update actions. When a new version of an approved action is released, Dependabot opens a PR after a 7-day cooldown that updates both the SHA and the inline version comment. Do not update SHAs manually — let Dependabot handle it. The only exception is an emergency security patch: update immediately, then update this table's review date.
+Dependabot owns `github-actions` updates (issue #87, [docs/dependabot.md](dependabot.md)); Renovate (#86) owns the other managers and pins Docker digests; it does not update actions. When a new version of an approved action is released, Dependabot opens a PR after a 7-day cooldown that updates both the SHA and the inline version comment. Do not update SHAs manually — let Dependabot handle it. The only exception is an emergency security patch: update immediately, then update this table's review date.
 
 ## Org allowlist patterns (current)
 
@@ -156,6 +158,7 @@ google-github-actions/*
 pnpm/*
 oxsecurity/*
 useblacksmith/*
+renovatebot/*
 ```
 
 GitHub-owned actions (`actions/*`, `github/*`) are covered by `github_owned_allowed: true` and do not need explicit patterns.
