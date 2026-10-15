@@ -56,6 +56,7 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | Container Lint | [`container-lint.yml`](.github/workflows/container-lint.yml) | `workflow_call` | Reusable hadolint gate — Dockerfile best practices and shellcheck on `RUN`, inline PR annotations, SARIF to Security tab; blocks on `fail-on-severity` and on any base image not pinned by digest. Outputs `finding-count`, `unpinned-count`. `runs-on` defaults to Blacksmith x64 (arm64 works too; use `ubuntu-latest` without the Blacksmith app); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
 | Container Sign | [`container-sign.yml`](.github/workflows/container-sign.yml) | `workflow_call` | Reusable cosign step — signs a pushed image digest keylessly (certificate identity: `container-sign.yml@<ref>`; the caller's repository and ref are certificate claims); signature stored in the registry. `runs-on` defaults to Blacksmith x64 (use `ubuntu-latest` without the Blacksmith app); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
 | Container Verify | [`container-verify.yml`](.github/workflows/container-verify.yml) | `workflow_call` | Reusable cosign pre-deploy gate — blocks unless the image digest carries a signature from the expected workflow identity, repository (`source-repository`, required) and ref (`source-ref`). Output `identity` (empty for bundle-format signatures). `runs-on` defaults to Blacksmith x64; `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
+| Sigma Lint | [`sigma-lint.yml`](.github/workflows/sigma-lint.yml) | `workflow_call` | Reusable gate for detection as code: `sigma check` on the rules, one test case per rule (technique, source, expect), conversion to the SIEM backend (splunk, elasticsearch, opensearch, kusto, secops, ...), converted queries uploaded as `sigma-<backend>` on the default branch (#177) |
 
 ## Composite Actions
 
@@ -122,6 +123,7 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | Cosign Sign / Verify | [`cosign`](.github/actions/cosign/action.yml) | Signs (`mode: sign`) or verifies (`mode: verify`) a container image digest with Sigstore keyless signing; rejects tag references. Installs cosign checked against a recorded sha256 (x64 only) | `version` (default: `3.1.6`), `version-sha256` (change with `version`), `mode` (required), `image` (required, digest reference), `certificate-identity-regexp` (default: `""`), `certificate-oidc-issuer` (default: `https://token.actions.githubusercontent.com`), `certificate-github-workflow-repository` (required for verify), `certificate-github-workflow-ref` (default: `""`) |
 | k6 Load Test | [`k6`](.github/actions/k6/action.yml) | Runs a k6 script with `BASE_URL` set to `target-url`; fails when the script's thresholds are crossed; renders requests, p95, error rate, checks and every threshold into the job summary. Installs a k6 binary checked against a recorded sha256 (x64 only) | `version` (default: `2.4.0`), `version-sha256`, `script` (default: `tests/load/script.js`), `target-url` (required), `vus` and `duration` (default empty: the script's options apply), `extra-args` (whitespace-split), `summary-file` (default `$RUNNER_TEMP/k6-summary.json`); x64 Linux only. Outputs `thresholds-failed`, `thresholds-total`, `p95-ms`, `error-rate`, `requests`, `rps`, `summary-file` |
 | govulncheck | [`govulncheck`](.github/actions/govulncheck/action.yml) | Installs the stable Go toolchain and a pinned govulncheck; classifies every advisory as reachable, imported or module-only from the JSON call traces; inline error annotation at the calling line for reachable ones, notice for imported ones; uploads govulncheck SARIF; fails on reachable advisories when `fail-on` is `reachable` | `working-directory` (default: `.`), `go-version` (default: `stable`; the toolchain that builds and runs govulncheck), `stdlib-version` (default: `""`, the `toolchain` line of go.mod, else its `go` line), `version` (default: `v1.9.0`), `fail-on` (default: `reachable`), `packages` (default: `./...`; split on whitespace), `sarif-upload` (default: `true`), `sarif-category` (default: `govulncheck`). A failed scan (module does not build, database unreachable) fails the step. Outputs `reachable-count`, `imported-count`, `module-count`, `report-file` |
+| Sigma Lint | [`sigma-lint`](.github/actions/sigma-lint/action.yml) | Installs sigma-cli and the backend plugin into a virtualenv, runs `sigma check`, checks the per-rule test cases, converts every rule on its own and lists conversion failures, rules without a test case, rules per logsource product and stale rules in the job summary | `rules-dir` (default: `detections/rules`), `tests-dir` (default: `detections/tests`), `backend` (default: `none`), `backend-package`, `pipeline`, `require-test-case` (default: `true`), `output-dir`, `stale-days` (default: `365`), `sigma-cli-version` (default: `3.1.0`) |
 
 ### GitHub Actionlint
 
@@ -1664,6 +1666,21 @@ jobs:
     uses: sparkgeo/github-actions/.github/workflows/model-scan.yml@<SHA>
     with:
       actions-ref: <SHA>   # same SHA as above
+
+### Sigma Lint (detection as code)
+
+SecOps plan Step 9 Standard and Step 40 (issue #177): detection rules are kept as Sigma in git, validated in CI, converted to the SIEM on merge, each with a test case that must fire under emulation. The gate runs `sigma check`, requires `detections/tests/<rule id>.yml` with `technique`, `source` (`atomic:`, `stratus:` or `manual`) and `expect`, converts every rule to the backend's query language, and on the default branch uploads the converted queries as the artefact `sigma-<backend>` for the SIEM push job. Test-case schema, backends and the hand-off: [`docs/sigma.md`](docs/sigma.md).
+
+```yaml
+jobs:
+  sigma-lint:
+    permissions:
+      contents: read
+    uses: sparkgeo/github-actions/.github/workflows/sigma-lint.yml@<SHA>
+    with:
+      actions-ref: <SHA>   # same SHA as above
+      backend: splunk
+      backend-package: pysigma-backend-splunk==2.1.0
 ```
 
 ## Consuming repo CI setup
