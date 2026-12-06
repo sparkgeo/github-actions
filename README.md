@@ -33,7 +33,7 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | GitHub Actionlint | [`github-actionlint`](.github/actions/github-actionlint/action.yml) | Lints workflow and action YAML files using actionlint via reviewdog; posts findings as workflow annotations | None |
 | Zizmor | [`zizmor`](.github/actions/zizmor/action.yml) | Runs zizmor static security analysis against workflow and action YAML files; uploads findings as SARIF to the Security tab | None |
 | OpenSSF Scorecard | [`scorecard`](.github/actions/scorecard/action.yml) | Runs OpenSSF Scorecard checks; uploads SARIF to the Security tab | `publish_results` (default: `false` — always fails with HTTP 400 if set to `true`; see action description) |
-| Dependency Review | [`dependency-review`](.github/actions/dependency-review/action.yml) | Blocks PRs introducing dependencies with known vulnerabilities, non-permitted licenses, or no detectable licence (GitHub Actions pins excepted); posts a summary comment. An empty `allow-licenses` fails instead of turning the licence check off. Also supports non-PR invocation via `base-ref`/`head-ref`. | `fail-on-severity` (default: `high`), `allow-licenses` (default: the allowed class of [`docs/license-policy.md`](docs/license-policy.md)), `allow-dependencies-licenses` (default: `""`; purls exempt from the licence check), `comment-summary-in-pr` (default: `on-failure`), `base-ref` (default: `""`), `head-ref` (default: `""`) |
+| Dependency Review | [`dependency-review`](.github/actions/dependency-review/action.yml) | Blocks PRs introducing dependencies with known vulnerabilities, non-permitted licenses, or no detectable licence (GitHub Actions pins excepted); posts a summary comment (a dependency with no detectable licence is listed in the job summary instead). An empty `allow-licenses` means the policy's allowed class, so the licence check cannot be turned off by accident. Also supports non-PR invocation via `base-ref`/`head-ref`. | `fail-on-severity` (default: `high`), `allow-licenses` (default: `""`, the allowed class of [`docs/license-policy.md`](docs/license-policy.md)), `allow-with-notice` (default: `false`; adds the allowed-with-notice class), `allow-dependencies-licenses` (default: `""`; purls exempt from the licence check), `comment-summary-in-pr` (default: `on-failure`), `base-ref` (default: `""`), `head-ref` (default: `""`) |
 | Storage Optimizer | [`storage-optimizer`](.github/actions/storage-optimizer/action.yml) | Frees disk space on GitHub-hosted runners by removing unused toolchains (JDK, .NET, Swift, Android SDK, etc.) and pruning Docker | None |
 | Terramate + OpenTofu Setup | [`terramate-opentofu-setup`](.github/actions/terramate-opentofu-setup/action.yml) | Installs Terramate and OpenTofu, validates generated files are up to date, initialises changed stacks, and lists changed stacks | `opentofu_version` (default: `1.10.0`), `terramate_version` (default: `0.14.7`) |
 | AWS OIDC Auth | [`aws-oidc-auth`](.github/actions/aws-oidc-auth/action.yml) | Assumes an IAM role via GitHub OIDC — no static credentials stored; enforces traceable session name `{repo}-{run_id}` | `role-arn` (required), `aws-region` (required), `role-session-name` (default: `{repo}-{run_id}`) |
@@ -123,7 +123,7 @@ jobs:
 
 ### License Scan (licence policy gate)
 
-SecOps plan Step 7 Baseline (issue #69): one written policy, [`docs/license-policy.md`](docs/license-policy.md) (allowed, allowed with notice, denied, and why), applied everywhere by `license-scan.yml`, which wraps the dependency-review composite with the policy's allowlist so no repository copies the list. CI-only tools with copyleft licences are exempted by purl; anything else outside the classes needs a security exception. Repositories without the dependency graph apply the same list locally with the hooks in [`examples/license.pre-commit-config.yaml`](examples/license.pre-commit-config.yaml).
+SecOps plan Step 7 Baseline (issue #69): one written policy, [`docs/license-policy.md`](docs/license-policy.md) (allowed, allowed with notice, denied, and why), applied everywhere by `license-scan.yml`, which runs the dependency-review composite; the composite holds the policy's allowlist, so no repository copies the list. CI-only tools with copyleft licences are exempted by purl; anything else outside the classes needs a security exception. Repositories without the dependency graph apply the same list locally with the hooks in [`examples/license.pre-commit-config.yaml`](examples/license.pre-commit-config.yaml).
 
 ```yaml
 jobs:
@@ -131,7 +131,7 @@ jobs:
     if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before != '0000000000000000000000000000000000000000')
     permissions:
       contents: read
-      pull-requests: write
+      pull-requests: write   # only for the summary comment
     uses: sparkgeo/github-actions/.github/workflows/license-scan.yml@<SHA>
     with:
       actions-ref: <SHA>   # same SHA as above

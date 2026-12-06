@@ -1,7 +1,8 @@
 # Reference .pre-commit-config.yaml hooks for the licence policy where GitHub's
 # dependency review cannot run (no dependency graph, unsupported ecosystem,
 # air-gapped build). Copy the hooks into your repo's .pre-commit-config.yaml.
-# The allowlist is the allowed class of docs/license-policy.md; append the
+# The allowlist is the allowed class of docs/license-policy.md (CI checks it
+# against .github/actions/dependency-review/licenses.sh); append the
 # allowed-with-notice class only with a third-party notice in the repository.
 #
 # Both hooks read installed packages, not manifests:
@@ -10,7 +11,15 @@
 #   missing interpreter fails the hook. --from=expression reports SPDX ids;
 #   a package with no SPDX expression reports its free-text licence and fails
 #   until reviewed and added to --ignore-packages.
-# - license-checker scans node_modules in the repo root.
+#   --allow-only compares the whole expression, so `MIT OR Apache-2.0` is not
+#   `MIT`. The list carries the two common permissive ones (packaging,
+#   cryptography); any other compound expression fails until reviewed and
+#   added to the list or to --ignore-packages. Never use --partial-match: it
+#   also passes `MIT AND GPL-3.0`.
+# - license-checker scans node_modules in the repo root. --onlyAllow passes a
+#   licence string that contains any allowed id, so `(MIT OR Apache-2.0)`
+#   passes, but so does `MIT AND GPL-3.0`: review AND expressions by hand.
+#   Exempt a reviewed package with --excludePackages "name@version".
 # In CI, run them in a job after `pip install` / `npm ci`:
 #   pre-commit run pip-licenses --all-files
 #   pre-commit run license-checker --all-files
@@ -22,7 +31,7 @@ repos:
         name: pip-licenses (policy allowlist)
         language: python
         additional_dependencies: ['pip-licenses==5.5.5']
-        entry: pip-licenses --python=.venv/bin/python --from=expression --allow-only="MIT;MIT-0;Apache-2.0;BSD-2-Clause;BSD-3-Clause;0BSD;ISC;Unlicense;CC0-1.0;Zlib;BSL-1.0;PSF-2.0;Python-2.0;PostgreSQL;Unicode-DFS-2016"
+        entry: pip-licenses --python=.venv/bin/python --from=expression --allow-only="MIT;MIT-0;Apache-2.0;BSD-2-Clause;BSD-3-Clause;0BSD;ISC;Unlicense;CC0-1.0;Zlib;BSL-1.0;PSF-2.0;Python-2.0;PostgreSQL;Unicode-DFS-2016;Apache-2.0 OR BSD-2-Clause;Apache-2.0 OR BSD-3-Clause"
         pass_filenames: false
         files: (^|/)(requirements.*\.txt|pyproject\.toml|poetry\.lock|uv\.lock)$
       - id: license-checker

@@ -249,19 +249,38 @@ jobs:
           base-ref: ${{ github.event_name == 'push' && github.event.before || '' }}
           head-ref: ${{ github.event_name == 'push' && github.sha || '' }}
 
-  # Dogfood the licence gate (#69): the reusable workflow with the policy
-  # allowlist, loading the composite from this PR's own commit. The
-  # dependency-review job above stays the required check and owns the PR
-  # comment; this one only tests the reusable workflow, so it never comments.
-  license-scan:
-    name: License Scan
-    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before != '0000000000000000000000000000000000000000')
+  # Unit and drift checks for the licence gate scripts (#69): the allowlist
+  # resolution, the no-licence denial, and the doc and hook lists.
+  license-gate-tests:
+    name: Licence gate tests
+    runs-on: blacksmith-2vcpu-ubuntu-2404-arm
     permissions:
       contents: read
-      pull-requests: write
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@dc2769abcc0fcfbadfc1df54081c1608579ef6b2  # v2.22.2
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a # v1.8.1
+        with:
+          persist-credentials: false
+
+      - run: bash tests/dependency-review/run.sh
+
+  # Dogfood the licence gate (#69): the reusable workflow, loading the
+  # composite from this PR's own commit. Runs on PRs only. The dependency-review
+  # job above stays the required check (its name is in branch protection) and
+  # owns the PR comment. This one grants contents: read only, which proves a
+  # caller with comments off needs no write access.
+  license-scan:
+    name: License Scan
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
     uses: ./.github/workflows/license-scan.yml
     with:
-      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      actions-ref: ${{ github.event.pull_request.head.sha }}
       comment-summary-in-pr: never
 
   # Verify Terramate and OpenTofu are installed correctly.
