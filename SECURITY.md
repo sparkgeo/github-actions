@@ -37,7 +37,7 @@ Out of scope: vulnerabilities in third-party actions referenced by this repo (re
 
 ## Supported Versions
 
-This repo does not use versioned releases. All consumers should pin to a specific commit SHA and update via Dependabot or Renovate (see `docs/approved-actions.md`). Only the current `main` branch is actively maintained.
+This repo does not use versioned releases. All consumers should pin to a specific commit SHA and update them via Dependabot, which owns `github-actions` updates in every Sparkgeo repo (see [`docs/dependabot.md`](docs/dependabot.md)); Renovate does not update actions. Only the current `main` branch is actively maintained.
 
 ## Security Contacts
 

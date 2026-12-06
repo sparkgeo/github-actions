@@ -30,7 +30,7 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 
 | Action | Path | Purpose | Inputs |
 |---|---|---|---|
-| GitHub Actionlint | [`github-actionlint`](.github/actions/github-actionlint/action.yml) | Lints workflow and action YAML files using actionlint via reviewdog; posts annotations as GitHub Checks | None |
+| GitHub Actionlint | [`github-actionlint`](.github/actions/github-actionlint/action.yml) | Lints workflow and action YAML files using actionlint via reviewdog; posts findings as workflow annotations | None |
 | Zizmor | [`zizmor`](.github/actions/zizmor/action.yml) | Runs zizmor static security analysis against workflow and action YAML files; uploads findings as SARIF to the Security tab | None |
 | OpenSSF Scorecard | [`scorecard`](.github/actions/scorecard/action.yml) | Runs OpenSSF Scorecard checks; uploads SARIF to the Security tab | `publish_results` (default: `false` — always fails with HTTP 400 if set to `true`; see action description) |
 | Dependency Review | [`dependency-review`](.github/actions/dependency-review/action.yml) | Blocks PRs introducing dependencies with known vulnerabilities, non-permitted licenses, or no detectable licence (GitHub Actions pins excepted); posts a summary comment. An empty `allow-licenses` fails instead of turning the licence check off. Also supports non-PR invocation via `base-ref`/`head-ref`. | `fail-on-severity` (default: `high`), `allow-licenses` (default: the allowed class of [`docs/license-policy.md`](docs/license-policy.md)), `allow-dependencies-licenses` (default: `""`; purls exempt from the licence check), `comment-summary-in-pr` (default: `on-failure`), `base-ref` (default: `""`), `head-ref` (default: `""`) |
@@ -51,7 +51,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      checks: write
     steps:
       - uses: actions/checkout@<SHA>
         with:
@@ -413,7 +412,7 @@ permissions:
 jobs:
   actionlint:
     runs-on: ubuntu-latest
-    permissions: { contents: read, checks: write }
+    permissions: { contents: read }
     steps:
       - uses: step-security/harden-runner@<SHA>
         with: { egress-policy: audit }
@@ -464,12 +463,14 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: '0 6 * * 1'  # weekly zizmor run catches new advisories on pinned actions
 permissions:
   contents: read
 jobs:
   actionlint:
     runs-on: ubuntu-latest
-    permissions: { contents: read, checks: write }
+    permissions: { contents: read }
     steps:
       # harden-runner omitted — sends egress telemetry to StepSecurity (third party)
       - uses: actions/checkout@<SHA>
@@ -501,7 +502,7 @@ See [docs/approved-actions.md](docs/approved-actions.md) for full data handling 
 
 ## Dependency management
 
-Two tools, no overlapping version updates. Dependabot owns the `github-actions` ecosystem in every repo: it keeps SHA pins in workflows and composite actions current, with one PR per action per week after a 7-day cooldown ([docs/dependabot.md](docs/dependabot.md)). The central Renovate runner ([#86](https://github.com/sparkgeo/github-actions/issues/86)) owns every other ecosystem: application packages, Terraform providers and modules, Helm and Kustomize references, Docker base image digests. Dependabot alerts and security updates should be on for every repo, but they do not cover SHA-pinned actions; zizmor's `known-vulnerable-actions` audit does.
+Two tools, no overlapping version updates. Dependabot owns the `github-actions` ecosystem in every repo: it keeps SHA pins in workflows and composite actions current, with one PR per action update after a 7-day cooldown ([docs/dependabot.md](docs/dependabot.md)). The central Renovate runner ([#86](https://github.com/sparkgeo/github-actions/issues/86)) owns every other ecosystem: application packages, Terraform providers and modules, Helm and Kustomize references, Docker base image digests. Dependabot alerts and security updates should be on for every repo, but they do not cover SHA-pinned actions; zizmor's `known-vulnerable-actions` audit does, when it runs on a weekly schedule and code scanning is available (public repo or GitHub Advanced Security); see [docs/dependabot.md](docs/dependabot.md#security-updates-and-alerts).
 
 ## Security
 

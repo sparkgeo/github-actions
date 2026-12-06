@@ -15,7 +15,11 @@ updates:
     # Let a new release settle before adopting it (supply-chain hygiene).
     cooldown:
       default-days: 7
-    # One PR per action per week, covering every directory that pins it.
+    # Each action gets its own PR; the default limit of 5 open PRs would hold
+    # back the rest of a week's bumps.
+    open-pull-requests-limit: 15
+    # One PR per action update, covering every directory that pins it (version
+    # updates only; incompatible constraints across directories still split).
     # Without group-by, Dependabot opens a separate PR per directory.
     groups:
       actions:
