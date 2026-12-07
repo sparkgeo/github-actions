@@ -1098,6 +1098,77 @@ jobs:
           jq -e '.feed == "feodo" and .schema_version == 1 and .count >= 0' "${DIR}/feodo.json" >/dev/null
           echo "snapshot ${TAG}, oldest feed fetched ${FETCHED}"
 
+  # Dogfood the ioc-check composite: fixture feeds and sources first, then the
+  # whole repo against the fixture feeds (must be clean), then the live
+  # snapshot in advisory mode once threat-feeds-latest exists. Advisory because
+  # upstream feed noise must not block unrelated PRs here; the fixture run
+  # proves the gate. ioc-check.yml is exercised by consuming repos.
+  ioc-check:
+    name: IOC Check
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Matcher fixtures
+        run: tests/ioc-check/run.sh
+
+      - name: Whole repo against fixture feeds
+        id: fixture-scan
+        uses: ./.github/actions/ioc-check
+        with:
+          feeds-dir: tests/ioc-check/fixtures/feeds
+          output-dir: ${{ runner.temp }}/ioc-fixture
+
+      - name: Fixture scan must be clean
+        env:
+          MATCHES: ${{ steps.fixture-scan.outputs.match-count }}
+          FINDINGS: ${{ runner.temp }}/ioc-fixture/findings.json
+        run: |
+          [ "${MATCHES}" = "0" ] || { echo "::error title=ioc-check::expected 0 matches, got ${MATCHES}"; exit 1; }
+          # 0 matches from 0 files would prove nothing.
+          scanned="$(jq -r .files_scanned "${FINDINGS}")"
+          [ "${scanned}" -gt 0 ] || { echo "::error title=ioc-check::fixture scan read no files"; exit 1; }
+
+      - name: Check for a published snapshot
+        id: snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if err="$(gh release view threat-feeds-latest --json id 2>&1 >/dev/null)"; then
+            echo "exists=true" >> "${GITHUB_OUTPUT}"
+          elif [[ "${err}" == *"release not found"* ]]; then
+            echo "exists=false" >> "${GITHUB_OUTPUT}"
+            echo "::warning title=ioc-check::no threat-feeds-latest release yet; live snapshot not exercised"
+          else
+            echo "::error title=ioc-check::cannot read threat-feeds-latest: ${err}"
+            exit 1
+          fi
+
+      # Feodo only: ThreatFox and URLhaus are published only when ABUSECH_AUTH_KEY is set.
+      - id: feeds
+        if: steps.snapshot.outputs.exists == 'true'
+        uses: ./.github/actions/threat-feeds
+        with:
+          feeds: feodo
+
+      - name: Whole repo against the live snapshot (advisory)
+        if: steps.snapshot.outputs.exists == 'true'
+        uses: ./.github/actions/ioc-check
+        with:
+          feeds-dir: ${{ steps.feeds.outputs.feeds-dir }}
+          block-on: ""
+          output-dir: ${{ runner.temp }}/ioc-live
+
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
   # is its exit code, which needs continue-on-error + if:always; those are

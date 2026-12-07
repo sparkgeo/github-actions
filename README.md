@@ -16,6 +16,7 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | E2E | [`e2e-playwright.yml`](.github/workflows/e2e-playwright.yml) | `workflow_call` | Reusable Playwright gate — browsers and dependencies cached, optional sharding, one check annotation per failure, traces on failure, merged HTML report |
 | Cost Diff (OpenTofu) | [`cost-diff-tofu.yml`](.github/workflows/cost-diff-tofu.yml) | `workflow_call` | Reusable PR cost gate — plans changed Terramate stacks (or one OpenTofu root) on base and head with a read-only OIDC role, prices both with Infracost, keeps one updating PR comment with the diff and the cost gate line, fails above the thresholds |
 | Threat Feeds Mirror | [`threat-feeds-mirror.yml`](.github/workflows/threat-feeds-mirror.yml) | `schedule` (daily), `workflow_dispatch` | Mirrors CISA KEV, EPSS, Feodo Tracker, the CISA advisories RSS and the Vulnrichment SSVC records of recent KEV entries (plus ThreatFox and URLhaus when `ABUSECH_AUTH_KEY` is set) into one normalised, checksummed snapshot per day, published as release assets (`threat-feeds-latest` and dated tags) for the `threat-feeds` composite |
+| IOC Check | [`ioc-check.yml`](.github/workflows/ioc-check.yml) | `workflow_call` | Reusable gate — matches IPs, CIDRs, domains and URLs in IaC, container and dependency sources against the Feodo Tracker (default), ThreatFox and URLhaus C2 and malware feeds; advisory by default; changed files only on PRs, one updating PR comment; `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#110) |
 | Secrets Pre-commit | [`secrets-precommit.yml`](.github/workflows/secrets-precommit.yml) | `workflow_call` | Reusable Gitleaks gate — call from a consuming repo's PR workflow to block secrets in CI |
 | Secrets PR Scan | [`secrets-scan.yml`](.github/workflows/secrets-scan.yml) | `workflow_call` | Reusable TruffleHog gate — verifies matched credentials are live; hard-blocks on verified secrets; uploads SARIF to the Security tab |
 | Lint Pre-commit | [`lint-precommit.yml`](.github/workflows/lint-precommit.yml) | `workflow_call` | Reusable gate that runs the consuming repo's `.pre-commit-config.yaml` hooks in CI; language-agnostic; shared across app/IaC/Helm lint stages |
@@ -73,6 +74,7 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | Infracost | [`infracost`](.github/actions/infracost/action.yml) | Checksum-verified Infracost with `breakdown`, `diff` (plus the `gate.py` threshold gate) and `comment` modes over per-stack plan JSON; `plan.sh` and `mkconfig.sh` next to it produce the plans and the config file | `mode` (required), `api-key`, `stacks-file`, `plans-dir`, `usage-file`, `compare-to`, `out-file`, `max-monthly-increase` (default: `0`), `max-percent-increase` (default: `0`), `pull-request`, `github-token`, `version` (default: `0.10.46`) |
 | Verification Map | [`verify-map`](.github/actions/verify-map/action.yml) | Validates `verify.yml` with jsonschema, maps the changed files, checks the PR body table, writes `verify-map.json` | `map-path` (default: `verify.yml`), `high-risk-globs`, `changed-list`, `pr-body-path`, `require-table` (default: `false`), `strict-high-risk` (default: `false`), `output-path` |
 | Threat Feeds | [`threat-feeds`](.github/actions/threat-feeds/action.yml) | Downloads the daily threat-intelligence snapshot from this repo's releases, checks each file against `SHA256SUMS` and the envelope `schema_version`, warns when stale, caches per snapshot; exposes `feeds-dir` with one JSON per feed. GitHub is the only egress | `feeds` (default: `kev,epss,feodo`), `ref` (default: `latest`), `repository` (default: `sparkgeo/github-actions`), `token` (default: `github.token`), `max-age-days` (default: `3`) |
+| IOC Check | [`ioc-check`](.github/actions/ioc-check/action.yml) | Matches IPs, CIDRs, domains and URLs in source files against the threat-feeds snapshot; `c2-ip`, `c2-domain`, `malware-url` categories; malware URLs redacted to `<feed>#<id>`; inline annotations, `findings.json` and a markdown report | `feeds-dir` (required), `paths`, `exclude`, `base-sha` (files the PR changed since the merge base; check out with `fetch-depth: 0`), `block-on` (default: `""`, advisory), `output-dir` (default: `ioc-check`) |
 
 ### GitHub Actionlint
 
@@ -938,7 +940,7 @@ Free threat-intelligence feeds consumed by CI gates (SecOps plan Step 27, parent
 | `type` | `cve`, `ip`, `domain`, `url` or `advisory` (a CISA advisory link). Each value is checked against its type (an IP address, an http(s) URL with a host, a host name, a CVE id); entries that fail, or have a missing or malformed field, are skipped and counted in `skipped_count`. ThreatFox `ip:port` becomes `ip` with `meta.port`; hash indicators are skipped (checksum-verified downloads already cover that path) |
 | `confidence` | 0–100, clamped. ThreatFox's own `confidence_level`; 100 for KEV, EPSS and online Feodo/URLhaus entries, 50 for offline ones |
 | `expires_at` | IOC lifecycle policy from the plan: `ip` 30 days, `url` 60, `domain` 90, `advisory` 90 (from `pubDate`), counted from `last_seen` (else `first_seen`); `cve` never expires. Expired entries are dropped by the mirror and counted in `dropped_count` |
-| `meta` | Feed-specific extras: KEV `due_date`, `ransomware`, `forensic_triage`, `vendor`, `product`; advisories `title`, `cves`; Vulnrichment `exploitation`, `automatable`, `technical_impact`, `cvss`; EPSS `epss`, `percentile`; ThreatFox `malware`, `threat_type`, `tags`, `port`; Feodo `malware`, `port`, `status`, `as_number`, `country`; URLhaus `threat`, `tags`, `status`, `id` |
+| `meta` | Feed-specific extras: KEV `due_date`, `ransomware`, `forensic_triage`, `vendor`, `product`; advisories `title`, `cves`; Vulnrichment `exploitation`, `automatable`, `technical_impact`, `cvss`; EPSS `epss`, `percentile`; ThreatFox `malware`, `threat_type`, `tags`, `port`, `id`; Feodo `malware`, `port`, `status`, `as_number`, `country`; URLhaus `threat`, `tags`, `status`, `id` |
 
 EPSS is the whole score set (about 380,000 CVEs, 39 MB); the other feeds are small. The composite caches the downloaded set keyed on the snapshot's `SHA256SUMS`, so a job pays the download once per snapshot, and checks each requested file against its own `SHA256SUMS` line on every run, cache hit or not. That check proves the files match the release they came from; it does not prove who published the release.
 
@@ -956,6 +958,54 @@ python3 -I .github/actions/threat-feeds/normalize.py --feed kev \
 **KEV and advisory trigger.** The [`kev-trigger`](.github/actions/kev-trigger/action.yml) composite matches new KEV entries and CISA advisories against a product list and writes, per match, the validation-trigger issue to open (#187). It runs from a private repo only, because the product list and the matches map exploited CVEs to running products: copy [`docs/examples/kev-trigger.yml`](docs/examples/kev-trigger.yml). See [`docs/threat-feeds.md`](docs/threat-feeds.md) "Signals".
 
 The mirror job's upstream hosts are listed in a comment at its harden-runner step in [`threat-feeds-mirror.yml`](.github/workflows/threat-feeds-mirror.yml); no other job may reach them. The per-job allowlist document arrives with #83 (#139). Feed terms of use and attribution, the expiry policy rationale, the per-feed quality log and the MISP graduation criteria are in [`docs/threat-feeds.md`](docs/threat-feeds.md).
+
+### IOC Check (threat feeds)
+
+Matches what a repo's IaC, container and dependency sources point at against the abuse.ch C2 and malware feeds from the [threat-feeds snapshot](#threat-feeds-mirror-and-composite) (SecOps plan Step 27, issue #110). A Terraform security-group CIDR that contains a Feodo C2 address, a Dockerfile that pulls from a ThreatFox domain, a Helm `hostAliases` entry, a `package.json` git URL or a `go.mod` replace pointing at a malware host all surface as inline annotations with `file:line`, and on pull requests as one PR comment that is edited in place on every run.
+
+```yaml
+# .github/workflows/ioc-check.yml in the consuming repo
+on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  ioc-check:
+    permissions:
+      contents: read
+      pull-requests: write   # PR comment; drop it and set comment: false if not wanted
+    uses: sparkgeo/github-actions/.github/workflows/ioc-check.yml@<SHA>
+    with:
+      actions-ref: <SHA>     # same SHA as the uses: line
+      block-on: ""           # default: advisory; c2-ip,c2-domain,malware-url to block
+      feeds: feodo           # default; add threatfox,urlhaus once the mirror publishes them
+```
+
+**Feeds.** The workflow matches only the feeds named in `feeds`, and the threat-feeds composite fails on a feed the snapshot lacks. The mirror publishes ThreatFox and URLhaus only while its `ABUSECH_AUTH_KEY` secret is set (see [Threat Feeds](#threat-feeds-mirror-and-composite)), so the default is `feodo`, which covers `c2-ip` alone. `c2-domain` and `malware-url` have data only once `threatfox,urlhaus` are added.
+
+| Category | Feed entries | What it means in a source file |
+|---|---|---|
+| `c2-ip` | Feodo Tracker `ip`, ThreatFox `ip` | an address, or a CIDR that contains one, that is a known botnet command-and-control server |
+| `c2-domain` | ThreatFox `domain` | a hostname (or a subdomain of one) used for command-and-control |
+| `malware-url` | ThreatFox `url`, URLhaus `url` | a URL that serves a known malware payload |
+
+**What is scanned.** By default: Terraform and OpenTofu (`*.tf`, `*.tofu`, `*.hcl`, `*.tfvars`), CDK and Pulumi code (`*.ts`, `*.js`, `*.py`), Dockerfiles, YAML, JSON and TOML (Helm values, Kustomize, Compose, manifests), and lockfiles (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `go.mod`, `go.sum`, `requirements*.txt`, `poetry.lock`, `uv.lock`, `Pipfile*`, `Cargo.*`). `node_modules`, `.terraform`, `vendor`, `tests` and `test` directories are skipped. Override with `paths` and `exclude` (comma-separated globs; `**/` prefixes match at any depth including the root). On pull requests only files changed against the base branch are scanned (`changed-only: true`); pushes scan every tracked file.
+
+**What never matches.** RFC 1918, loopback, link-local, RFC 5737 documentation ranges, `0.0.0.0/8`, CGNAT, multicast, and the catch-all `0.0.0.0/0`, on either side: a feed entry inside those ranges is ignored, and so is a source value. Hash indicators are not in the snapshot at all (checksum-verified downloads cover that path).
+
+**Redaction.** A matched malware URL that has a path is never printed. Logs, the step summary, the PR comment and `findings.json` cite it as `threatfox#<ioc id>` or `urlhaus#<id>`; look the id up on abuse.ch. Host-only URLs, domains and addresses are printed as they appear.
+
+**Outputs.** `match-count`, `blocking-count`; the composite also exposes `report-path`. `findings.json` and `report.md` are uploaded as the `ioc-check` artefact. Exit 1 when any match is in a `block-on` category, 0 otherwise (advisory mode with `block-on: ""` only warns), 2 on a bad category or missing feeds directory. The PR comment is skipped on fork PRs, whose token is read-only.
+
+**Local run.**
+
+```bash
+gh release download threat-feeds-latest -R sparkgeo/github-actions -D /tmp/feeds -p 'feodo.json'   # plus threatfox.json, urlhaus.json when published
+git ls-files -z > /tmp/files
+python3 -I .github/actions/ioc-check/ioc_check.py --feeds-dir /tmp/feeds --root . \
+  --files-from /tmp/files --block-on c2-ip,c2-domain,malware-url \
+  --output /tmp/ioc-findings.json --report /tmp/ioc-report.md
+```
 
 ## Consuming repo CI setup
 
