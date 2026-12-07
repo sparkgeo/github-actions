@@ -1,0 +1,17 @@
+{"Time":"2026-12-07T10:38:24.272443454-07:00","Action":"start","Package":"example.com/calc/calc"}
+{"Time":"2026-12-07T10:38:24.274201806-07:00","Action":"run","Package":"example.com/calc/calc","Test":"TestTable"}
+{"Time":"2026-12-07T10:38:24.274254061-07:00","Action":"output","Package":"example.com/calc/calc","Test":"TestTable","Output":"=== RUN   TestTable\n","OutputType":"frame"}
+{"Time":"2026-12-07T10:38:24.274278623-07:00","Action":"run","Package":"example.com/calc/calc","Test":"TestTable/ok"}
+{"Time":"2026-12-07T10:38:24.274287757-07:00","Action":"output","Package":"example.com/calc/calc","Test":"TestTable/ok","Output":"=== RUN   TestTable/ok\n","OutputType":"frame"}
+{"Time":"2026-12-07T10:38:24.274303267-07:00","Action":"output","Package":"example.com/calc/calc","Test":"TestTable/ok","Output":"--- PASS: TestTable/ok (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-07T10:38:24.274311153-07:00","Action":"pass","Package":"example.com/calc/calc","Test":"TestTable/ok","Elapsed":0}
+{"Time":"2026-12-07T10:38:24.274319969-07:00","Action":"run","Package":"example.com/calc/calc","Test":"TestTable/bad"}
+{"Time":"2026-12-07T10:38:24.274325287-07:00","Action":"output","Package":"example.com/calc/calc","Test":"TestTable/bad","Output":"=== RUN   TestTable/bad\n","OutputType":"frame"}
+{"Time":"2026-12-07T10:38:24.274334545-07:00","Action":"output","Package":"example.com/calc/calc","Test":"TestTable/bad","Output":"    calc_test.go:13: 2 + 2 = 4, want 5\n","OutputType":"error"}
+{"Time":"2026-12-07T10:38:24.274343876-07:00","Action":"output","Package":"example.com/calc/calc","Test":"TestTable/bad","Output":"--- FAIL: TestTable/bad (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-07T10:38:24.274351239-07:00","Action":"fail","Package":"example.com/calc/calc","Test":"TestTable/bad","Elapsed":0}
+{"Time":"2026-12-07T10:38:24.274358331-07:00","Action":"output","Package":"example.com/calc/calc","Test":"TestTable","Output":"--- FAIL: TestTable (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-07T10:38:24.274365397-07:00","Action":"fail","Package":"example.com/calc/calc","Test":"TestTable","Elapsed":0}
+{"Time":"2026-12-07T10:38:24.274371703-07:00","Action":"output","Package":"example.com/calc/calc","Output":"FAIL\n","OutputType":"frame"}
+{"Time":"2026-12-07T10:38:24.274667401-07:00","Action":"output","Package":"example.com/calc/calc","Output":"FAIL\texample.com/calc/calc\t0.002s\n","OutputType":"frame"}
+{"Time":"2026-12-07T10:38:24.274694304-07:00","Action":"fail","Package":"example.com/calc/calc","Elapsed":0.002}

@@ -1,0 +1,133 @@
+name: "Go Test Coverage Gate"
+description: |
+  Runs a Go module's tests with `go test -race -json -covermode=atomic
+  -coverprofile` and gates on test failures and a minimum statement-coverage
+  percentage (from `go tool cover -func`). Failed tests become inline
+  annotations at the first `file_test.go:N:` line of their output; counts
+  and coverage land in the step summary and as outputs; the JUnit XML
+  (converted from the go test JSON stream) and the coverprofile are kept as
+  an artifact.
+
+  No third-party tooling: the JSON-to-JUnit conversion is a stdlib Python
+  script next to this action. Module and build caches are keyed on go.sum
+  by setup-go.
+
+  Required permissions on calling job: contents: read.
+inputs:
+  working-directory:
+    description: "Module directory (the one holding go.mod)."
+    default: "."
+  go-version:
+    description: "Go version. Empty reads the go directive (and toolchain) from go.mod."
+    default: ""
+  coverage-threshold:
+    description: "Minimum statement coverage percentage; the job fails below it. 0 disables the coverage gate."
+    default: "80"
+  packages:
+    description: "Package pattern(s) passed to go test."
+    default: "./..."
+  extra-args:
+    description: "Extra arguments passed to go test (e.g. -tags integration -timeout 10m). Split like a shell command line: quotes group words; nothing is expanded."
+    default: ""
+  race:
+    description: "Run with the race detector."
+    default: "true"
+  artifact-name:
+    description: "Name of the uploaded artifact holding junit.xml, gotest.json and coverage.out."
+    default: "go-test-results"
+outputs:
+  tests-total:
+    description: "Number of test cases."
+    value: ${{ steps.report.outputs.tests-total }}
+  tests-failed:
+    description: "Number of failed test cases."
+    value: ${{ steps.report.outputs.tests-failed }}
+  tests-skipped:
+    description: "Number of skipped test cases."
+    value: ${{ steps.report.outputs.tests-skipped }}
+  coverage-percent:
+    description: "Statement coverage percentage, one decimal, rounded down."
+    value: ${{ steps.report.outputs.coverage-percent }}
+runs:
+  using: "composite"
+  steps:
+    - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+      with:
+        go-version: ${{ inputs.go-version }}
+        go-version-file: ${{ inputs.go-version == '' && format('{0}/go.mod', inputs.working-directory) || '' }}
+        # go.sum when the module has dependencies, else go.mod (setup-go errors on a missing file).
+        cache-dependency-path: ${{ hashFiles(format('{0}/go.sum', inputs.working-directory)) != '' && format('{0}/go.sum', inputs.working-directory) || format('{0}/go.mod', inputs.working-directory) }}
+        check-latest: false
+
+    - name: Run go test under coverage
+      id: test
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        PACKAGES: ${{ inputs.packages }}
+        EXTRA_ARGS: ${{ inputs.extra-args }}
+        RACE_DETECTOR: ${{ inputs.race }}
+      run: |
+        set -euo pipefail
+        # One directory per call, so a second call in the same job starts clean.
+        OUT="$(mktemp -d "${RUNNER_TEMP}/go-test.XXXXXX")"
+        echo "out=${OUT}" >> "${GITHUB_OUTPUT}"
+        # Split extra-args like a shell command line (quotes group words)
+        # without evaluating it: python's shlex, NUL-separated.
+        extra=()
+        if [ -n "${EXTRA_ARGS}" ]; then
+          # A process substitution's failure is not seen by set -e: check the quoting first.
+          python3 -I -c 'import shlex, sys; shlex.split(sys.argv[1])' "${EXTRA_ARGS}" 2>/dev/null \
+            || { echo "::error title=go-test::extra-args has unbalanced quotes"; exit 1; }
+          mapfile -d '' -t extra < <(python3 -I -c 'import shlex, sys; sys.stdout.write("\0".join(shlex.split(sys.argv[1])) + "\0")' "${EXTRA_ARGS}")
+        fi
+        read -ra pkgs <<< "${PACKAGES}"
+        race=(); [ "${RACE_DETECTOR}" = "true" ] && race=(-race)
+        # Exit code is not fatal here: report.py decides from the JUnit and
+        # TEST_RC, so the artifact and summary are always produced. Build
+        # failures show up as a synthetic failing "(package)" case.
+        rc=0
+        go test "${race[@]}" -json -covermode=atomic -coverprofile="${OUT}/coverage.out" "${extra[@]}" "${pkgs[@]}" > "${OUT}/gotest.json" || rc=$?
+        echo "go test exit code ${rc}"
+        # The converter lists failed and skipped tests in the job log.
+        # GOWORK=off: in a go.work workspace, `go list -m` lists every module.
+        MODULE_PATH="$(GOWORK=off go list -m 2>/dev/null || true)" python3 -I "${GITHUB_ACTION_PATH}/gotest2junit.py" "${OUT}/gotest.json" "${OUT}/junit.xml"
+        pct=""
+        if [ -s "${OUT}/coverage.out" ]; then
+          go tool cover -func="${OUT}/coverage.out" | tail -n 25
+          # Exact percentage from the profile: `cover -func` rounds to one
+          # decimal, so 79.96% would print 80.0% and pass an 80% gate. A
+          # block listed twice (several packages) counts once.
+          pct="$(awk 'NR > 1 { n[$1] = $2; if ($3 > 0) hit[$1] = 1 }
+            END { for (b in n) { t += n[b]; if (b in hit) h += n[b] } if (t) printf "%.4f", 100 * h / t }' "${OUT}/coverage.out")"
+        else
+          echo "::warning title=coverage::no coverage profile written (build failure or panic)"
+        fi
+        { echo "coverage-percent=${pct}"; echo "rc=${rc}"; } >> "${GITHUB_OUTPUT}"
+
+    - name: Upload JUnit, go test JSON and coverprofile
+      if: ${{ always() && steps.test.outputs.out != '' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: |
+          ${{ steps.test.outputs.out }}/junit.xml
+          ${{ steps.test.outputs.out }}/gotest.json
+          ${{ steps.test.outputs.out }}/coverage.out
+        retention-days: 14
+        if-no-files-found: warn
+
+    - name: Annotate and enforce gate
+      id: report
+      shell: bash
+      # Annotate and gate even when the upload failed.
+      if: ${{ !cancelled() && steps.test.outcome == 'success' }}
+      env:
+        REPORT_TOOL: go
+        JUNIT_XML: ${{ steps.test.outputs.out }}/junit.xml
+        COVERAGE_PERCENT: ${{ steps.test.outputs.coverage-percent }}
+        COVERAGE_THRESHOLD: ${{ inputs.coverage-threshold }}
+        TEST_RC: ${{ steps.test.outputs.rc }}
+        WORKDIR: ${{ inputs.working-directory }}
+      # Shared with the pytest and node-test composites.
+      run: python3 -I "${GITHUB_ACTION_PATH}/../pytest/report.py"
