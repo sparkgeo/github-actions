@@ -31,7 +31,8 @@ on:
         description: >-
           Runner label. Default: Blacksmith x64. Use ubuntu-latest in repos
           without the Blacksmith GitHub App (otherwise the job waits for a
-          runner until GitHub cancels it).
+          runner until GitHub cancels it), or blacksmith-2vcpu-ubuntu-2404-arm
+          for ARM; the composite installs the matching binary.
         default: 'blacksmith-2vcpu-ubuntu-2404'
         type: string
       actions-ref:
