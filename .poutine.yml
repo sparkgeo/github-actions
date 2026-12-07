@@ -17,13 +17,15 @@ skip:
   # Third-party actions reviewed, on the repo's actions allowlist and listed
   # in docs/approved-actions.md. Each entry matches the reviewed SHA only, so
   # a version bump (Dependabot) brings the note back for review: update the
-  # SHA here in the same PR once the new version is reviewed.
+  # SHA here in a follow-up PR once the new version is reviewed (Dependabot
+  # PRs carry only dependabot[bot] commits, docs/dependabot.md).
   - rule: github_action_from_unverified_creator_used
     purl:
-      - pkg:githubactions/opentofu/setup-opentofu@847eaa4afeb791b06daa46e8eafa8b1b68d7cfb4
-      - pkg:githubactions/reviewdog/action-actionlint@419a49378266e892f40c773b4f2fc6de9aa87499
-      - pkg:githubactions/useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a
-      - pkg:githubactions/zizmorcore/zizmor-action@5f14fd08f7cf1cb1609c1e344975f152c7ee938d
+      - pkg:githubactions/opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4
+      - pkg:githubactions/pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+      - pkg:githubactions/reviewdog/action-actionlint@ae857e78c1b42b3d0a49637181b09d3d56d402b4
+      - pkg:githubactions/useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8
+      - pkg:githubactions/zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1
 
 # Not skipped:
 # - unpinnable_action notes on .github/actions/scorecard and
