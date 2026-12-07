@@ -1,0 +1,281 @@
+name: Threat Feeds Mirror
+
+# Daily mirror of the free threat-intelligence feeds that CI gates consume
+# (SecOps plan Step 27, issue #109). Fetches CISA KEV, FIRST EPSS and the
+# abuse.ch Feodo Tracker blocklist, plus abuse.ch ThreatFox and URLhaus when
+# the ABUSECH_AUTH_KEY secret is set (abuse.ch requires an Auth-Key for both
+# since 2026-10-21). Normalises each to one JSON envelope with the IOC expiry
+# policy applied, and publishes the set with SHA256SUMS as assets on a dated
+# release (threat-feeds-YYYY-MM-DD) and on a permanent `threat-feeds-latest`
+# release whose assets are replaced in place. Consuming workflows read the
+# mirror through the `threat-feeds` composite and never talk to the upstream
+# hosts.
+#
+# Feeds are isolated. A feed whose fetch or parse fails, or whose upstream
+# entry count falls by more than half day over day, keeps the previous
+# snapshot's file; the other feeds still publish. The run then fails and
+# opens (or comments on) a tracking issue naming the feeds, and a later
+# clean run closes it.
+#
+# Publishing and pruning run only on the default branch. A dispatch from any
+# other branch fetches and normalises (a dry run) but publishes nothing.
+# No user-controlled input reaches a run: block. contents: write is needed
+# to create releases and tags.
+
+on:
+  schedule:
+    - cron: '17 5 * * *'  # daily, 05:17 UTC (KEV and EPSS update overnight US time)
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: threat-feeds-mirror
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    name: Mirror feeds
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 20
+    permissions:
+      contents: write  # releases and tags
+      issues: write    # failure tracking issue
+    env:
+      PUBLISH: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+          # Hosts this job needs, for block mode and docs/egress-allowlist.md
+          # when #83 (#139) lands: www.cisa.gov, epss.empiricalsecurity.com,
+          # feodotracker.abuse.ch, threatfox-api.abuse.ch, urlhaus-api.abuse.ch,
+          # github.com, api.github.com, uploads.github.com,
+          # release-assets.githubusercontent.com (all :443).
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Fetch upstream feeds
+        id: fetch
+        shell: bash
+        env:
+          ABUSECH_AUTH_KEY: ${{ secrets.ABUSECH_AUTH_KEY }}
+        run: |
+          set -uo pipefail
+          RAW="${RUNNER_TEMP}/raw"
+          mkdir -p "${RAW}"
+          ok=(); failed=(); skipped=()
+          fetch() {  # <feed> <file> <curl args...>
+            local feed="${1}" file="${2}"; shift 2
+            echo "::group::${feed}"
+            if curl -sSfL --max-time 180 --retry 3 --retry-delay 10 -o "${RAW}/${file}" "$@"; then
+              ls -la "${RAW}/${file}"; ok+=("${feed}")
+            else
+              echo "::error title=threat-feeds ${feed}::fetch failed"; failed+=("${feed}")
+            fi
+            echo "::endgroup::"
+          }
+          fetch kev kev.json https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json
+          fetch epss epss.csv.gz https://epss.empiricalsecurity.com/epss_scores-current.csv.gz
+          fetch feodo feodo.json https://feodotracker.abuse.ch/downloads/ipblocklist.json
+          if [ -n "${ABUSECH_AUTH_KEY}" ]; then
+            fetch threatfox threatfox.json -X POST -H "Auth-Key: ${ABUSECH_AUTH_KEY}" \
+              -d '{"query":"get_iocs","days":7}' https://threatfox-api.abuse.ch/api/v1/
+            fetch urlhaus urlhaus.csv "https://urlhaus-api.abuse.ch/v2/files/exports/${ABUSECH_AUTH_KEY}/recent.csv"
+          else
+            skipped=(threatfox urlhaus)
+            echo "::notice title=threat-feeds::ABUSECH_AUTH_KEY is not set; threatfox and urlhaus skipped"
+          fi
+          {
+            echo "ok=${ok[*]}"
+            echo "failed=${failed[*]}"
+            echo "skipped=${skipped[*]}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Download previous snapshot
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/prev"
+          # A missing release is the first run; any other error fails rather than skip the drop check.
+          if ! err="$(gh release view threat-feeds-latest -R "${REPO}" --json id 2>&1 >/dev/null)"; then
+            if [[ "${err}" == *"release not found"* ]]; then
+              echo "::notice title=threat-feeds::no previous snapshot; day-over-day drop check skipped"
+              exit 0
+            fi
+            echo "::error title=threat-feeds::cannot read threat-feeds-latest: ${err}"
+            exit 1
+          fi
+          gh release download threat-feeds-latest -R "${REPO}" -D "${RUNNER_TEMP}/prev" -p '*.json'
+
+      - name: Normalise
+        id: normalise
+        shell: bash
+        env:
+          OK: ${{ steps.fetch.outputs.ok }}
+          FETCH_FAILED: ${{ steps.fetch.outputs.failed }}
+          SKIPPED: ${{ steps.fetch.outputs.skipped }}
+        run: |
+          set -uo pipefail
+          RAW="${RUNNER_TEMP}/raw"; PREV="${RUNNER_TEMP}/prev"; OUT="${RUNNER_TEMP}/feeds"
+          mkdir -p "${OUT}"
+          declare -A file=([kev]=kev.json [epss]=epss.csv.gz [feodo]=feodo.json [threatfox]=threatfox.json [urlhaus]=urlhaus.csv)
+          declare -A status=()
+          failed=()
+          carry() {  # <feed>: keep yesterday's file so consumers still get it
+            failed+=("${1}")
+            if [ -f "${PREV}/${1}.json" ]; then
+              cp "${PREV}/${1}.json" "${OUT}/${1}.json"; status[${1}]="failed; previous kept"
+            else
+              status[${1}]="failed; no previous"
+            fi
+          }
+          for feed in ${OK}; do
+            args=(--feed "${feed}" --input "${RAW}/${file[${feed}]}" --output "${OUT}/${feed}.json")
+            [ -f "${PREV}/${feed}.json" ] && args+=(--previous "${PREV}/${feed}.json")
+            if python3 -I .github/actions/threat-feeds/normalize.py "${args[@]}"; then
+              status[${feed}]="ok"
+            else
+              carry "${feed}"
+            fi
+          done
+          for feed in ${FETCH_FAILED}; do carry "${feed}"; done
+          for feed in ${SKIPPED}; do status[${feed}]="skipped (no ABUSECH_AUTH_KEY)"; done
+
+          {
+            echo "| Feed | Status | Entries | Expired (dropped) | Skipped | Fetched |"
+            echo "|---|---|---|---|---|---|"
+            for feed in kev epss feodo threatfox urlhaus; do
+              if [ -f "${OUT}/${feed}.json" ]; then
+                STATUS="${status[${feed}]}" jq -r \
+                  '"| \(.feed) | \(env.STATUS) | \(.count) | \(.dropped_count) | \(.skipped_count) | \(.fetched_at) |"' "${OUT}/${feed}.json"
+              else
+                echo "| ${feed} | ${status[${feed}]:-not run} | | | | |"
+              fi
+            done
+          } > "${RUNNER_TEMP}/table.md"
+          { echo "## Threat feeds mirror"; echo; cat "${RUNNER_TEMP}/table.md"; } >> "${GITHUB_STEP_SUMMARY}"
+          [ "${PUBLISH}" = "true" ] || echo "Dry run: not the default branch, nothing is published." >> "${GITHUB_STEP_SUMMARY}"
+
+          echo "failed=${failed[*]}" >> "${GITHUB_OUTPUT}"
+          echo "date=$(date -u +%F)" >> "${GITHUB_OUTPUT}"
+          if ! compgen -G "${OUT}/*.json" >/dev/null; then
+            echo "::error title=threat-feeds::no feed produced a file; nothing to publish"
+            exit 1
+          fi
+
+      - name: Checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/feeds"
+          sha256sum ./*.json | sed "s#\./##" > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish dated and latest releases
+        if: env.PUBLISH == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DATE: ${{ steps.normalise.outputs.date }}
+          TARGET: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}"
+          {
+            echo "Threat feed snapshot ${DATE} (UTC). Normalised by \`.github/actions/threat-feeds/normalize.py\` at ${TARGET}."
+            echo
+            cat table.md
+            echo
+            echo "Consume with the \`threat-feeds\` composite; verify with \`sha256sum -c SHA256SUMS\`."
+          } > release-notes.md
+          # Update in place, so the release never disappears: a rerun on the same day, and
+          # every run for threat-feeds-latest, replace assets one by one, SHA256SUMS last.
+          publish() {  # <tag> <title>
+            if gh release view "${1}" -R "${REPO}" --json id >/dev/null 2>&1; then
+              gh release upload "${1}" -R "${REPO}" --clobber feeds/*.json
+              gh release upload "${1}" -R "${REPO}" --clobber feeds/SHA256SUMS
+              gh release edit "${1}" -R "${REPO}" --title "${2}" --notes-file release-notes.md
+              # Drop assets this run did not produce (a feed that stopped being fetched).
+              gh release view "${1}" -R "${REPO}" --json assets --jq '.assets[].name' \
+                | while IFS= read -r asset; do
+                    [ -f "feeds/${asset}" ] || gh release delete-asset "${1}" "${asset}" -R "${REPO}" --yes
+                  done
+            else
+              gh release create "${1}" -R "${REPO}" --target "${TARGET}" --title "${2}" \
+                --notes-file release-notes.md --latest=false feeds/*
+            fi
+          }
+          publish "threat-feeds-${DATE}" "Threat feeds ${DATE}"
+          publish "threat-feeds-latest" "Threat feeds (latest: ${DATE})"
+
+      - name: Prune dated releases beyond 90
+        if: env.PUBLISH == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release list -R "${REPO}" --limit 500 --json tagName \
+            --jq '.[].tagName | select(test("^threat-feeds-[0-9]{4}-[0-9]{2}-[0-9]{2}$"))' \
+            | sort -r | tail -n +91 \
+            | while IFS= read -r tag; do
+                echo "pruning ${tag}"
+                gh release delete "${tag}" -R "${REPO}" --cleanup-tag --yes
+              done
+
+      - name: Fail on feed errors
+        env:
+          FAILED: ${{ steps.normalise.outputs.failed }}
+        run: |
+          if [ -n "${FAILED}" ]; then
+            echo "::error title=threat-feeds::feeds failed (previous snapshot kept where one existed): ${FAILED}"
+            exit 1
+          fi
+
+      - name: Open or update the tracking issue
+        if: failure() && env.PUBLISH == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          FAILED: ${{ steps.normalise.outputs.failed }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          TITLE="Threat feeds mirror failed"
+          if [ -n "${FAILED}" ]; then
+            what="Feeds that failed (fetch, parse, or upstream entry count fell by more than half): ${FAILED}. Each keeps the previous snapshot's file where one existed; the other feeds were published."
+          else
+            what="No feed failed, so a publish, prune or setup step failed. Check the run log to see whether the snapshot was published."
+          fi
+          BODY="$(printf '%s\n\n%s' "The daily mirror failed on $(date -u +%F): ${RUN_URL}" "${what}")"
+          existing="$(gh issue list -R "${REPO}" --state open --search "\"${TITLE}\" in:title" --json number --jq '.[0].number // empty')"
+          if [ -n "${existing}" ]; then
+            gh issue comment "${existing}" -R "${REPO}" --body "${BODY}"
+          else
+            gh issue create -R "${REPO}" --title "${TITLE}" --label security --body "${BODY}" \
+              || gh issue create -R "${REPO}" --title "${TITLE}" --body "${BODY}"
+          fi
+
+      - name: Close the tracking issue
+        if: success() && env.PUBLISH == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          existing="$(gh issue list -R "${REPO}" --state open --search "\"Threat feeds mirror failed\" in:title" --json number --jq '.[0].number // empty')"
+          if [ -n "${existing}" ]; then
+            gh issue close "${existing}" -R "${REPO}" --comment "The mirror ran clean: ${RUN_URL}"
+          fi
