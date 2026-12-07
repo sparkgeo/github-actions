@@ -23,6 +23,7 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | SBOM Generate | [`sbom-generate.yml`](.github/workflows/sbom-generate.yml) | `workflow_call` | Reusable syft build step — generates CycloneDX and SPDX SBOMs, uploads them as a workflow artefact, attaches them to the GitHub release on `release` events; `runs-on` defaults to Blacksmith x64 (#62) |
 | SBOM Scan | [`sbom-scan.yml`](.github/workflows/sbom-scan.yml) | `workflow_call` | Reusable grype gate — downloads the SBOM artefact, matches it against the vulnerability database, blocks at or above `fail-on-severity` via the shared severity gate, uploads SARIF to the Security tab; `runs-on` defaults to Blacksmith x64 (#63) |
 | VEX | [`vex.yml`](.github/workflows/vex.yml) | `workflow_call` | Reusable VEX publisher: checks the reviewed OpenVEX statements under `vex/`, merges them into `vex.openvex.json`, writes a CycloneDX VEX copy for Dependency-Track, uploads both as an artefact and attaches them to the release beside the SBOM; `sbom-scan.yml` takes the artefact as `vex-artifact` (#232) |
+| Build Provenance | [`build-provenance.yml`](.github/workflows/build-provenance.yml) | `workflow_call` | Reusable release step (#64) — signed SLSA build provenance (Build L2) for release files or an image digest via GitHub artifact attestations, plus an optional SBOM attestation; verified at deploy with `gh attestation verify` |
 
 ## Composite Actions
 
@@ -560,6 +561,74 @@ vexctl create \
 **Signed attestation (Advanced, release only).** `vexctl attest` only attests images that appear as products in the statements, which conflicts with the package-URL products grype needs. Instead, attach the merged document to the released image in the release job with the cosign composite (#15): `cosign attest --yes --type openvex --predicate vex.openvex.json <image>@<digest>`. Keyless signing needs the job's `id-token: write` OIDC token and push access to the registry, so this step runs only in a real release; CI does not exercise it.
 
 `tests/vex` holds an SBOM with certifi 2022.12.7 and a `not_affected` statement for CVE-2023-37920 (GHSA-xqr8-7jwr-rhp7). `tests/vex/run.sh` checks the statement checks, the stale checks and the CycloneDX copy. It also checks the shared gate and `vex-report.sh` against grype results recorded with and without the statement: at `fail-on-severity: critical` the gate blocks without the VEX and passes with it. The `vex` CI job runs the composite and live grype with the merged VEX at `fail-on-severity: none`, and asserts 1 suppressed match and 0 stale statements. It does not gate on a threshold, because new advisories for the fixture package would break it.
+
+### Build Provenance (SLSA)
+
+The release-integrity step. [GitHub artifact attestations](https://docs.github.com/en/actions/security-for-github-actions/using-artifact-attestations) produce signed [SLSA](https://slsa.dev/spec/v1.0/levels) provenance: a statement that *this* file or image digest was attested by *this* workflow, run from *this* commit and ref of the calling repository. It is SLSA Build L2, not L3: the subject is built in the caller's own job before it reaches this workflow, and the default runner is Blacksmith, a self-hosted runner to GitHub. L3 needs the build itself inside an isolated reusable workflow on GitHub-hosted runners. Signing is keyless through Sigstore with the workflow's OIDC token, and the attestation is stored against the calling repository, so there are no keys to manage. With `sbom-artifact` set, the SBOM from `sbom-generate.yml` is attached to the same subject as an SBOM attestation. For images, cosign signing (`container-sign.yml`, #15, PR #159, not merged yet) will sign the digest; provenance records how the digest was produced. Use both once it lands.
+
+Files reach the workflow as a workflow artefact; image digests need no download. The workflow sets no permissions of its own and inherits the calling job's grant, so always give the caller job an explicit `permissions` block like the ones below.
+
+```yaml
+# .github/workflows/release.yml
+on:
+  release:
+    types: [published]
+
+jobs:
+  build:
+    # ... build release files, upload them as the `dist` artefact ...
+
+  sbom:
+    uses: sparkgeo/github-actions/.github/workflows/sbom-generate.yml@<SHA>
+    permissions:
+      contents: write                 # attach the SBOM to the release
+    with:
+      actions-ref: <SHA>
+
+  provenance:
+    needs: [build, sbom]
+    uses: sparkgeo/github-actions/.github/workflows/build-provenance.yml@<SHA>
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    with:
+      subject-artifact: dist
+      subject-path: subjects/*        # the artefact is downloaded into subjects/
+      sbom-artifact: sbom
+      sbom-file: sbom.cyclonedx.json   # default
+
+  provenance-image:
+    needs: build-and-push
+    uses: sparkgeo/github-actions/.github/workflows/build-provenance.yml@<SHA>
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      packages: write                 # push the attestation next to the image on GHCR
+    with:
+      subject-digest: ${{ needs.build-and-push.outputs.digest }}
+      subject-name: ghcr.io/sparkgeo/app
+```
+
+**Verify before deploy.** Attestations made through this reusable workflow are signed by it, so name it as the signer; `--repo` checks the source repository recorded in the certificate, and `--source-ref` the ref the caller ran on. Without `--source-ref`, an attestation made on any branch, a PR branch included, passes. Pin it to the release tag (or `refs/heads/main` for main-branch deploys). This workflow builds nothing and attests whatever its caller passes, so `--signer-workflow` alone does not say which of your workflows produced the file: also check the certificate's `buildConfigURI`, which names the calling workflow and ref. Attestations made on Blacksmith runners record `runnerEnvironment: self-hosted`, so do not add `--deny-self-hosted-runners` unless the caller passes `runs-on: ubuntu-latest`.
+
+```bash
+# Release file
+gh attestation verify dist/app-1.4.2.tar.gz --repo sparkgeo/app --source-ref refs/tags/v1.4.2 \
+  --signer-workflow sparkgeo/github-actions/.github/workflows/build-provenance.yml \
+  --format json --jq '.[].verificationResult.signature.certificate.buildConfigURI' \
+  | grep -qx 'https://github.com/sparkgeo/app/.github/workflows/release.yml@refs/tags/v1.4.2'
+# Its SBOM attestation
+gh attestation verify dist/app-1.4.2.tar.gz --repo sparkgeo/app --source-ref refs/tags/v1.4.2 \
+  --signer-workflow sparkgeo/github-actions/.github/workflows/build-provenance.yml \
+  --predicate-type https://cyclonedx.org/bom
+# Container image (bundle read from the registry; needs docker login for private images)
+gh attestation verify oci://ghcr.io/sparkgeo/app@sha256:... --repo sparkgeo/app --source-ref refs/tags/v1.4.2 \
+  --signer-workflow sparkgeo/github-actions/.github/workflows/build-provenance.yml --bundle-from-oci
+```
+
+`gh attestation verify` fails when no attestation matches, so it is a gate on its own: put it in the deploy job before the rollout step. For another registry with long-lived credentials (Docker Hub with an access token) pass `registry-username` and `registry-password` as workflow secrets. ECR tokens expire after 12 hours and cannot pass between jobs, so ECR is not supported until the workflow takes cloud credentials.
 
 ## Consuming repo CI setup
 

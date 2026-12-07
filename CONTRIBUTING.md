@@ -121,6 +121,22 @@ correct permissions (see README for full usage examples).
 
 Every repository that holds or processes data carries a `docs/data-classification.md` copied from [`docs/data-classification.md`](docs/data-classification.md): the four tiers (Public, Internal, Confidential, Restricted), the handling rules, the storage inventory and the repository's highest tier. That tier sets which PII recognizers block in the gitleaks PII rules (#98) and `pii-scan.yml` (#97). Placeholders that are not PII go in `.pii-allowlist.yml` (starter in [`docs/examples/.pii-allowlist.yml`](docs/examples/.pii-allowlist.yml)); a change to that file needs a second reviewer who checks the reason. Real personal data never enters a repository; fixtures are synthetic.
 
+## Release integrity
+
+Every artefact a Sparkgeo repo ships carries signed statements, keyless through Sigstore with the GitHub Actions OIDC token, so no signing keys exist to leak or rotate. Build provenance is available now; image signing lands with #15 (PR #159):
+
+| Statement | Workflow | Issue | What it proves | Verify with |
+|---|---|---|---|---|
+| Image signature (planned, PR #159) | `container-sign.yml` / `container-verify.yml` | #15 | The image digest in the registry is the one CI produced | `container-verify.yml` before deploy (`cosign verify`) |
+| Build provenance (SLSA Build L2) and SBOM attestation | `build-provenance.yml` | #64 | The file or digest was attested by that workflow, run from that commit and ref, and this is its inventory | `gh attestation verify … --repo <repo> --source-ref <release ref> --signer-workflow sparkgeo/github-actions/.github/workflows/build-provenance.yml`, plus a check that the certificate's `buildConfigURI` is your release workflow (README) |
+
+Rules:
+
+- Sign and attest **digests**, never tags. A tag can be re-pointed after signing.
+- Deploy workflows verify before they roll out. A missing or non-matching signature or attestation blocks the deploy; it is not a warning.
+- Pin the verification to the signing workflow and the release ref (`certificate-identity-regexp` for cosign; `--signer-workflow` plus `--source-ref` for `gh attestation verify`). A regexp of `.*` accepts any GitHub Actions workflow anywhere, and a missing `--source-ref` accepts attestations made on any branch. `build-provenance.yml` attests whatever its caller passes, so also check that `buildConfigURI` names your release workflow.
+- The SBOM that is attested is the SBOM that `sbom-scan.yml` checked; do not regenerate it between scan and release.
+
 ## Security pillars reference
 
 | Pillar | Issue | Summary |
