@@ -1,44 +1,60 @@
 # Threat feeds: reference, expiry policy, quality log, MISP graduation
 
-The feeds mirrored daily by [`threat-feeds-mirror.yml`](../.github/workflows/threat-feeds-mirror.yml) and read by CI through the [`threat-feeds`](../.github/actions/threat-feeds/action.yml) composite (SecOps plan Step 27, parent #108, mirror #109). The snapshot format is documented in the README section "Threat Feeds".
+The feeds mirrored daily by [`threat-feeds-mirror.yml`](../.github/workflows/threat-feeds-mirror.yml) and read by CI through the [`threat-feeds`](../.github/actions/threat-feeds/action.yml) composite (SecOps plan Step 27, parent #108, mirror #109). The snapshot format is documented in the README section "Threat Feeds". The consumers in the last column (#80, #110) are planned; this file records what they will do.
 
 ## Feed reference
 
-| Feed | Source | Format and cadence | Licence and terms (verified 2026-10-07) | What CI does with it | Consumer |
+| Feed | Source | Format and cadence | Licence and terms (verified 2026-10-07; abuse.ch re-read 2026-12-07) | What CI does with it | Consumer |
 |---|---|---|---|---|---|
 | CISA KEV | [cisa.gov feed](https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json) | JSON; updated as CVEs are added, typically daily on US business days | [CC0 1.0](https://www.cisa.gov/sites/default/files/licenses/kev/license.txt): "You may use this data in any legal manner"; no attribution; no use of the CISA logo or DHS seal | A CVE on the list is Critical regardless of CVSS (`kev.json`, `meta.due_date`, `meta.ransomware`) | #80 |
 | FIRST EPSS | [epss.empiricalsecurity.com](https://epss.empiricalsecurity.com/epss_scores-current.csv.gz) (where `epss.cyentia.com` redirects) | CSV, gzip; daily | No formal licence published. [FAQ](https://www.first.org/epss/faq): "EPSS scores are published freely via CSV download and API with no registration required. Attribution is requested when EPSS data is used in publications or products." Attribution recorded below | EPSS ≥ 0.10 uplifts a CVE to Critical (`epss.json`, `meta.epss`, `meta.percentile`) | #80 |
-| ThreatFox | [abuse.ch export](https://threatfox.abuse.ch/export/json/recent/) | JSON; export regenerated every 5 minutes; mirrored daily | abuse.ch [Terms of Use](https://abuse.ch/terms-of-use/), see "abuse.ch terms" below | C2 IPs, domains and URLs matched against IaC, Dockerfiles, Helm values and dependency sources (`threatfox.json`; hashes skipped) | #110 |
-| Feodo Tracker | [abuse.ch blocklist](https://feodotracker.abuse.ch/downloads/ipblocklist.json) | JSON; generated every 5 minutes; mirrored daily | Blocklist page: "All datasets offered by Feodo Tracker can be used for both, commercial and non-commercial purpose without any limitations (CC0)", under the platform Terms of Use below | Botnet C2 IPs (`feodo.json`); the export lists only recently active servers, so it can be empty after expiry | #110 |
-| URLhaus | [abuse.ch CSV dump](https://urlhaus.abuse.ch/downloads/csv_recent/) | CSV; dump regenerated every 5 minutes; mirrored daily | [API page](https://urlhaus.abuse.ch/api/): "available free of charge under the fair use principles"; platform Terms of Use below | Malware distribution URLs matched against download and dependency sources (`urlhaus.json`) | #110 |
+| ThreatFox | [abuse.ch API](https://threatfox.abuse.ch/api/) (`get_iocs`, last 7 days, `Auth-Key` header) | JSON; mirrored daily, only when the `ABUSECH_AUTH_KEY` secret is set | abuse.ch [Terms of Use](https://abuse.ch/terms-of-use/), see "abuse.ch terms" below | C2 IPs, domains and URLs matched against IaC, Dockerfiles, Helm values and dependency sources (`threatfox.json`; hashes skipped) | #110 |
+| Feodo Tracker | [abuse.ch blocklist](https://feodotracker.abuse.ch/downloads/ipblocklist.json) | JSON; generated every 5 minutes; mirrored daily | CC0 for commercial and non-commercial use: the blocklist page, and §3.4 of the platform Terms of Use below | Botnet C2 IPs (`feodo.json`); the export lists only recently active servers, so it can be empty after expiry | #110 |
+| URLhaus | [abuse.ch authenticated export](https://urlhaus.abuse.ch/api/) (`recent.csv`, Auth-Key in the path) | CSV; mirrored daily, only when the `ABUSECH_AUTH_KEY` secret is set | [API page](https://urlhaus.abuse.ch/api/): "available free of charge under the fair use principles"; platform Terms of Use below | Malware distribution URLs matched against download and dependency sources (`urlhaus.json`) | #110 |
+| CISA cybersecurity advisories | [RSS](https://www.cisa.gov/cybersecurity-advisories/all.xml) | RSS; as published. **Not mirrored yet**: #187 adds it to the mirror | US government work; terms to record when #187 adds the feed | Product names in a new advisory matched against the asset register (see "Signals") | #187 |
+| CISA Vulnrichment | [`cisagov/vulnrichment`](https://github.com/cisagov/vulnrichment) | Per-CVE JSON in a Git repository. **Not mirrored yet**: #187 adds it to the mirror | CC0 1.0 (repository licence) | SSVC values (`exploitation`, `automatable`, `technical impact`) added to KEV trigger issues | #187, #80 |
 
-Already consumed without the mirror: OSV.dev (behind `osv-scanner`, #5, includes `ossf/malicious-packages`) and the GitHub Advisory Database (behind `dependency-review` and `zizmor`). deps.dev and the OpenSSF Scorecard API (#111) are per-package queries, not feeds, and are allowlisted for that job only.
+Already consumed without the mirror: OSV.dev (behind `osv-scanner`, #5, includes `ossf/malicious-packages`) and the GitHub Advisory Database (behind `dependency-review` and `zizmor`). deps.dev and the OpenSSF Scorecard API (#111) are per-package queries, not feeds; their hosts belong to that job only.
 
 ### abuse.ch terms
 
-The three abuse.ch feeds share one [Terms of Use](https://abuse.ch/terms-of-use/). What it says, as read on 2026-10-07:
+The three abuse.ch feeds share one [Terms of Use](https://abuse.ch/terms-of-use/) (effective 2025-11-04, last updated 2026-10-21). What it says, as read on 2026-12-07:
 
-- Access is for "Authenticated Users" who completed authentication at `auth.abuse.ch`; the bulk exports above still download without an Auth-Key today, which is how the mirror fetches them.
-- "Authenticated Users may access the Platforms for not-for-profit purposes, subject to usage limitations" (Query Volume Limits "reasonably expected for non-commercial or non-profit purposes").
-- "Use of the Platforms by companies, networks, or individuals with commercial or for-profit needs may require a paid subscription, which will be managed by Spamhaus."
-- The terms do not say whether a company using the data only to protect its own infrastructure counts as for-profit use.
+- §2.1: access is only for "Authenticated Users", who complete authentication at `auth.abuse.ch`. Since 2026-10-21 the ThreatFox and URLhaus exports need an Auth-Key (the anonymous URLs return 410), so the mirror fetches those two only when the `ABUSECH_AUTH_KEY` secret is set (#153). The Feodo Tracker blocklist still downloads without one.
+- §3.1–3.2: "Authenticated Users may access the Platforms for not-for-profit purposes, subject to usage limitations", with Query and Export Volume Limits "reasonably expected for non-commercial or non-profit purposes".
+- §3.4: "Feodo Tracker, SSL Blacklist and YARAify are all currently free to use without limitations according to Creative Commons principles (CC0) for both commercial and non-commercial purposes."
+- §4.1: use of ThreatFox, URLhaus and MalwareBazaar "by companies, networks, or individuals with commercial or for- profit needs may require a paid subscription, which will be managed by Spamhaus". §4.2 offers free use to commercial users who contribute data, after six paid months and a review.
+- §7.3: you may not "copy, adapt, alter, translate, modify or make derivative works based on the Platforms" without the express consent of abuse.ch and/or Spamhaus. The terms do not say whether that covers the data or only the platforms themselves.
 
-Sparkgeo is a for-profit company and uses the data internally, one download per feed per day. Two follow-ups are tracked in #108 before #110 moves from advisory to blocking:
+Sparkgeo is a for-profit company. The mirror downloads each feed once a day. It also publishes the normalised data, which arguably counts as a derivative work, as assets on public releases of this public repository. So it redistributes the data as well as using it. Feodo Tracker is CC0 under §3.4 and needs no answer. For ThreatFox and URLhaus, the `ABUSECH_AUTH_KEY` secret stays unset and neither is mirrored until both questions below are answered. Both are tracked in #108 and must be settled before #110 uses those two feeds:
 
-1. Register an abuse.ch account for the mirror, store its Auth-Key as the `ABUSE_CH_AUTH_KEY` repository secret, and send it as the `Auth-Key` header from `threat-feeds-mirror.yml`, so the mirror keeps working if anonymous exports are withdrawn.
-2. Ask abuse.ch / Spamhaus whether internal defensive use by a for-profit company at this volume falls under fair use, and record the answer here. If a subscription is required and declined, drop the three abuse.ch feeds from the mirror; KEV and EPSS are unaffected.
+1. Ask Spamhaus whether defensive use by a for-profit company at one export per feed per day needs a subscription (§4.1), and record the answer here. If a subscription is required and declined, ThreatFox and URLhaus stay out of the mirror; KEV, EPSS and Feodo are unaffected.
+2. Ask for consent to republish the normalised data as public release assets (§7.3). If it is refused, keep ThreatFox and URLhaus out of the public snapshot, for example by publishing them to a private repository that the composite reads with a token.
+
+When both answers allow it: register an abuse.ch account for the mirror, store its Auth-Key as the `ABUSECH_AUTH_KEY` repository secret, and run the mirror once with `workflow_dispatch` on `main`.
 
 ### Attribution
 
-Where feed data appears in a PR comment, job summary, SARIF result or report, the consumer prints the source. The strings used:
+Where feed data appears in a PR comment, job summary, SARIF result or report, the consumer prints the source. No consumer exists yet; #80 and #110 will print these strings:
 
 - KEV: `Source: CISA Known Exploited Vulnerabilities catalog (CC0 1.0)`
 - EPSS: `EPSS scores by the FIRST EPSS SIG (https://www.first.org/epss/), generated by Empirical Security`
 - ThreatFox, Feodo Tracker, URLhaus: `Source: abuse.ch <feed name>`
 
+## Signals (planned, #187)
+
+The feeds above are matched against code in a PR. A signal works the other way: the day a product we run appears in KEV or a CISA advisory, it opens work before any scanner runs. #187 (`kev-trigger.yml`) will implement it; this section records the design so the mirror and its consumers stay compatible.
+
+- **Input.** The KEV entries added between two dated snapshots (`threat-feeds` composite with today's and yesterday's dates), new CISA advisories, and Vulnrichment SSVC values for those CVEs.
+- **Match.** Each new entry is matched against the asset register's product fields (#116), SBOM components from each repo's `sbom-latest` release by purl (#62), and `products.yml`, a hand-kept list of products the register cannot express. Vendor and product match case-insensitively; CVE ids match exactly.
+- **Output.** One `validation-trigger` issue per CVE per repo (#176 template) with labels `validation:high`, `security-finding` and `sla:critical`, and a 72-hour validation deadline. A second day's run comments instead of opening a duplicate.
+- **Forensic triage.** When the matched asset is `exposure=public` and the SSVC technical impact is `total`, the issue also carries the forensic-triage sequence (scope 0–2 h, preserve 2–24 h, contain 6–24 h) and a `forensic-triage` label.
+
+When #187 lands, it replaces this section with a link to its README and adds the two CISA rows to the mirror.
+
 ## IOC expiry policy
 
-Implemented in [`normalize.py`](../.github/actions/threat-feeds/normalize.py) (`EXPIRY_DAYS`). The mirror drops expired entries before publishing and reports them as `dropped_count`; consumers never see a stale indicator.
+Implemented in [`normalize.py`](../.github/actions/threat-feeds/normalize.py) (`EXPIRY_DAYS`). The mirror drops expired entries before publishing and reports them as `dropped_count`. One exception: when a feed fails, the mirror keeps the previous day's file, whose entries were aged against that day's clock. The composite warns when a requested feed's `fetched_at` is older than its `max-age-days` input (default 3).
 
 | Type | Expiry | Clock starts at | Rationale (plan Step 27, IOC Lifecycle Policy) |
 |---|---|---|---|
@@ -46,7 +62,6 @@ Implemented in [`normalize.py`](../.github/actions/threat-feeds/normalize.py) (`
 | `url` | 60 days | same | URL paths change; the domain may persist but the path becomes a 404 |
 | `domain` | 90 days | same | Domains persist longer than IPs but still rotate |
 | `cve` | never | n/a | A KEV entry or an EPSS score describes a vulnerability, not infrastructure; it stays true |
-| `cidr` | 30 days | same | Reserved for feeds that publish ranges; none of the current five do |
 
 **Changing a value.** Edit `EXPIRY_DAYS`, update the expected `expires_at` dates in `tests/threat-feeds/run.sh`, and record the reason in the quality log below. Longer windows are the usual temptation after a missed match; resist them unless the log shows the indicator was still live when it expired. A longer window raises the false-positive rate on every consuming PR (a reassigned IP in a security group rule becomes a blocking finding), and the plan's numbers already err on the side of keeping an indicator too long rather than too short.
 
@@ -68,7 +83,7 @@ A match is a finding emitted by a consumer. A true positive is a match that was 
 
 Decision rules:
 
-- **Zero true positives over two consecutive quarters: drop the feed** from the mirror and from this table. A feed that never matches costs a download and a false-positive risk for nothing.
+- **Zero true positives over two consecutive quarters: drop the feed** from the mirror. Keep its rows here and add one with the decision `dropped`, so the history the MISP criteria rely on survives. A feed that never matches costs a download and a false-positive risk for nothing.
 - **Noise rate above 50 percent in a quarter: demote the feed to advisory** in every consumer (remove its categories from `block-on` defaults in #110) until a quarter shows it below 20 percent.
 - **Adding a sixth feed** needs a quarter of advisory-only results recorded here first. Five curated feeds beat twenty noisy ones (plan Step 27, feed quality note).
 
@@ -79,14 +94,18 @@ The mirror is the Baseline-tier answer: raw feeds, one normalisation step, no pl
 1. A SIEM exists (plan Step 9) that can receive indicators from MISP; without a receiver a TIP distributes to nothing.
 2. A named owner reviews new IOCs and false positives weekly (2–4 hours a week per the plan). The quality log above has been kept for at least two quarters, so the owner starts with evidence, not guesses.
 
-When met: MISP ingests the five feeds through its own feed connectors, and the mirror's snapshot becomes one more MISP input (MISP's JSON feed importer reads the envelope). Consuming workflows keep reading the mirror; nothing in CI changes. The expiry and scoring policy moves into MISP, and this file records that the mirror's `EXPIRY_DAYS` mirrors MISP's decay model rather than defining it. If MISP later publishes a curated set that outperforms the raw feeds in the quality log, the mirror switches its sources to MISP's export and the composite contract stays the same.
+Before either, the criterion that matters first is the quarterly emulation plan: each quarter, one actor or campaign that targets our sector is turned into an emulation plan under #174. A MISP or OpenCTI deployment earns its upkeep when it feeds those plans, so record each quarter's actor and plan link in the quality log's Decision column for that quarter.
 
-## Consumers
+When met: MISP ingests the five feeds through its own feed connectors, and the mirror's snapshot can become one more MISP input (the envelope is not a MISP format, so this needs a small converter or MISP's freetext import of the `value` column). Consuming workflows keep reading the mirror; nothing in CI changes. The expiry and scoring policy moves into MISP, and this file records that the mirror's `EXPIRY_DAYS` mirrors MISP's decay model rather than defining it. If MISP later publishes a curated set that outperforms the raw feeds in the quality log, the mirror switches its sources to MISP's export and the composite contract stays the same.
+
+## Consumers (planned)
+
+None of these consumers exist yet. The inputs named below (`epss-threshold`, `feeds-ref`, `block-on`) belong to the planned #80 and #110 workflows, not to the `threat-feeds` composite, whose inputs are `feeds`, `ref`, `repository`, `token` and `max-age-days`.
 
 | Consumer | Feeds | How |
 |---|---|---|
 | #80 EPSS and KEV override | `kev`, `epss` | `threat-feeds` with `feeds: kev,epss`; uplift to Critical when the CVE is in `kev.json` or has `meta.epss >= 0.10` (input `epss-threshold`); annotate with the EPSS score and KEV `first_seen` |
-| #110 IOC check | `threatfox`, `feodo`, `urlhaus` | `threat-feeds` with the `feeds-ref` input passed through as `ref`; indicator categories map to `block-on`: `c2-ip` (ThreatFox `ip`, Feodo), `c2-domain` (ThreatFox `domain`), `malware-url` (ThreatFox `url`, URLhaus). Default is advisory (empty `block-on`) until the quality log supports blocking |
+| #110 IOC check | `threatfox`, `feodo`, `urlhaus` (the first and last only once `ABUSECH_AUTH_KEY` is set) | `threat-feeds` with the `feeds-ref` input passed through as `ref`; indicator categories map to `block-on`: `c2-ip` (ThreatFox `ip`, Feodo), `c2-domain` (ThreatFox `domain`), `malware-url` (ThreatFox `url`, URLhaus). Default is advisory (empty `block-on`) until the quality log supports blocking |
 | #111 dependency reputation | none | live per-package queries to deps.dev and the Scorecard API; not feed data, so outside the mirror rule |
 
-Rule for new consumers (CONTRIBUTING, workflow authoring checklist): any workflow that needs external intelligence reads it from the mirror through the composite. No workflow fetches a feed host directly; the mirror job is the only allowlisted path to them ([`docs/egress-allowlist.md`](egress-allowlist.md)).
+Rule for new consumers (CONTRIBUTING, workflow authoring checklist): any workflow that needs external intelligence reads it from the mirror through the composite. No workflow fetches a feed host directly; only the mirror job may reach them. Reviewers enforce this today: every harden-runner step runs in audit mode, so nothing blocks a direct fetch until egress block mode and the per-job allowlist document arrive with #83 (#139). The mirror's hosts are listed in a comment at its harden-runner step.
