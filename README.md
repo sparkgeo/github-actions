@@ -22,6 +22,7 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | Lint IaC | [`lint-iac.yml`](.github/workflows/lint-iac.yml) | `workflow_call` | Reusable tflint gate — recursive Terraform/OpenTofu lint, provider-agnostic via `.tflint.hcl`, inline PR annotations, plugin caching |
 | License Scan | [`license-scan.yml`](.github/workflows/license-scan.yml) | `workflow_call` | Reusable licence gate — dependency review with the allowlist from [`docs/license-policy.md`](docs/license-policy.md); `allow-with-notice` adds the weak-copyleft class; blocks on vulnerable additions by `fail-on-severity`; `runs-on` defaults to Blacksmith x64 (#69) |
 | IaC Scan | [`iac-scan.yml`](.github/workflows/iac-scan.yml) | `workflow_call` | Reusable checkov gate — Terraform/OpenTofu/CloudFormation misconfiguration scan, cloud-agnostic, PR annotations, SARIF to Security tab; blocks on `fail-on-severity`; `runs-on` defaults to Blacksmith x64 (x64 only); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#6) |
+| Verify (Map) | [`verify-map.yml`](.github/workflows/verify-map.yml) | `workflow_call` | Reusable verification path-map check: validates `verify.yml`, resolves changed files to rungs and tools (HIGH_RISK_GLOBS fallback without a map), flags high-risk paths with no rung, requires the PR body's verification table at Standard; writes `verify-map.json` (artifact `verify-map`, `retention-days` default 90) for the `verify-*.yml` workflows; outputs `mapped-count`, `bare-high-risk-count`, `error-count`, `fallback`; `runs-on` defaults to Blacksmith x64 (#132) |
 | Lint Helm | [`lint-helm.yml`](.github/workflows/lint-helm.yml) | `workflow_call` | Reusable kubeconform gate — renders Helm charts / Kustomize overlays and validates against Kubernetes API schemas; blocks on schema errors |
 | Dependency Scan (App) | [`dep-scan-app.yml`](.github/workflows/dep-scan-app.yml) | `workflow_call` | Reusable osv-scanner gate — scans all lockfiles against the OSV database; blocks on `fail-on-severity` and, with `fail-on-malicious` (default `true`), on any `MAL-*` advisory; SARIF to Security tab; `runs-on` defaults to Blacksmith x64 (#5) |
 | SBOM Generate | [`sbom-generate.yml`](.github/workflows/sbom-generate.yml) | `workflow_call` | Reusable syft build step — generates CycloneDX and SPDX SBOMs, uploads them as a workflow artefact, attaches them to the GitHub release on `release` events; `runs-on` defaults to Blacksmith x64 (#62) |
@@ -69,6 +70,7 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | Playwright E2E | [`playwright`](.github/actions/playwright/action.yml) | Runs `playwright test` with the `github`, `junit` and `blob` reporters: annotations per failure, counts in the summary and as outputs, HTML report, traces and videos uploaded on failure. Node and package manager from the lockfile; browsers cached on the installed `@playwright/test` version | `working-directory` (default: `.`), `target-url` (`BASE_URL`), `project`, `browsers` (default: `chromium`), `shard-index`/`shard-total`, `extra-args`, `node-version`, `install-command`, `pnpm-version`, `artifact-name` (default: `playwright`). Outputs: `tests-total`, `tests-failed`, `tests-skipped`, `playwright-version`, `out` |
 | K8s Policy | [`k8s-policy`](.github/actions/k8s-policy/action.yml) | Renders Helm charts / Kustomize overlays and evaluates them with conftest against the bundled org policy set ([`policies/`](.github/actions/k8s-policy/policies)); error annotations + job summary per violation. Installs a checksum-verified conftest binary | `version` (default: `0.71.1`), `charts-dir` (default: `charts`), `kustomize-dir` (default: `""`), `policy-path` (default: `""`), `data-path` (default: `""`), `fail-on-severity` (default: `high`). Outputs `deny-count`, `warn-count`. x64 and arm64 |
 | Infracost | [`infracost`](.github/actions/infracost/action.yml) | Checksum-verified Infracost with `breakdown`, `diff` (plus the `gate.py` threshold gate) and `comment` modes over per-stack plan JSON; `plan.sh` and `mkconfig.sh` next to it produce the plans and the config file | `mode` (required), `api-key`, `stacks-file`, `plans-dir`, `usage-file`, `compare-to`, `out-file`, `max-monthly-increase` (default: `0`), `max-percent-increase` (default: `0`), `pull-request`, `github-token`, `version` (default: `0.10.46`) |
+| Verification Map | [`verify-map`](.github/actions/verify-map/action.yml) | Validates `verify.yml` with jsonschema, maps the changed files, checks the PR body table, writes `verify-map.json` | `map-path` (default: `verify.yml`), `high-risk-globs`, `changed-list`, `pr-body-path`, `require-table` (default: `false`), `strict-high-risk` (default: `false`), `output-path` |
 
 ### GitHub Actionlint
 
@@ -163,6 +165,21 @@ jobs:
     with:
       actions-ref: <SHA>   # same SHA as above
       # runs-on: ubuntu-latest   # without the Blacksmith GitHub App
+```
+
+### Verification (program verification ladder)
+
+SecOps plan Step 39 (issue #132, parent #124): contracts and property tests, symbolic execution, fuzzing, deductive verification, model checking and machine-checked proof, each a rung that runs on every PR. The repository's `verify.yml` ([schema](policies/verification/verify.schema.json), [example](docs/examples/verify.yml)) says which rung covers which path; `verify-map.yml` validates it and resolves the changed files, the planned language workflows (`verify-python.yml` #125, `verify-go.yml` #126, `verify-ts.yml` #127) and cross-language ones (#128 to #131) will read the same map and report in the vocabulary of the plan's reference `verify-brief.yml`. The ladder, how to read each verdict, where verification pays off in geospatial code, opaque boundaries, the `summary.json` contract ([schema](policies/verification/summary.schema.json)), evidence retention per tier and the PR template section: [`docs/verification.md`](docs/verification.md).
+
+```yaml
+jobs:
+  verify-map:
+    permissions:
+      contents: read
+    uses: sparkgeo/github-actions/.github/workflows/verify-map.yml@<SHA>
+    with:
+      actions-ref: <SHA>   # same SHA as above
+      # require-table: true   # Standard tier
 ```
 
 ### Storage Optimizer

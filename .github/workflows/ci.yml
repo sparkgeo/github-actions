@@ -952,6 +952,86 @@ jobs:
         with:
           mode: install
 
+  # Verification map (#132): check.py against the example map, the fallback
+  # globs, the PR-body table and a bad map, then the composite on this
+  # repository (no verify.yml: fallback mode, nothing mapped, advisory only).
+  verify-map:
+    name: Verification Map
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+          fetch-depth: 0  # the composite diffs the PR from its merge base
+
+      - id: self
+        uses: ./.github/actions/verify-map
+        with:
+          output-path: ${{ runner.temp }}/verify-map.json
+
+      - name: Fixtures
+        env:
+          VERIFY_PYTHON: ${{ runner.temp }}/verify-map-env/bin/python
+        run: tests/verify-map/run.sh
+
+      # The composite's inputs reach check.py: a map, a changed list and its outputs.
+      - id: wired
+        uses: ./.github/actions/verify-map
+        with:
+          map-path: tests/verify-map/fixtures/overlap.yml
+          changed-list: tests/verify-map/fixtures/changed-overlap.txt
+          output-path: ${{ runner.temp }}/verify-map-wired.json
+
+      - name: Wired outputs match the fixture
+        env:
+          OUT: ${{ steps.wired.outputs.fallback }}/${{ steps.wired.outputs.mapped-count }}/${{ steps.wired.outputs.bare-high-risk-count }}/${{ steps.wired.outputs.error-count }}
+        run: |
+          [ "${OUT}" = "false/5/1/0" ] || { echo "::error title=verify-map::wired outputs '${OUT}' (want false/5/1/0)"; exit 1; }
+
+      - name: Outcome
+        env:
+          FALLBACK: ${{ steps.self.outputs.fallback }}
+          MAPPED: ${{ steps.self.outputs.mapped-count }}
+          ERRORS: ${{ steps.self.outputs.error-count }}
+        run: |
+          { [ "${FALLBACK}" = "true" ] && [ "${MAPPED}" = "0" ] && [ "${ERRORS}" = "0" ]; } || { echo "::error title=verify-map::expected fallback mode with nothing mapped and no errors; got fallback=${FALLBACK} mapped=${MAPPED} errors=${ERRORS}"; exit 1; }
+
+  verify-map-workflow:
+    name: Verification Map (workflow)
+    uses: ./.github/workflows/verify-map.yml
+    permissions:
+      contents: read
+    with:
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  verify-map-workflow-verify:
+    name: Verification Map (workflow outputs)
+    needs: verify-map-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Workflow outputs match this repository (no verify.yml)
+        env:
+          FALLBACK: ${{ needs.verify-map-workflow.outputs.fallback }}
+          MAPPED: ${{ needs.verify-map-workflow.outputs.mapped-count }}
+          ERRORS: ${{ needs.verify-map-workflow.outputs.error-count }}
+        run: |
+          [ "${FALLBACK}/${MAPPED}/${ERRORS}" = "true/0/0" ] || { echo "::error title=verify-map::outputs '${FALLBACK}/${MAPPED}/${ERRORS}' (want true/0/0)"; exit 1; }
+
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
   # is its exit code, which needs continue-on-error + if:always; those are

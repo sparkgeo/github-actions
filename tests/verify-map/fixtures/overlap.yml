@@ -1,0 +1,15 @@
+version: 1
+high_risk_globs: ["docs/**"]
+paths:
+  - glob: "src/**"
+    risk: low
+    rungs: [boundary-contracts]
+  - glob: "src/tiles/**"
+    risk: high
+    rungs: [contracts, properties]
+  - glob: "proofs/**/*.lean"
+    risk: high
+    rungs: [lean]
+  - glob: "verified/*.dfy"
+    risk: high
+    rungs: [dafny]

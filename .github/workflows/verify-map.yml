@@ -1,0 +1,121 @@
+name: Verify (Map)
+
+# Reusable PR check (issue #132, plan Step 39): validates the repository's
+# verify.yml, says which changed files sit on mapped or high-risk paths and
+# which rungs must report on them, flags high-risk paths with no rung and
+# implementation changes without a model change, and at Standard tier
+# requires the PR body's "## Verification" table (each acceptance criterion
+# cites the contract, property, model or proof that covers it). The other
+# verify-*.yml workflows (#222-#228) will read the same map.
+#
+# Deliberately does NOT use step-security/harden-runner: this workflow runs in
+# the caller's context and may be consumed by private repos where third-party
+# CI telemetry is not acceptable. Egress: github.com and PyPI.
+
+on:
+  workflow_call:
+    inputs:
+      map-path:
+        description: 'verify.yml in the repository'
+        default: 'verify.yml'
+        type: string
+      high-risk-globs:
+        description: 'Fallback globs when verify.yml is absent; empty uses the HIGH_RISK_GLOBS list (docs/verification.md section 5)'
+        default: ''
+        type: string
+      require-table:
+        description: 'Fail when mapped paths changed and the PR body has no verification table (Standard tier)'
+        default: false
+        type: boolean
+      strict-high-risk:
+        description: 'Fail on a changed high-risk path with no rung'
+        default: false
+        type: boolean
+      retention-days:
+        description: 'Days to keep verify-map.json (docs/verification.md section 7: 30 Baseline, 90 Standard, 400 Advanced)'
+        default: 90
+        type: number
+      runs-on:
+        description: >-
+          Runner label. Default: Blacksmith x64. Use ubuntu-latest in repos
+          without the Blacksmith GitHub App (otherwise the job waits for a
+          runner until GitHub cancels it). x64 or arm64.
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      actions-ref:
+        description: >-
+          Ref or commit SHA of sparkgeo/github-actions to load the composite
+          and the schema from. Pin this to the SAME SHA you pinned
+          verify-map.yml to, so the whole workflow is immutable; the default
+          main floats (#282).
+        default: 'main'
+        type: string
+    outputs:
+      mapped-count:
+        description: 'Changed files on mapped paths'
+        value: ${{ jobs.map.outputs.mapped-count }}
+      bare-high-risk-count:
+        description: 'Changed high-risk files with no rung'
+        value: ${{ jobs.map.outputs.bare-high-risk-count }}
+      error-count:
+        description: 'Errors (schema, strict high-risk, required table)'
+        value: ${{ jobs.map.outputs.error-count }}
+      fallback:
+        description: 'true when the repository has no verify.yml'
+        value: ${{ jobs.map.outputs.fallback }}
+
+# No permissions block: a reusable workflow inherits the caller job's granted
+# permissions. The caller grants contents: read.
+jobs:
+  map:
+    name: Verification map
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 10
+    outputs:
+      mapped-count: ${{ steps.map.outputs.mapped-count }}
+      bare-high-risk-count: ${{ steps.map.outputs.bare-high-risk-count }}
+      error-count: ${{ steps.map.outputs.error-count }}
+      fallback: ${{ steps.map.outputs.fallback }}
+    steps:
+      - name: Checkout repository under test
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+          fetch-depth: 0  # the base must be reachable for the changed-files diff
+          # Own copy of the objects: the composite checkout below may share the
+          # Blacksmith git mirror (same repository when dogfooded) and leave this
+          # history unreadable ("Could not read <sha>") once it finishes.
+          dissociate: true
+
+      # Load the composite action at the caller-pinned ref into a fixed path,
+      # then invoke it locally. Immutable only when the caller pins
+      # actions-ref to a SHA. Sparse: the composite and its schema only.
+      - name: Checkout verify-map composite action
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: |
+            .github/actions/verify-map
+            policies/verification
+          persist-credentials: false
+
+      - id: map
+        uses: ./.sparkgeo-github-actions/.github/actions/verify-map
+        with:
+          map-path: ${{ inputs.map-path }}
+          high-risk-globs: ${{ inputs.high-risk-globs }}
+          require-table: ${{ inputs.require-table }}
+          strict-high-risk: ${{ inputs.strict-high-risk }}
+          output-path: ${{ runner.temp }}/verify-map.json
+
+      # Kept when the check fails too: the map explains the failure.
+      - name: Upload map
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: verify-map
+          path: ${{ runner.temp }}/verify-map.json
+          retention-days: ${{ inputs.retention-days }}
+          if-no-files-found: ignore
