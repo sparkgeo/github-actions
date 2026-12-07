@@ -142,6 +142,8 @@ echo "== PR body table shapes"
 body() { printf '%s\n' "## Summary" "" "x" "" "$@" > "${TMP}/body.md"; run tb "${FIX}/changed-mapped.txt" "${EXAMPLE}" --pr-body "${TMP}/body.md"; j tb '.table_rows'; }
 H='| Acceptance criterion | Covered by | Where |'; S='|---|---|---|'
 [ "$(body "## Verification" "" "${H}" "${S}")" = "0" ] || fail "header-only table"
+# shellcheck disable=SC2016  # the backticks are literal markdown in the PR body rows
+{
 [ "$(body "## Verification" "" "${H}" "${S}" '| -180 longitude wraps | property `test_wrap` | `geo.py:3` |')" = "1" ] || fail "a criterion starting with - is a row"
 [ "$(body "## Verification" "" "${H}" "${S}" '| tbd | contract | `a.py:1` |')" = "0" ] || fail "tbd criterion"
 [ "$(body "## Verification" "" "${H}" "${S}" '| zoom 0 | contract / property / fuzz target / Dafny lemma / TLA+ invariant / Lean theorem | `path:line` |')" = "0" ] || fail "template row with only the criterion filled"
@@ -149,6 +151,7 @@ H='| Acceptance criterion | Covered by | Where |'; S='|---|---|---|'
 [ "$(body "## verification" "" "${H}" "${S}" '| zoom 0 | contract `enc` | `q.py:1` |')" = "1" ] || fail "heading case"
 [ "$(body "## Verification" "" "## Notes" "${H}" "${S}" '| zoom 0 | contract `enc` | `q.py:1` |')" = "0" ] || fail "a table after the next heading"
 [ "$(body "No heading here")" = "0" ] || fail "no Verification heading"
+}
 : > "${TMP}/empty-body.md"
 run eb "${FIX}/changed-mapped.txt" "${EXAMPLE}" --pr-body "${TMP}/empty-body.md" --require-table
 [ "${rc}" -eq 1 ] || fail "an empty PR body fails require-table"
