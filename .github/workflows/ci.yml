@@ -321,6 +321,59 @@ jobs:
 
       - uses: ./.github/actions/trufflehog
 
+  # Generate an SBOM of this repository with syft (CycloneDX + SPDX) and run
+  # the composite's script against the fixture directory under tests/syft.
+  sbom:
+    name: SBOM (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, runner: blacksmith-2vcpu-ubuntu-2404}
+          - {arch: arm64, runner: blacksmith-2vcpu-ubuntu-2404-arm}
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/syft
+        id: sbom
+
+      - name: Script checks against fixtures
+        shell: bash
+        env:
+          SYFT: ${{ runner.temp }}/syft
+        run: bash tests/syft/run.sh
+
+      - name: Upload SBOM artefact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: sbom-${{ matrix.arch }}
+          path: ${{ steps.sbom.outputs.sbom-dir }}/
+          if-no-files-found: error
+
+  # The reusable workflow as consumers call it: nested checkout of this repo
+  # at the PR head, local composite path, artefact upload. No release upload.
+  sbom-generate:
+    name: SBOM Generate
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/sbom-generate.yml
+    with:
+      actions-ref: ${{ github.event.pull_request.head.sha }}
+      target: tests/syft/fixtures/app
+      artifact-name: sbom-generate
+      attach-to-release: false
+
   # Security-scan workflow and action YAML files with zizmor.
   zizmor:
     name: Zizmor

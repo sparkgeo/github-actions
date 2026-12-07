@@ -1,0 +1,126 @@
+name: SBOM Generate
+
+# Reusable build-stage workflow that generates an SBOM with syft, uploads it
+# as a workflow artefact on every run, and attaches it to the GitHub release
+# when the caller runs on a `release` event. Feed the artefact to
+# the planned grype gate (issue #63) for vulnerability matching.
+#
+# Deliberately does NOT use step-security/harden-runner: this workflow runs in
+# the caller's context and may be consumed by private repos where third-party
+# CI telemetry is not acceptable. See docs/approved-actions.md.
+
+on:
+  workflow_call:
+    inputs:
+      target:
+        description: 'Scan target: a directory (default ".") or a PUBLIC image reference (e.g. docker.io/library/alpine@sha256:...). This job cannot log in to a registry; scan private images with the syft composite in your own job'
+        default: '.'
+        type: string
+      formats:
+        description: 'Comma-separated output formats: cyclonedx-json,spdx-json'
+        default: 'cyclonedx-json,spdx-json'
+        type: string
+      artifact-name:
+        description: >-
+          Name of the workflow artefact the SBOM files are uploaded under, and
+          the prefix of the release assets (<artifact-name>.cyclonedx.json,
+          <artifact-name>.spdx.json). Give each call in one release its own
+          name, or the later call overwrites the earlier assets.
+        default: 'sbom'
+        type: string
+      attach-to-release:
+        description: 'Upload SBOM files as release assets when triggered by a release event. The caller must grant contents: write on release triggers, or the upload fails with 403; set false to need only contents: read'
+        default: true
+        type: boolean
+      runs-on:
+        description: >-
+          Runner label. Default: Blacksmith x64. Use ubuntu-latest in repos
+          without the Blacksmith GitHub App (otherwise the job waits for a
+          runner until GitHub cancels it). syft runs on x64 and arm64.
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      actions-ref:
+        description: >-
+          Ref or commit SHA of sparkgeo/github-actions to load the syft
+          composite from. Pin this to the SAME SHA you pinned sbom-generate.yml
+          to, so the whole workflow is immutable.
+        default: 'main'
+        type: string
+    outputs:
+      artifact-name:
+        description: 'Name of the uploaded SBOM artefact'
+        value: ${{ inputs.artifact-name }}
+
+# The syft job lowers its token to contents: read, so the composite loaded from
+# actions-ref never holds write access. Only the attach job inherits the
+# caller's grant: callers grant `contents: write` on release workflows that
+# want assets attached, `contents: read` otherwise. The attach job declares no
+# permissions on purpose: a called job that asks for more than the caller
+# grants fails the whole run at startup.
+jobs:
+  syft:
+    name: Syft
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository under test
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      # Load the composite action at actions-ref into a fixed path, then invoke
+      # it locally. Immutable only when the caller pins actions-ref to a SHA.
+      - name: Checkout syft composite action
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          persist-credentials: false
+
+      # Output outside the checkout, so files already in the caller's sbom/
+      # directory are never uploaded.
+      - uses: ./.sparkgeo-github-actions/.github/actions/syft
+        id: sbom
+        with:
+          target: ${{ inputs.target }}
+          formats: ${{ inputs.formats }}
+          output-dir: ${{ runner.temp }}/sbom
+
+      - name: Upload SBOM artefact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ steps.sbom.outputs.sbom-dir }}/
+          if-no-files-found: error
+
+  attach:
+    name: Attach SBOM to release
+    needs: syft
+    if: inputs.attach-to-release && github.event_name == 'release'
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 10
+    steps:
+      - name: Download SBOM artefact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ runner.temp }}/sbom
+
+      - name: Upload release assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+          NAME: ${{ inputs.artifact-name }}
+          SBOM_DIR: ${{ runner.temp }}/sbom
+          ASSETS: ${{ runner.temp }}/release-assets
+        run: |
+          set -euo pipefail
+          mkdir -p "${ASSETS}"
+          for f in "${SBOM_DIR}"/sbom.*; do b="$(basename "${f}")"; cp "${f}" "${ASSETS}/${NAME}.${b#sbom.}"; done
+          # --clobber so a re-run of the same release job replaces its assets.
+          gh release upload "${TAG}" "${ASSETS}"/* --clobber
