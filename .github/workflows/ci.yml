@@ -91,7 +91,27 @@ jobs:
 
       - uses: ./.github/actions/osv-scanner
 
-      - name: Gate fixtures (recorded osv-scanner output)
+  # Unit-test the shared severity gate against fixture findings files.
+  severity-gate:
+    name: Severity Gate
+    runs-on: blacksmith-2vcpu-ubuntu-2404-arm
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@dc2769abcc0fcfbadfc1df54081c1608579ef6b2  # v2.22.2
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a # v1.8.1
+        with:
+          persist-credentials: false
+
+      - name: Run gate fixtures
+        shell: bash
+        run: bash tests/severity-gate/run.sh
+
+      - name: osv-scanner fixtures (recorded osv-scanner 2.4.0 output)
         run: tests/osv-scanner/run.sh
 
   # Validate Helm/Kustomize with kubeconform against a one-template fixture
