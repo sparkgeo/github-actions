@@ -1,4 +1,5 @@
-# Containers must run as non-root and must not be privileged.
+# Containers must run as non-root, must not be privileged and must not reach
+# the node (host namespaces, hostPath, added capabilities).
 package main
 
 # runAsNonRoot may be set on the pod or the container; a container-level
@@ -34,4 +35,31 @@ deny contains msg if {
 	some c in containers
 	c.securityContext.privileged == true
 	msg := sprintf("%s: securityContext.privileged must not be true", [container_subject(c)])
+}
+
+# Node access without privileged: true (Pod Security Standards baseline, plus
+# allowPrivilegeEscalation). Capabilities beyond NET_BIND_SERVICE need an exception.
+deny contains msg if {
+	some field in ["hostNetwork", "hostPID", "hostIPC"]
+	pod_spec[field] == true
+	msg := sprintf("%s: %s must not be true", [subject, field])
+}
+
+deny contains msg if {
+	some v in pod_spec.volumes
+	v.hostPath
+	msg := sprintf("%s: volume %s must not use hostPath", [subject, object.get(v, "name", "<unnamed>")])
+}
+
+deny contains msg if {
+	some c in containers
+	some cap in c.securityContext.capabilities.add
+	upper(cap) != "NET_BIND_SERVICE"
+	msg := sprintf("%s: capability %s must not be added", [container_subject(c), cap])
+}
+
+deny contains msg if {
+	some c in containers
+	c.securityContext.allowPrivilegeEscalation == true
+	msg := sprintf("%s: securityContext.allowPrivilegeEscalation must not be true", [container_subject(c)])
 }

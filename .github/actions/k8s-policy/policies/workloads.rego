@@ -1,11 +1,12 @@
 # Shared helpers: locate the pod spec and containers of any workload kind.
 package main
 
-# Pod spec for every kind that embeds one.
+# Pod spec for every kind that embeds one (Rollout: Argo Rollouts, same shape
+# as a Deployment). Other CRDs are not checked.
 pod_spec := input.spec if input.kind == "Pod"
 
 pod_spec := input.spec.template.spec if {
-	input.kind in {"Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job"}
+	input.kind in {"Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "ReplicationController", "Job", "Rollout"}
 }
 
 pod_spec := input.spec.jobTemplate.spec.template.spec if input.kind == "CronJob"
@@ -15,6 +16,7 @@ containers contains c if some c in pod_spec.containers
 
 containers contains c if some c in pod_spec.initContainers
 
-subject := sprintf("%s/%s", [input.kind, input.metadata.name])
+# Fallbacks keep every message defined: an undefined subject would drop the deny.
+subject := sprintf("%s/%s", [input.kind, object.get(input, ["metadata", "name"], object.get(input, ["metadata", "generateName"], "<unnamed>"))])
 
-container_subject(c) := sprintf("%s container %s", [subject, c.name])
+container_subject(c) := sprintf("%s container %s", [subject, object.get(c, "name", "<unnamed>")])

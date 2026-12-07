@@ -4,7 +4,7 @@ name: K8s Policy
 # manifests. Renders each Helm chart (helm template) / Kustomize overlay
 # (kustomize build) and evaluates the output with conftest (OPA/Rego) against
 # the policy bundle shipped in this repo (.github/actions/k8s-policy/policies).
-# Blocks on any deny. Org-specific rules live here, not in trivy/checkov.
+# Blocks on any deny at the default fail-on-severity: high. Org-specific rules live here, not in trivy/checkov.
 #
 # Deliberately does NOT use step-security/harden-runner: this workflow runs in
 # the caller's context and may be consumed by private repos where third-party
@@ -29,10 +29,18 @@ on:
         description: 'Directory of YAML/JSON data files (e.g. k8s_policy.allowed_registries override)'
         default: ''
         type: string
-      fail-on-warn:
-        description: 'Also fail on warn results'
-        default: false
-        type: boolean
+      fail-on-severity:
+        description: 'Lowest severity that fails the build: critical, high, medium, low, or none (docs/gate-policy.md). A deny is high, a warn is medium'
+        default: 'high'
+        type: string
+      runs-on:
+        description: >-
+          Runner label. Default: Blacksmith x64. Use ubuntu-latest in repos
+          without the Blacksmith GitHub App (otherwise the job waits for a
+          runner until GitHub cancels it), or blacksmith-2vcpu-ubuntu-2404-arm
+          for arm64.
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
       actions-ref:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the k8s-policy
@@ -44,6 +52,9 @@ on:
       deny-count:
         description: 'Number of policy denies'
         value: ${{ jobs.conftest.outputs.deny-count }}
+      warn-count:
+        description: 'Number of policy warnings'
+        value: ${{ jobs.conftest.outputs.warn-count }}
 
 permissions:
   contents: read
@@ -51,26 +62,31 @@ permissions:
 jobs:
   conftest:
     name: Conftest
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 15
     permissions:
       contents: read
     outputs:
       deny-count: ${{ steps.policy.outputs.deny-count }}
+      warn-count: ${{ steps.policy.outputs.warn-count }}
     steps:
       - name: Checkout repository under test
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
 
-      # Load the composite action at the caller-pinned ref into a fixed path,
-      # then invoke it locally. Keeps the action reference immutable (no mutable
-      # cross-repo @main) while honouring the repo's SHA-pin policy.
+      # Load the composite action (and its policies) at actions-ref into a fixed
+      # path, then invoke it locally. Immutable only when the caller pins
+      # actions-ref to a SHA; the default main floats (#282).
+      # Sparse: this repo's test charts must not be rendered when the caller
+      # passes charts-dir: . (the checkout sits inside the caller's workspace).
       - name: Checkout k8s-policy composite action
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           repository: sparkgeo/github-actions
           ref: ${{ inputs.actions-ref }}
           path: .sparkgeo-github-actions
+          sparse-checkout: .github/actions
           persist-credentials: false
 
       - id: policy
@@ -80,4 +96,4 @@ jobs:
           kustomize-dir: ${{ inputs.kustomize-dir }}
           policy-path: ${{ inputs.policy-path }}
           data-path: ${{ inputs.data-path }}
-          fail-on-warn: ${{ inputs.fail-on-warn }}
+          fail-on-severity: ${{ inputs.fail-on-severity }}

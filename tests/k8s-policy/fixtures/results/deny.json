@@ -8,7 +8,7 @@
     ],
     "failures": [
       {"msg": "Deployment/web container app: image \"nginx:latest\" is not from an allowed registry"},
-      {"msg": "Deployment/web container app: image \"nginx:latest\" uses the latest tag; pin a tag or digest"},
+      {"msg": "Deployment/web container app: image \"nginx:latest\" uses the latest tag or no tag; pin a tag or digest"},
       {"msg": "Deployment/web container app: securityContext.privileged must not be true"}
     ]
   },

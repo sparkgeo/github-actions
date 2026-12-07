@@ -819,20 +819,29 @@ jobs:
           [ "${TOTAL}/${FAILED}/${SKIPPED}" = "3/0/1" ] || { echo "::error title=e2e-playwright::outputs '${TOTAL}/${FAILED}/${SKIPPED}' (want 3/0/1)"; exit 1; }
 
   # Dogfood the conftest policy gate on the fixture chart/overlay (must pass the
-  # bundled policies), then check the Rego bundle and gate.sh against recorded
+  # bundled policies), then on generated failing input (a chart with a
+  # nginx:latest image, a chart that does not render, and no targets at all)
+  # where it must fail. Last, check the Rego bundle and gate.sh against the
   # fixtures with the conftest binary the composite installed.
   k8s-policy:
-    name: K8s Policy
-    runs-on: ubuntu-latest
+    name: K8s Policy (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, runner: blacksmith-2vcpu-ubuntu-2404}
+          - {arch: arm64, runner: blacksmith-2vcpu-ubuntu-2404-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411  # v2.19.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
           egress-policy: audit
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
 
@@ -840,6 +849,37 @@ jobs:
         with:
           charts-dir: tests/k8s-policy/fixtures/charts
           kustomize-dir: tests/k8s-policy/fixtures/kustomize/overlays
+
+      # Generated, not committed: the repo's own scanners must not see them.
+      - name: Generate failing charts
+        run: |
+          mkdir -p .k8s-policy-neg
+          cp -r tests/k8s-policy/fixtures/charts/hardened .k8s-policy-neg/latest
+          echo 'image: nginx:latest' > .k8s-policy-neg/latest/values.yaml
+          cp -r tests/k8s-policy/fixtures/charts/hardened .k8s-policy-neg/broken
+          echo '{{ .Values.missing.key }}' > .k8s-policy-neg/broken/templates/broken.yaml
+
+      - id: neg
+        uses: ./.github/actions/k8s-policy
+        continue-on-error: true
+        with:
+          charts-dir: .k8s-policy-neg
+
+      - id: empty
+        uses: ./.github/actions/k8s-policy
+        continue-on-error: true
+        with:
+          charts-dir: .k8s-policy-none
+
+      - name: Failing input must fail the gate
+        env:
+          NEG: ${{ steps.neg.outcome }}
+          NEG_DENY: ${{ steps.neg.outputs.deny-count }}
+          EMPTY: ${{ steps.empty.outcome }}
+        run: |
+          [ "${NEG}" = failure ] || { echo "::error title=k8s-policy::failing charts: outcome '${NEG}' (want failure)"; exit 1; }
+          [ "${NEG_DENY}" = 2 ] || { echo "::error title=k8s-policy::failing charts: deny-count '${NEG_DENY}' (want 2: registry and pin)"; exit 1; }
+          [ "${EMPTY}" = failure ] || { echo "::error title=k8s-policy::no targets: outcome '${EMPTY}' (want failure)"; exit 1; }
 
       - name: Policy bundle and gate script fixtures
         env:

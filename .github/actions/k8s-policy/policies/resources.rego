@@ -15,5 +15,5 @@ deny contains msg if {
 	some c in containers
 	missing := missing_resources(c)
 	count(missing) > 0
-	msg := sprintf("%s: must set resources.requests.cpu, resources.requests.memory, resources.limits.memory (missing: %s)", [container_subject(c), concat(", ", missing)])
+	msg := sprintf("%s: must set %s (missing: %s)", [container_subject(c), concat(", ", [sprintf("resources.%s", [r]) | some r in required_resources]), concat(", ", missing)])
 }
