@@ -1,0 +1,5 @@
+version: 1
+high_risk_globs: []
+paths:
+  - glob: "src/**"
+    rungs: [contracts]
