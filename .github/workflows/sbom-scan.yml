@@ -1,0 +1,106 @@
+name: SBOM Scan
+
+# Reusable PR/CI gate that downloads the SBOM artefact produced by
+# sbom-generate.yml and matches it against the grype vulnerability database.
+# Blocks on matches at or above fail-on-severity; uploads SARIF to the
+# Security tab.
+#
+# Deliberately does NOT use step-security/harden-runner: this workflow runs in
+# the caller's context and may be consumed by private repos where third-party
+# CI telemetry is not acceptable. See docs/approved-actions.md.
+
+on:
+  workflow_call:
+    inputs:
+      sbom-artifact:
+        description: 'Name of the workflow artefact containing the SBOM (from sbom-generate.yml)'
+        default: 'sbom'
+        type: string
+      sbom-file:
+        description: 'SBOM file inside the artefact to scan'
+        default: 'sbom.cyclonedx.json'
+        type: string
+      fail-on-severity:
+        description: 'Minimum severity to fail: critical|high|medium|low|none (see docs/gate-policy.md)'
+        default: 'critical'
+        type: string
+      only-fixed:
+        description: 'Ignore matches that have no fix available yet'
+        default: false
+        type: boolean
+      sarif-upload:
+        description: 'Upload SARIF results to GitHub Security tab (caller must grant security-events: write)'
+        default: true
+        type: boolean
+      sarif-category:
+        description: 'SARIF category; give each sbom-scan call in one repo its own'
+        default: 'grype'
+        type: string
+      runs-on:
+        description: >-
+          Runner label. Default: Blacksmith x64. Use ubuntu-latest in repos
+          without the Blacksmith GitHub App (otherwise the job waits for a
+          runner until GitHub cancels it). grype runs on x64 and arm64
+          (blacksmith-2vcpu-ubuntu-2404-arm).
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      actions-ref:
+        description: >-
+          Ref or commit SHA of sparkgeo/github-actions to load the grype
+          composite from. Pin this to the SAME SHA you pinned sbom-scan.yml
+          to, so the whole workflow is immutable.
+        default: 'main'
+        type: string
+    outputs:
+      max-score:
+        description: 'Highest score among the matches (0 when there are none)'
+        value: ${{ jobs.grype.outputs.max-score }}
+      max-severity:
+        description: 'max-score as a severity: critical|high|medium|low|none'
+        value: ${{ jobs.grype.outputs.max-severity }}
+
+# No permissions block: a reusable workflow inherits the caller job's granted
+# permissions. The caller grants `contents: read` (always) and adds
+# `security-events: write` only when it wants SARIF upload.
+jobs:
+  grype:
+    name: Grype
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 30
+    outputs:
+      max-score: ${{ steps.grype.outputs.max-score }}
+      max-severity: ${{ steps.grype.outputs.max-severity }}
+    steps:
+      # Load the composite action at actions-ref into a fixed path, then invoke
+      # it locally. Immutable only when the caller pins actions-ref to a SHA.
+      # Only the caller's .grype.yaml (ignore rules), if it has one; grype
+      # reads it from the working directory.
+      - name: Checkout grype config
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1.8.3
+        with:
+          persist-credentials: false
+          sparse-checkout: .grype.yaml
+          sparse-checkout-cone-mode: false
+
+      - name: Checkout grype composite action
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          persist-credentials: false
+
+      - name: Download SBOM artefact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: ${{ inputs.sbom-artifact }}
+          path: ${{ runner.temp }}/sbom
+
+      - uses: ./.sparkgeo-github-actions/.github/actions/grype
+        id: grype
+        with:
+          sbom: ${{ runner.temp }}/sbom/${{ inputs.sbom-file }}
+          fail-on-severity: ${{ inputs.fail-on-severity }}
+          only-fixed: ${{ inputs.only-fixed }}
+          sarif-upload: ${{ inputs.sarif-upload }}
+          sarif-category: ${{ inputs.sarif-category }}

@@ -11,6 +11,8 @@
 # carry no CVSS score, so a severity threshold alone never blocks them
 # (issue #5).
 #
+# grype-json: scoring is described in the format branch below.
+#
 # osv-json: a group's score is its CVSS max_severity. When that is empty, a
 # database_specific.severity label on any advisory in the group (GitHub
 # advisories carry one) stands in at the threshold it names: CRITICAL 9.0,
@@ -36,16 +38,17 @@ esac
 T="$(tr -cd 'A-Za-z0-9._ -' <<<"${TOOL:-severity-gate}")"
 at_or_above() { [ -n "${THRESH}" ] && awk "BEGIN{exit !($1 >= ${THRESH})}"; }
 
+# Package names and IDs come from the scanned PR's files: escape them as
+# workflow-command data (%, CR, LF) so they cannot start a new command, and
+# turn tabs into spaces so they cannot shift the fields read below.
+ESC='def esc: tostring | gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A") | gsub("\t"; " ");'
+
 case "${FORMAT}" in
   osv-json)
     # shellcheck disable=SC2016  # jq variables, not shell
     SCORES='. as $pkg | [.groups[]? | if (.max_severity // "") != "" then (.max_severity | tonumber)
       else ([.ids[]? as $id | $pkg.vulnerabilities[]? | select(.id == $id) | .database_specific.severity // "" | ascii_upcase
              | {"CRITICAL": 9.0, "HIGH": 7.0, "MODERATE": 4.0, "MEDIUM": 4.0, "LOW": 0.1}[.] // empty] | max // empty) end]'
-    # Package names and IDs come from the scanned PR's lockfiles: escape them
-    # as workflow-command data (%, CR, LF) so they cannot start a new command,
-    # and turn tabs into spaces so they cannot shift the fields read below.
-    ESC='def esc: tostring | gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A") | gsub("\t"; " ");'
     # Lines of "<max score>\t<package>\t<ids>\t<malicious ids>".
     ROWS="$(jq -r "${ESC} .results[]?.packages[]?
       | (.package.name | esc) as \$p
@@ -54,6 +57,21 @@ case "${FORMAT}" in
       | \"\(\$s)\t\(\$p)\t\([.vulnerabilities[]?.id | esc] | join(\",\"))\t\(\$mal | join(\",\"))\"" "${FINDINGS_FILE}")"
     MAX="$(jq "[.results[]?.packages[]? | ${SCORES}[]] | max // 0" "${FINDINGS_FILE}")"
     MAL="$(jq '[.results[]?.packages[]?.vulnerabilities[]?.id | select(startswith("MAL-"))] | length' "${FINDINGS_FILE}")" ;;
+  grype-json)
+    # A match's score is the highest CVSS base score on it or on its related
+    # vulnerabilities (a GHSA often carries its CVE's score there); with none,
+    # grype's severity label stands in at the threshold it names (Negligible
+    # and Unknown score 0). Rows are per package, version and type, so
+    # same-named packages from different ecosystems stay apart.
+    SCORE='(([.vulnerability.cvss[]?, .relatedVulnerabilities[]?.cvss[]? | .metrics.baseScore | numbers] | max)
+      // ({"Critical": 9.0, "High": 7.0, "Medium": 4.0, "Low": 0.1}[.vulnerability.severity // ""] // 0))'
+    ROWS="$(jq -r "${ESC} [.matches[]? | {p: ((.artifact.name | esc) + \" \" + (.artifact.version | esc) + \" (\" + (.artifact.type | esc) + \")\"),
+        id: (.vulnerability.id | esc), s: ${SCORE}}]
+      | group_by(.p)[] | (map(.id) | unique) as \$ids
+      | \"\(map(.s) | max)\t\(.[0].p)\t\(\$ids | join(\",\"))\t\(\$ids | map(select(startswith(\"MAL-\"))) | join(\",\"))\"" "${FINDINGS_FILE}")"
+    # Not a grype result (no matches array): leave MAX unparsable so the gate fails closed.
+    MAX="$(jq "if (.matches | type) == \"array\" then ([.matches[] | ${SCORE}] | max // 0) else \"invalid\" end" "${FINDINGS_FILE}")"
+    MAL="$(jq '[.matches[]?.vulnerability.id | select(startswith("MAL-"))] | length' "${FINDINGS_FILE}")" ;;
   *) echo "::error title=${T}::unknown findings format '${FORMAT}'"; exit 1 ;;
 esac
 
@@ -65,7 +83,7 @@ while IFS=$'\t' read -r sev pkg ids mal; do
   elif at_or_above "${sev}"; then
     echo "::error title=${T}::${pkg}: ${ids} (max CVSS ${sev})"
   elif [ "${sev}" = 0 ]; then
-    echo "::warning title=${T}::${pkg}: ${ids} (no CVSS score or severity label; review by hand)"
+    echo "::warning title=${T}::${pkg}: ${ids} (score 0: no CVSS score, or a label that never blocks; review by hand)"
   else
     echo "::warning title=${T}::${pkg}: ${ids} (max CVSS ${sev})"
   fi

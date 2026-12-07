@@ -160,6 +160,7 @@ Each scan gate listed below maps its findings to one row of the SLA table (from 
 | `secrets-precommit.yml` | gitleaks | Secret pattern match | Every match is the **Secret** row until proven not live. Blocks by default (`fail-on-finding: true`). |
 | `secrets-scan.yml` | trufflehog | Credential | Verified match: **Secret** row, blocks. Unverified match: also the **Secret** row until someone shows it is not live; verification can fail for harmless reasons (network, no verifier, internal service). |
 | `dep-scan-app.yml` (PR #54) | osv-scanner | Dependency CVE | CVSS via the shared `severity-gate`: ≥ 9.0 **Critical**, ≥ 7.0 **High**, ≥ 4.0 **Medium**, else **Low**. |
+| `sbom-scan.yml` | grype | SBOM package CVE | CVSS (or grype's label) via the shared `severity-gate`: ≥ 9.0 **Critical**, ≥ 7.0 **High**, ≥ 4.0 **Medium**, else **Low**. |
 | `dependency-review` composite | dependency-review-action | New dependency CVE on a PR | GitHub advisory severity (`moderate` = **Medium**). A non-permitted licence is a merge blocker, not an SLA finding. |
 | `container-scan.yml` (PR #143) | trivy image | Image CVE; secret baked into an image | trivy severity (CVSS) to the matching row; any secret is the **Secret** row. |
 | `container-lint.yml` (PR #142) | hadolint | Dockerfile misconfiguration | `error` **High**, `warning` **Medium**, `info`/`style` **Low**. An unpinned base image blocks the PR regardless. |
@@ -172,7 +173,7 @@ Each scan gate listed below maps its findings to one row of the SLA table (from 
 | Validation runs: `stratus-red-team.yml` (issue #178, not built yet), manual Atomic Red Team sessions, control decomposition | Stratus Red Team, Atomic Red Team | A technique recorded as *missed* by the deployed controls | Always **High**; the issue carries `validation:miss`. A High-tier trigger (unknown internet-facing asset, KEV hit on an inventoried product, release on a high-value asset) is validated within 72 hours, a Medium-tier one within 7 days: [`docs/validation.md`](docs/validation.md). |
 | `lint-*.yml`, `test-*.yml`, `github-actionlint`, `kubeconform` | various | Correctness, style, coverage | Not security findings. Must pass to merge; no SLA row. |
 
-Workflows marked with a PR number are in review and not on `main` yet. A scan gate added later (for example grype, govulncheck, GuardDog, DAST, serverless) adds its row here when it merges; until then its findings take the row that matches the tool's own severity (critical, high, medium, low).
+Workflows marked with a PR number are in review and not on `main` yet. A scan gate added later (for example govulncheck, GuardDog, DAST, serverless) adds its row here when it merges; until then its findings take the row that matches the tool's own severity (critical, high, medium, low).
 
 ### Decision outcomes
 
