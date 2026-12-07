@@ -1,0 +1,226 @@
+name: "Pytest Coverage Gate"
+description: |
+  Runs a Python project's test suite with pytest under coverage.py and
+  gates on test failures and a minimum line-coverage percentage. Failed
+  tests become inline annotations; counts and coverage land in the step
+  summary and as outputs; JUnit and coverage XML are kept as an artifact.
+
+  Dependency install is detected from the project: uv.lock (uv, installed
+  from a checksum-verified release tarball, x64 or arm64), poetry.lock
+  (poetry), or requirements*.txt (pip into a fresh venv). Set
+  install-command to override. pytest and coverage are added to the
+  environment when the project does not declare them. poetry and those
+  fallbacks come from PyPI by version, without hashes; projects that need
+  hash-checked installs use uv.lock or install-command.
+
+  The gate fails on a failed or errored test, on pytest stopping early
+  (collection error, internal error, bad arguments, no tests collected),
+  and on line coverage below coverage-threshold.
+
+  Required permissions on calling job: contents: read.
+inputs:
+  working-directory:
+    description: "Project directory (the one holding pyproject.toml / the lockfile)."
+    default: "."
+  python-version:
+    description: "Python version. Empty reads .python-version, then the requires-python lower bound in pyproject.toml, then 3.12."
+    default: ""
+  coverage-threshold:
+    description: "Minimum line coverage percentage; the job fails below it. 0 disables the coverage gate."
+    default: "80"
+  coverage-source:
+    description: "Comma-separated packages or paths to measure (coverage run --source). Empty uses the project's coverage config."
+    default: ""
+  extra-args:
+    description: "Extra arguments passed to pytest, split like a shell command line (quotes group words, no expansion)."
+    default: ""
+  install-command:
+    description: "Override dependency install. Runs in a fresh venv (already on PATH) inside working-directory."
+    default: ""
+  uv-version:
+    description: "uv release used when uv.lock is present."
+    default: "0.12.23"
+  uv-sha256:
+    description: "sha256 of uv-x86_64-unknown-linux-gnu.tar.gz for uv-version (from the release's .sha256 asset). Change with uv-version."
+    default: "9167d72b3319674b6303c4cbe071854bba13ebdf3d76b1a7cbdc175471fb66d6"
+  uv-sha256-arm64:
+    description: "sha256 of uv-aarch64-unknown-linux-gnu.tar.gz for uv-version, used on arm64 runners. Change with uv-version."
+    default: "6524bd338177ed50d035d39354e12545e993bbeba2ecbddf0480c5b3a81d313f"
+  poetry-version:
+    description: "poetry release used when poetry.lock is present."
+    default: "2.5.1"
+  artifact-name:
+    description: "Name of the uploaded artifact holding junit.xml and coverage.xml."
+    default: "pytest-results"
+outputs:
+  tests-total:
+    description: "Number of test cases."
+    value: ${{ steps.report.outputs.tests-total }}
+  tests-failed:
+    description: "Number of failed or errored test cases."
+    value: ${{ steps.report.outputs.tests-failed }}
+  tests-skipped:
+    description: "Number of skipped test cases."
+    value: ${{ steps.report.outputs.tests-skipped }}
+  coverage-percent:
+    description: "Line coverage percentage, one decimal, rounded down; empty without coverage data."
+    value: ${{ steps.report.outputs.coverage-percent }}
+runs:
+  using: "composite"
+  steps:
+    - name: Resolve Python version
+      id: python
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        REQUESTED: ${{ inputs.python-version }}
+      run: |
+        set -euo pipefail
+        v="${REQUESTED}"
+        if [ -z "${v}" ] && [ -f .python-version ]; then v="$(head -n1 .python-version | tr -d '[:space:]')"; fi
+        if [ -z "${v}" ] && [ -f pyproject.toml ]; then
+          v="$(sed -n 's/^requires-python *= *"[>=~^ ]*\([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' pyproject.toml | head -n1)"
+        fi
+        v="${v:-3.12}"
+        echo "version=${v}" >> "${GITHUB_OUTPUT}"
+        echo "python ${v}"
+
+    - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+      with:
+        python-version: ${{ steps.python.outputs.version }}
+
+    - name: Cache package downloads
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: |
+          ~/.cache/pip
+          ~/.cache/uv
+          ~/.cache/pypoetry/cache
+          ~/.cache/pypoetry/artifacts
+        # Exact key only, no restore-keys: a lockfile change starts a fresh
+        # cache rather than restoring one written for other dependencies.
+        # Download caches only; poetry's virtualenvs stay out.
+        key: pytest-${{ runner.os }}-${{ runner.arch }}-py${{ steps.python.outputs.version }}-${{ hashFiles(format('{0}/uv.lock', inputs.working-directory), format('{0}/poetry.lock', inputs.working-directory), format('{0}/requirements*.txt', inputs.working-directory), format('{0}/pyproject.toml', inputs.working-directory)) }}
+
+    - name: Install dependencies
+      id: install
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        INSTALL_COMMAND: ${{ inputs.install-command }}
+        UV_VERSION: ${{ inputs.uv-version }}
+        UV_SHA256_X64: ${{ inputs.uv-sha256 }}
+        UV_SHA256_ARM64: ${{ inputs.uv-sha256-arm64 }}
+        POETRY_VERSION: ${{ inputs.poetry-version }}
+      run: |
+        set -euo pipefail
+        # One directory per call, so a second call in the same job starts clean.
+        WORK="$(mktemp -d "${RUNNER_TEMP}/pytest.XXXXXX")"
+        VENV="${WORK}/venv"
+        echo "work=${WORK}" >> "${GITHUB_OUTPUT}"
+        if [ -n "${INSTALL_COMMAND}" ]; then
+          echo "install: custom command"
+          python -m venv "${VENV}"; export PATH="${VENV}/bin:${PATH}"
+          bash -euo pipefail -c "${INSTALL_COMMAND}"
+          PY="${VENV}/bin/python"
+        elif [ -f uv.lock ]; then
+          echo "install: uv ${UV_VERSION} (uv.lock)"
+          case "${RUNNER_ARCH}" in
+            X64) triple=x86_64; sha="${UV_SHA256_X64}" ;;
+            ARM64) triple=aarch64; sha="${UV_SHA256_ARM64}" ;;
+            *) echo "::error title=pytest::uv: unsupported runner architecture ${RUNNER_ARCH}"; exit 1 ;;
+          esac
+          [[ "${UV_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error title=pytest::uv-version must be X.Y.Z"; exit 1; }
+          tgz="${WORK}/uv.tar.gz"
+          curl -sSfL --retry 3 --connect-timeout 10 --max-time 120 -o "${tgz}" \
+            "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-${triple}-unknown-linux-gnu.tar.gz"
+          echo "${sha}  ${tgz}" | sha256sum -c -
+          mkdir -p "${WORK}/uv"; tar -xzf "${tgz}" -C "${WORK}/uv" --strip-components=1
+          "${WORK}/uv/uv" sync --frozen --python "$(command -v python)"
+          PY="$(pwd)/.venv/bin/python"
+          # uv venvs have no pip: add the fallbacks here.
+          "${PY}" -c 'import pytest, coverage' 2>/dev/null || "${WORK}/uv/uv" pip install --python "${PY}" pytest coverage
+        elif [ -f poetry.lock ]; then
+          echo "install: poetry ${POETRY_VERSION} (poetry.lock)"
+          python -m pip install --quiet "poetry==${POETRY_VERSION}"
+          poetry env use "$(command -v python)" >/dev/null
+          poetry install --no-interaction
+          PY="$(poetry env info --executable)"
+        elif compgen -G 'requirements*.txt' > /dev/null; then
+          echo "install: pip (requirements*.txt)"
+          python -m venv "${VENV}"; PY="${VENV}/bin/python"
+          # One pip call, so the files resolve together.
+          reqs=(); for f in requirements*.txt; do reqs+=(-r "${f}"); done
+          "${PY}" -m pip install --quiet "${reqs[@]}"
+          # Install the project itself only when it is a package: a
+          # pyproject.toml holding tool config alone has no [project] or
+          # [build-system] table, and setuptools discovery would fail on it.
+          if [ -f setup.py ] || { [ -f pyproject.toml ] && grep -qE '^\[(project|build-system)\]' pyproject.toml; }; then
+            "${PY}" -m pip install --quiet -e .
+          fi
+        else
+          echo "::error title=pytest::no uv.lock, poetry.lock or requirements*.txt in $(pwd); set the install-command input"
+          exit 1
+        fi
+        "${PY}" -c 'import pytest, coverage' 2>/dev/null || "${PY}" -m pip install --quiet pytest coverage
+        echo "python=${PY}" >> "${GITHUB_OUTPUT}"
+        "${PY}" -m pytest --version
+
+    - name: Run pytest under coverage
+      id: run
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        PY: ${{ steps.install.outputs.python }}
+        WORK: ${{ steps.install.outputs.work }}
+        EXTRA_ARGS: ${{ inputs.extra-args }}
+        COVERAGE_SOURCE: ${{ inputs.coverage-source }}
+      run: |
+        set -euo pipefail
+        OUT="${WORK}/results"; mkdir -p "${OUT}"
+        echo "out=${OUT}" >> "${GITHUB_OUTPUT}"
+        # Split extra-args like a shell command line (quotes group words)
+        # without evaluating it: python's shlex, NUL-separated.
+        extra=()
+        if [ -n "${EXTRA_ARGS}" ]; then
+          # A process substitution's failure is not seen by set -e: check the quoting first.
+          python3 -I -c 'import shlex, sys; shlex.split(sys.argv[1])' "${EXTRA_ARGS}" 2>/dev/null \
+            || { echo "::error title=pytest::extra-args has unbalanced quotes"; exit 1; }
+          mapfile -d '' -t extra < <(python3 -I -c 'import shlex, sys; sys.stdout.write("\0".join(shlex.split(sys.argv[1])) + "\0")' "${EXTRA_ARGS}")
+        fi
+        src=(); [ -n "${COVERAGE_SOURCE}" ] && src=(--source "${COVERAGE_SOURCE}")
+        # pytest-cov (e.g. --cov in addopts) would take the measurement from
+        # coverage run and leave it no data; the flag exists only with the plugin.
+        nocov=(); "${PY}" -c 'import pytest_cov' 2>/dev/null && nocov=(--no-cov)
+        # test-python.yml checks this repo out here; keep its fixtures out of collection.
+        ign=(); [ -d .sparkgeo-github-actions ] && ign=(--ignore=.sparkgeo-github-actions)
+        # junit_family=xunit1 keeps file/line attributes for annotations.
+        # The exit code is not fatal here: report.py decides from the XML so
+        # the artifact and summary are always produced.
+        rc=0
+        "${PY}" -m coverage run "${src[@]}" -m pytest -o junit_family=xunit1 --junitxml="${OUT}/junit.xml" "${nocov[@]}" "${ign[@]}" "${extra[@]}" || rc=$?
+        echo "pytest exit code ${rc}"
+        echo "rc=${rc}" >> "${GITHUB_OUTPUT}"
+        "${PY}" -m coverage xml -o "${OUT}/coverage.xml" || echo "::warning title=coverage::no coverage data collected"
+        "${PY}" -m coverage report || true
+
+    - name: Upload JUnit and coverage XML
+      if: ${{ always() && steps.run.outputs.out != '' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ steps.run.outputs.out }}/*.xml
+        retention-days: 14
+        if-no-files-found: warn
+
+    - name: Annotate and enforce gate
+      id: report
+      shell: bash
+      if: ${{ !cancelled() && steps.run.outcome == 'success' }}
+      env:
+        JUNIT_XML: ${{ steps.run.outputs.out }}/junit.xml
+        COVERAGE_XML: ${{ steps.run.outputs.out }}/coverage.xml
+        COVERAGE_THRESHOLD: ${{ inputs.coverage-threshold }}
+        PYTEST_RC: ${{ steps.run.outputs.rc }}
+        WORKDIR: ${{ inputs.working-directory }}
+      run: python3 -I "${GITHUB_ACTION_PATH}/report.py"
