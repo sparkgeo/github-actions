@@ -182,7 +182,7 @@ Each scan gate listed below maps its findings to one row of the SLA table (from 
 | `container-lint.yml` (PR #142) | hadolint | Dockerfile misconfiguration | `error` **High**, `warning` **Medium**, `info`/`style` **Low**. An unpinned base image blocks the PR regardless. |
 | `iac-scan.yml` (PR #141) | checkov | IaC misconfiguration | checkov reports no severities without a cloud API key; every finding is **High**. |
 | `k8s-scan.yml` (PR #150) | trivy config / fs / image | Helm/Kustomize misconfiguration; secret in a chart; image CVE | trivy severity to the matching row; any secret is the **Secret** row. |
-| `k8s-policy.yml` (PR #195) | conftest | Org policy violation (registry, pinning, resources, root, privileged) | Every `deny` is **High**. It blocks the PR; an exception needs a `data-path` override or the exception process below. |
+| `k8s-policy.yml` | conftest | Org policy violation (registry, pinning, resources, root, privileged) | Every `deny` is **High**. It blocks the PR; an exception needs a `data-path` override or the exception process below. |
 | `sast-precommit.yml` (PR #144) | semgrep | Code pattern | `ERROR` **High**, `WARNING` **Medium**, `INFO` **Low**. |
 | `sast-scan.yml` (PR #145) | CodeQL | Code vulnerability | Rule `security-severity` score to the matching row; unscored rules are reported and never block. |
 | `zizmor` composite | zizmor | Workflow security (injection, credential exposure, dangerous triggers) | zizmor severity: `high` **High**, `medium` **Medium**, `low`/`informational` **Low**. Reported to the Security tab; the pre-commit hook fails on findings. |
