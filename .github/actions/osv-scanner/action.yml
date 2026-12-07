@@ -38,12 +38,15 @@ runs:
       run: |
         set -euo pipefail
         TMP="$(mktemp -d)"
+        # RUNNER_ARCH is set by the runner (X64, ARM64); asset names differ per tool.
+        case "${RUNNER_ARCH}" in X64) ARCH=amd64 ;; ARM64) ARCH=arm64 ;; *) echo "::error::unsupported runner architecture ${RUNNER_ARCH}"; exit 1 ;; esac
+        ASSET="osv-scanner_linux_${ARCH}"
         BASE="https://github.com/google/osv-scanner/releases/download/v${OSV_VERSION}"
-        curl -sSfL -o "${TMP}/osv-scanner_linux_amd64" "${BASE}/osv-scanner_linux_amd64"
+        curl -sSfL -o "${TMP}/${ASSET}" "${BASE}/${ASSET}"
         curl -sSfL -o "${TMP}/osv-scanner_SHA256SUMS" "${BASE}/osv-scanner_SHA256SUMS"
         # Verify the downloaded binary against the published checksum before use.
-        ( cd "${TMP}" && grep " osv-scanner_linux_amd64\$" osv-scanner_SHA256SUMS | sha256sum -c - )
-        install "${TMP}/osv-scanner_linux_amd64" "${RUNNER_TEMP}/osv-scanner"
+        ( cd "${TMP}" && grep " ${ASSET}\$" osv-scanner_SHA256SUMS | sha256sum -c - )
+        install "${TMP}/${ASSET}" "${RUNNER_TEMP}/osv-scanner"
 
     - name: Scan dependencies
       id: scan
@@ -83,7 +86,7 @@ runs:
       # hashFiles() only resolves paths inside GITHUB_WORKSPACE; the SARIF lives
       # in RUNNER_TEMP, so gate on the step output (empty when nothing was scanned).
       if: ${{ inputs.sarif-upload != 'false' && steps.scan.outputs.sarif != '' }}
-      uses: github/codeql-action/upload-sarif@9e0d7b8d25671d64c341c19c0152d693099fb5ba  # v4.35.5
+      uses: github/codeql-action/upload-sarif@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee  # v4.39.0
       with:
         sarif_file: ${{ steps.scan.outputs.sarif }}
         category: osv-scanner

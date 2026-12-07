@@ -16,6 +16,7 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | Lint Pre-commit | [`lint-precommit.yml`](.github/workflows/lint-precommit.yml) | `workflow_call` | Reusable gate that runs the consuming repo's `.pre-commit-config.yaml` hooks in CI; language-agnostic; shared across app/IaC/Helm lint stages |
 | Lint App | [`lint-app.yml`](.github/workflows/lint-app.yml) | `workflow_call` | Reusable MegaLinter gate — auto-detects all languages, blocks on any linter error, uploads SARIF to the Security tab |
 | Lint IaC | [`lint-iac.yml`](.github/workflows/lint-iac.yml) | `workflow_call` | Reusable tflint gate — recursive Terraform/OpenTofu lint, provider-agnostic via `.tflint.hcl`, inline PR annotations, plugin caching |
+| License Scan | [`license-scan.yml`](.github/workflows/license-scan.yml) | `workflow_call` | Reusable licence gate — dependency review with the allowlist from [`docs/license-policy.md`](docs/license-policy.md); `allow-with-notice` adds the weak-copyleft class; blocks on vulnerable additions by `fail-on-severity`; `runs-on` defaults to Blacksmith x64 (#69) |
 | Lint Helm | [`lint-helm.yml`](.github/workflows/lint-helm.yml) | `workflow_call` | Reusable kubeconform gate — renders Helm charts / Kustomize overlays and validates against Kubernetes API schemas; blocks on schema errors |
 | Dependency Scan (App) | [`dep-scan-app.yml`](.github/workflows/dep-scan-app.yml) | `workflow_call` | Reusable osv-scanner gate — scans all lockfiles against the OSV database; blocks on `fail-on-severity`; SARIF to Security tab |
 
@@ -30,10 +31,10 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 
 | Action | Path | Purpose | Inputs |
 |---|---|---|---|
-| GitHub Actionlint | [`github-actionlint`](.github/actions/github-actionlint/action.yml) | Lints workflow and action YAML files using actionlint via reviewdog; posts annotations as GitHub Checks | None |
+| GitHub Actionlint | [`github-actionlint`](.github/actions/github-actionlint/action.yml) | Lints workflow and action YAML files using actionlint via reviewdog; posts findings as workflow annotations | None |
 | Zizmor | [`zizmor`](.github/actions/zizmor/action.yml) | Runs zizmor static security analysis against workflow and action YAML files; uploads findings as SARIF to the Security tab | None |
 | OpenSSF Scorecard | [`scorecard`](.github/actions/scorecard/action.yml) | Runs OpenSSF Scorecard checks; uploads SARIF to the Security tab | `publish_results` (default: `false` — always fails with HTTP 400 if set to `true`; see action description) |
-| Dependency Review | [`dependency-review`](.github/actions/dependency-review/action.yml) | Blocks PRs introducing dependencies with known vulnerabilities or non-permitted licenses; posts a summary comment. Also supports non-PR invocation via `base-ref`/`head-ref`. | `fail-on-severity` (default: `high`), `allow-licenses` (default: `MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Unlicense, CC0-1.0`), `allow-dependencies-licenses` (default: `""`; purls exempt from the licence check), `comment-summary-in-pr` (default: `on-failure`), `base-ref` (default: `""`), `head-ref` (default: `""`) |
+| Dependency Review | [`dependency-review`](.github/actions/dependency-review/action.yml) | Blocks PRs introducing dependencies with known vulnerabilities, non-permitted licenses, or no detectable licence (GitHub Actions pins excepted); posts a summary comment (a dependency with no detectable licence is listed in the job summary instead). An empty `allow-licenses` means the policy's allowed class, so the licence check cannot be turned off by accident. Also supports non-PR invocation via `base-ref`/`head-ref`. | `fail-on-severity` (default: `high`), `allow-licenses` (default: `""`, the allowed class of [`docs/license-policy.md`](docs/license-policy.md)), `allow-with-notice` (default: `false`; adds the allowed-with-notice class), `allow-dependencies-licenses` (default: `""`; purls exempt from the licence check), `comment-summary-in-pr` (default: `on-failure`), `base-ref` (default: `""`), `head-ref` (default: `""`) |
 | Storage Optimizer | [`storage-optimizer`](.github/actions/storage-optimizer/action.yml) | Frees disk space on GitHub-hosted runners by removing unused toolchains (JDK, .NET, Swift, Android SDK, etc.) and pruning Docker | None |
 | Terramate + OpenTofu Setup | [`terramate-opentofu-setup`](.github/actions/terramate-opentofu-setup/action.yml) | Installs Terramate and OpenTofu, validates generated files are up to date, initialises changed stacks, and lists changed stacks | `opentofu_version` (default: `1.10.0`), `terramate_version` (default: `0.14.7`) |
 | AWS OIDC Auth | [`aws-oidc-auth`](.github/actions/aws-oidc-auth/action.yml) | Assumes an IAM role via GitHub OIDC — no static credentials stored; enforces traceable session name `{repo}-{run_id}` | `role-arn` (required), `aws-region` (required), `role-session-name` (default: `{repo}-{run_id}`) |
@@ -42,7 +43,7 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | Pre-commit | [`pre-commit`](.github/actions/pre-commit/action.yml) | Runs the consuming repo's `.pre-commit-config.yaml` hooks; changed files on PRs, all files otherwise. Language-agnostic | `version` (default: `4.6.0`), `config-path` (default: `.pre-commit-config.yaml`), `from-ref`/`to-ref` (default: PR base/head) |
 | TFLint | [`tflint`](.github/actions/tflint/action.yml) | Recursive Terraform/OpenTofu lint; provider rule sets via consuming-repo `.tflint.hcl`; inline PR annotations. Installs a checksum-verified tflint binary | `version` (default: `0.63.1`), `directory` (default: `.`), `minimum-failure-severity` (default: `error`) |
 | Kubeconform | [`kubeconform`](.github/actions/kubeconform/action.yml) | Renders Helm charts (`helm template`) and Kustomize overlays (`kustomize build`) and validates output against Kubernetes API schemas. Installs a checksum-verified kubeconform binary | `version` (default: `0.8.0`), `charts-dir` (default: `charts`), `kustomize-dir` (default: `""`), `kubernetes-version` (default: `1.32.0`), `ignore-missing-schemas` (default: `false`) |
-| OSV-Scanner | [`osv-scanner`](.github/actions/osv-scanner/action.yml) | Scans lockfiles against the OSV database; job-level annotations + SARIF; fails at/above the CVSS threshold. Installs a checksum-verified osv-scanner binary | `version` (default: `2.4.0`), `directory` (default: `.`), `fail-on-severity` (default: `critical`), `fail-on-malicious` (default: `true`), `sarif-upload` (default: `true`) |
+| OSV-Scanner | [`osv-scanner`](.github/actions/osv-scanner/action.yml) | Scans lockfiles against the OSV database; job-level annotations + SARIF; fails at/above the CVSS threshold. Installs a checksum-verified osv-scanner binary (x64 or arm64) | `version` (default: `2.4.0`), `directory` (default: `.`), `fail-on-severity` (default: `critical`), `fail-on-malicious` (default: `true`), `sarif-upload` (default: `true`) |
 
 ### GitHub Actionlint
 
@@ -52,7 +53,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      checks: write
     steps:
       - uses: actions/checkout@<SHA>
         with:
@@ -121,6 +121,23 @@ jobs:
           comment-summary-in-pr: always                       # always | on-failure | never
           base-ref: ${{ github.event_name == 'push' && github.event.before || '' }}  # leave empty on pull_request
           head-ref: ${{ github.event_name == 'push' && github.sha || '' }}           # leave empty on pull_request
+```
+
+### License Scan (licence policy gate)
+
+SecOps plan Step 7 Baseline (issue #69): one written policy, [`docs/license-policy.md`](docs/license-policy.md) (allowed, allowed with notice, denied, and why), applied everywhere by `license-scan.yml`, which runs the dependency-review composite; the composite holds the policy's allowlist, so no repository copies the list. CI-only tools with copyleft licences are exempted by purl; anything else outside the classes needs a security exception. Repositories without the dependency graph apply the same list locally with the hooks in [`examples/license.pre-commit-config.yaml`](examples/license.pre-commit-config.yaml).
+
+```yaml
+jobs:
+  license-scan:
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before != '0000000000000000000000000000000000000000')
+    permissions:
+      contents: read
+      pull-requests: write   # only for the summary comment
+    uses: sparkgeo/github-actions/.github/workflows/license-scan.yml@<SHA>
+    with:
+      actions-ref: <SHA>   # same SHA as above
+      # runs-on: ubuntu-latest   # without the Blacksmith GitHub App
 ```
 
 ### Storage Optimizer
@@ -399,6 +416,7 @@ jobs:
     with:
       actions-ref: <SHA>
       fail-on-severity: critical   # default; 'high' for a stricter gate
+      # runs-on: ubuntu-latest   # without the Blacksmith GitHub App
 ```
 
 `fail-on-severity` maps to CVSS: `critical` ≥ 9.0, `high` ≥ 7.0, `medium` ≥ 4.0, `low` ≥ 0.1. On a private repo with no GitHub Code Security license, set `sarif-upload: false` (findings still appear as job annotations and in the log).
@@ -406,6 +424,8 @@ jobs:
 ## Consuming repo CI setup
 
 Public and private repos use different subsets of these actions. The key differences are `harden-runner` (sends egress telemetry to StepSecurity — omit on private repos) and `scorecard` (requires public visibility to produce meaningful scores).
+
+**Runners.** The reusable workflows run on Blacksmith x64 (`blacksmith-2vcpu-ubuntu-2404`) by default. Pass `runs-on: ubuntu-latest` in a repo without the Blacksmith GitHub App, or the job waits for a runner until GitHub cancels it. Pass `runs-on: blacksmith-2vcpu-ubuntu-2404-arm` for ARM once your own pre-commit hooks and tflint plugins have arm64 builds; the composites here run on both. `lint-app.yml` must stay on x64 (MegaLinter images are amd64 only).
 
 ### Public repo
 
@@ -422,7 +442,7 @@ permissions:
 jobs:
   actionlint:
     runs-on: ubuntu-latest
-    permissions: { contents: read, checks: write }
+    permissions: { contents: read }
     steps:
       - uses: step-security/harden-runner@<SHA>
         with: { egress-policy: audit }
@@ -473,12 +493,14 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: '0 6 * * 1'  # weekly zizmor run catches new advisories on pinned actions
 permissions:
   contents: read
 jobs:
   actionlint:
     runs-on: ubuntu-latest
-    permissions: { contents: read, checks: write }
+    permissions: { contents: read }
     steps:
       # harden-runner omitted — sends egress telemetry to StepSecurity (third party)
       - uses: actions/checkout@<SHA>
@@ -508,6 +530,10 @@ jobs:
 
 See [docs/approved-actions.md](docs/approved-actions.md) for full data handling and telemetry details.
 
+## Dependency management
+
+Two tools, no overlapping version updates. Dependabot owns the `github-actions` ecosystem in every repo: it keeps SHA pins in workflows and composite actions current, with one PR per action update after a 7-day cooldown ([docs/dependabot.md](docs/dependabot.md)). The central Renovate runner ([#86](https://github.com/sparkgeo/github-actions/issues/86)) owns every other ecosystem: application packages, Terraform providers and modules, Helm and Kustomize references, Docker base image digests. Dependabot alerts and security updates should be on for every repo, but they do not cover SHA-pinned actions; zizmor's `known-vulnerable-actions` audit does, when it runs on a weekly schedule and code scanning is available (public repo or GitHub Advanced Security); see [docs/dependabot.md](docs/dependabot.md#security-updates-and-alerts).
+
 ## Security
 
 This repo is part of the Sparkgeo GitHub Actions security programme. The pillars are:
@@ -519,5 +545,9 @@ This repo is part of the Sparkgeo GitHub Actions security programme. The pillars
 | OIDC & secret federation | #27 | No static credentials; OIDC for cloud auth; environment-scoped secrets |
 | Runner egress control | #28 | `harden-runner` audit → block; self-hosted runner isolation policy |
 | Enterprise governance & observability | #29 | Org rulesets; OpenSSF Scorecard; audit log → SIEM |
+| Data classification & DLP | #96 | Four-tier [data classification policy](docs/data-classification.md); PII recognizers and blocking derived from the repository's tier; `.pii-allowlist.yml` with second-reviewer rule |
+| EU Cyber Resilience Act | #235 | Applicability test, obligation-to-workflow map and reporting clocks for products shipped to the EU: [docs/cra.md](docs/cra.md) |
+
+Findings from the scan gates map to the SLA table in [CONTRIBUTING.md § Findings and SLAs](CONTRIBUTING.md#findings-and-slas). Track them, and any exception request ([template](docs/templates/security-exception.yml)), in a private repo, never in a public issue; the label set and monthly review queries are in [`docs/findings-labels.md`](docs/findings-labels.md). Validation runs that prove a control still works, and the signals that owe one, are in [`docs/validation.md`](docs/validation.md).
 
 To report a security vulnerability, use the [Security Advisory](../../security/advisories/new) process — do not open a public issue.
