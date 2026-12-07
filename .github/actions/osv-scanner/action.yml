@@ -20,7 +20,7 @@ inputs:
     description: "Directory to scan (recursively)."
     default: "."
   fail-on-severity:
-    description: "Lowest CVSS severity that fails the build: critical, high, medium, or low."
+    description: "Lowest severity that fails the build: critical, high, medium, low, or none (docs/gate-policy.md)."
     default: "critical"
   fail-on-malicious:
     description: "Fail on any MAL-* (OpenSSF malicious-packages) advisory regardless of fail-on-severity."
@@ -71,7 +71,11 @@ runs:
       if: ${{ !cancelled() && steps.scan.outcome == 'success' }}
       shell: bash
       env:
-        JSON: ${{ steps.scan.outputs.json }}
+        FINDINGS_FILE: ${{ steps.scan.outputs.json }}
+        FORMAT: osv-json
+        TOOL: osv-scanner
         FAIL_ON: ${{ inputs.fail-on-severity }}
         FAIL_ON_MALICIOUS: ${{ inputs.fail-on-malicious }}
-      run: bash "${GITHUB_ACTION_PATH}/gate.sh" "${JSON}" "${FAIL_ON}" "${FAIL_ON_MALICIOUS}"
+      # Shared gate (docs/gate-policy.md). Referenced by path rather than
+      # `uses:` so it resolves wherever this repo is checked out.
+      run: bash "${GITHUB_ACTION_PATH}/../severity-gate/gate.sh"

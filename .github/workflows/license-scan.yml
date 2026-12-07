@@ -33,7 +33,7 @@ on:
         default: ''
         type: string
       fail-on-severity:
-        description: 'Minimum vulnerability severity to fail: critical|high|moderate|low'
+        description: 'Lowest vulnerability severity that fails: critical, high, medium, low, or none (none turns the vulnerability check off; docs/gate-policy.md)'
         default: 'high'
         type: string
       comment-summary-in-pr:
