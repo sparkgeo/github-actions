@@ -16,6 +16,9 @@ description: |
   dep-scan-app.yml: a match scores its highest CVSS base score, or grype's
   severity label when it has none.
 
+  grype reads ignore rules from .grype.yaml in the working directory (the
+  caller's checkout); suppress false positives there.
+
   Required permissions on calling job: contents: read, plus
   security-events: write when sarif-upload is true.
 inputs:
@@ -32,8 +35,11 @@ inputs:
     description: "Ignore matches that have no fix available yet."
     default: "false"
   sarif-upload:
-    description: "Upload SARIF results to the GitHub Security tab."
+    description: "Upload SARIF results to the GitHub Security tab (needs security-events: write)."
     default: "true"
+  sarif-category:
+    description: "SARIF category. Give each grype scan in one repo its own, or later uploads replace earlier ones."
+    default: "grype"
 outputs:
   max-score:
     description: "Highest score among the matches (0 when there are none)."
@@ -55,8 +61,8 @@ runs:
         # RUNNER_ARCH is set by the runner (X64, ARM64); asset names differ per tool.
         case "${RUNNER_ARCH}" in X64) ARCH=amd64 ;; ARM64) ARCH=arm64 ;; *) echo "::error::unsupported runner architecture ${RUNNER_ARCH}"; exit 1 ;; esac
         TARBALL="grype_${GRYPE_VERSION}_linux_${ARCH}.tar.gz"
-        curl -sSfL -o "${TMP}/${TARBALL}" "${BASE}/${TARBALL}"
-        curl -sSfL -o "${TMP}/checksums.txt" "${BASE}/grype_${GRYPE_VERSION}_checksums.txt"
+        curl -sSfL --retry 3 --max-time 120 -o "${TMP}/${TARBALL}" "${BASE}/${TARBALL}"
+        curl -sSfL --retry 3 --max-time 120 -o "${TMP}/checksums.txt" "${BASE}/grype_${GRYPE_VERSION}_checksums.txt"
         # Verify the downloaded binary against the published checksum before use.
         ( cd "${TMP}" && grep " ${TARBALL}\$" checksums.txt | sha256sum -c - )
         tar -xzf "${TMP}/${TARBALL}" -C "${TMP}" grype
@@ -78,24 +84,33 @@ runs:
         fi
         RESULTS="${RUNNER_TEMP}/grype.json"
         SARIF="${RUNNER_TEMP}/grype.sarif"
+        rm -f "${RESULTS}" "${SARIF}"
         ARGS=(--quiet -o "json=${RESULTS}" -o "sarif=${SARIF}")
         if [ "${ONLY_FIXED}" = "true" ]; then
           ARGS+=(--only-fixed)
         fi
-        # The gate decides pass/fail; grype itself never fails the step here.
-        "${RUNNER_TEMP}/grype" "sbom:${SBOM}" "${ARGS[@]}"
+        # The gate decides pass/fail. grype exits 2 when a fail-on-severity in the
+        # caller's .grype.yaml trips; it has still written its results then.
+        rc=0
+        "${RUNNER_TEMP}/grype" "sbom:${SBOM}" "${ARGS[@]}" || rc=$?
+        if [ "${rc}" -ne 0 ] && { [ "${rc}" -ne 2 ] || [ ! -s "${RESULTS}" ] || [ ! -s "${SARIF}" ]; }; then
+          echo "::error title=grype::grype failed (exit ${rc})"
+          exit "${rc}"
+        fi
         echo "results=${RESULTS}" >> "${GITHUB_OUTPUT}"
         echo "sarif=${SARIF}" >> "${GITHUB_OUTPUT}"
 
     - name: Upload SARIF to GitHub Security tab
-      if: ${{ inputs.sarif-upload == 'true' }}
+      if: ${{ inputs.sarif-upload != 'false' }}
       uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
       with:
         sarif_file: ${{ steps.scan.outputs.sarif }}
-        category: grype
+        category: ${{ inputs.sarif-category }}
 
+    # Annotate and gate even when the SARIF upload failed.
     - name: Enforce gate
       id: gate
+      if: ${{ !cancelled() && steps.scan.outcome == 'success' }}
       shell: bash
       env:
         FINDINGS_FILE: ${{ steps.scan.outputs.results }}

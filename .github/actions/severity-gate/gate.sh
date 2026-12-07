@@ -11,7 +11,7 @@
 # carry no CVSS score, so a severity threshold alone never blocks them
 # (issue #5).
 #
-# grype-json: see the format branch below; grype reports no MAL-* advisories.
+# grype-json: scoring is described in the format branch below.
 #
 # osv-json: a group's score is its CVSS max_severity. When that is empty, a
 # database_specific.severity label on any advisory in the group (GitHub
@@ -58,17 +58,20 @@ case "${FORMAT}" in
     MAX="$(jq "[.results[]?.packages[]? | ${SCORES}[]] | max // 0" "${FINDINGS_FILE}")"
     MAL="$(jq '[.results[]?.packages[]?.vulnerabilities[]?.id | select(startswith("MAL-"))] | length' "${FINDINGS_FILE}")" ;;
   grype-json)
-    # A match's score is its highest CVSS base score; with none, grype's
-    # severity label stands in at the threshold it names (Negligible and
-    # Unknown score 0). Rows are per package and version.
-    SCORE='(([.vulnerability.cvss[]?.metrics.baseScore | numbers] | max)
+    # A match's score is the highest CVSS base score on it or on its related
+    # vulnerabilities (a GHSA often carries its CVE's score there); with none,
+    # grype's severity label stands in at the threshold it names (Negligible
+    # and Unknown score 0). Rows are per package, version and type, so
+    # same-named packages from different ecosystems stay apart.
+    SCORE='(([.vulnerability.cvss[]?, .relatedVulnerabilities[]?.cvss[]? | .metrics.baseScore | numbers] | max)
       // ({"Critical": 9.0, "High": 7.0, "Medium": 4.0, "Low": 0.1}[.vulnerability.severity // ""] // 0))'
-    ROWS="$(jq -r "${ESC} [.matches[]? | {p: ((.artifact.name | esc) + \" \" + (.artifact.version | esc)),
+    ROWS="$(jq -r "${ESC} [.matches[]? | {p: ((.artifact.name | esc) + \" \" + (.artifact.version | esc) + \" (\" + (.artifact.type | esc) + \")\"),
         id: (.vulnerability.id | esc), s: ${SCORE}}]
-      | group_by(.p)[] | \"\(map(.s) | max)\t\(.[0].p)\t\(map(.id) | unique | join(\",\"))\t\"" "${FINDINGS_FILE}")"
+      | group_by(.p)[] | (map(.id) | unique) as \$ids
+      | \"\(map(.s) | max)\t\(.[0].p)\t\(\$ids | join(\",\"))\t\(\$ids | map(select(startswith(\"MAL-\"))) | join(\",\"))\"" "${FINDINGS_FILE}")"
     # Not a grype result (no matches array): leave MAX unparsable so the gate fails closed.
     MAX="$(jq "if (.matches | type) == \"array\" then ([.matches[] | ${SCORE}] | max // 0) else \"invalid\" end" "${FINDINGS_FILE}")"
-    MAL=0 ;;
+    MAL="$(jq '[.matches[]?.vulnerability.id | select(startswith("MAL-"))] | length' "${FINDINGS_FILE}")" ;;
   *) echo "::error title=${T}::unknown findings format '${FORMAT}'"; exit 1 ;;
 esac
 
@@ -80,7 +83,7 @@ while IFS=$'\t' read -r sev pkg ids mal; do
   elif at_or_above "${sev}"; then
     echo "::error title=${T}::${pkg}: ${ids} (max CVSS ${sev})"
   elif [ "${sev}" = 0 ]; then
-    echo "::warning title=${T}::${pkg}: ${ids} (no CVSS score or severity label; review by hand)"
+    echo "::warning title=${T}::${pkg}: ${ids} (score 0: no CVSS score, or a label that never blocks; review by hand)"
   else
     echo "::warning title=${T}::${pkg}: ${ids} (max CVSS ${sev})"
   fi

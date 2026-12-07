@@ -374,11 +374,14 @@ jobs:
       artifact-name: sbom-generate
       attach-to-release: false
 
-  # Match each SBOM from the sbom job against the grype database at the
-  # critical threshold. The gate itself is tested in the severity-gate job.
+  # Run the grype composite end to end on each SBOM from the sbom job. The
+  # gate is tested on recorded results in the severity-gate job; here it
+  # reports only (none), so a new advisory in the live database cannot turn
+  # every PR red.
   sbom-scan:
     name: SBOM Scan (${{ matrix.arch }})
     needs: sbom
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -408,8 +411,8 @@ jobs:
       - uses: ./.github/actions/grype
         with:
           sbom: ${{ runner.temp }}/sbom/sbom.cyclonedx.json
-          fail-on-severity: critical
-          # One upload per commit and category; the arm64 leg only checks the binary.
+          fail-on-severity: none
+          # One upload per commit and category; the arm64 leg checks the binary.
           sarif-upload: ${{ matrix.arch == 'x64' }}
 
   # sbom-scan.yml as consumers call it, on the artefact from sbom-generate.
@@ -423,6 +426,7 @@ jobs:
     with:
       actions-ref: ${{ github.event.pull_request.head.sha }}
       sbom-artifact: sbom-generate
+      fail-on-severity: none
       sarif-upload: false
 
   # Security-scan workflow and action YAML files with zizmor.

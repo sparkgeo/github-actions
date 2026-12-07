@@ -59,7 +59,7 @@ grep -q '^::error title=severity-gate::minimist: .* (max CVSS 9.0)$' "${TMP}/lab
 jq '(.results[].packages[].groups[].max_severity) = "" | del(.results[].packages[].vulnerabilities[].database_specific.severity)' "${FIX}/osv-cve-only.json" > "${TMP}/nolabel.json"
 set +e; sgate "${TMP}/nolabel.json" low true > "${TMP}/nolabel.log" 2>&1; rc=$?; set -e
 [ "${rc}" -eq 0 ] || fail "no score and no label scores 0: $(cat "${TMP}/nolabel.log")"
-grep -q '^::warning title=severity-gate::minimist: .* (no CVSS score or severity label; review by hand)$' "${TMP}/nolabel.log" || fail "unscored warning: $(cat "${TMP}/nolabel.log")"
+grep -q '^::warning title=severity-gate::minimist: .* (score 0: no CVSS score, or a label that never blocks; review by hand)$' "${TMP}/nolabel.log" || fail "unscored warning: $(cat "${TMP}/nolabel.log")"
 
 echo "== fail-on-malicious: case-insensitive, anything else is an error"
 gate malcase osv-mal-only.json critical True

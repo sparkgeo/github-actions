@@ -20,7 +20,7 @@ This is enforced at: **Org Settings → Actions → General → Allow selected a
 | `actions/download-artifact` | GitHub (org-owned) | `9000827c` (v8.0.2) | `sbom-generate.yml`, `sbom-scan.yml`, `ci.yml` | Fetch the SBOM artefact (release-attach job, grype scan) | 2026-12-06 |
 | `actions/upload-artifact` | GitHub (org-owned) | `cf430e03` (v7.0.2) | `scorecard`, `sbom-generate.yml`, `ci.yml` | Upload SARIF and SBOM files as retained artifacts | 2026-12-06 |
 | `actions/dependency-review-action` | GitHub (org-owned) | `a1d282b3` (v5.0.0) | `dependency-review` | Block PRs with vulnerable/denied-license deps | 2026-05-21 |
-| `github/codeql-action/upload-sarif` | GitHub (org-owned) | `6f2ac81f` (v4.39.0) | `scorecard`, `zizmor`, `trufflehog`, `osv-scanner`, `checkov`, `grype`, `lint-app.yml` | Upload SARIF to GitHub Security tab | 2026-05-21 |
+| `github/codeql-action/upload-sarif` | GitHub (org-owned) | `915412ff` (v4.39.5); `6f2ac81f` (v4.39.0) in `osv-scanner`, `checkov` | `scorecard`, `zizmor`, `trufflehog`, `osv-scanner`, `checkov`, `grype`, `lint-app.yml` | Upload SARIF to GitHub Security tab | 2026-05-21 |
 | `ossf/scorecard-action` | OpenSSF | `4eaacf05` (v2.4.3) | `scorecard` | OpenSSF Scorecard supply-chain checks | 2026-05-21 |
 | `reviewdog/action-actionlint` | reviewdog | `6fb7acc9` (v1.72.0) | `github-actionlint` | Actionlint via reviewdog; posts workflow annotations | 2026-05-21 |
 | `zizmorcore/zizmor-action` | zizmorcore | `5f14fd08` (v0.5.6) | `zizmor` | Zizmor static security analysis; uploads SARIF | 2026-05-21 |

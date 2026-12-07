@@ -29,11 +29,19 @@ on:
         default: false
         type: boolean
       sarif-upload:
-        description: 'Upload SARIF results to GitHub Security tab'
+        description: 'Upload SARIF results to GitHub Security tab (caller must grant security-events: write)'
         default: true
         type: boolean
+      sarif-category:
+        description: 'SARIF category; give each sbom-scan call in one repo its own'
+        default: 'grype'
+        type: string
       runs-on:
-        description: 'Runner label for the scan job (x64 or arm64)'
+        description: >-
+          Runner label. Default: Blacksmith x64. Use ubuntu-latest in repos
+          without the Blacksmith GitHub App (otherwise the job waits for a
+          runner until GitHub cancels it). grype runs on x64 and arm64
+          (blacksmith-2vcpu-ubuntu-2404-arm).
         default: 'blacksmith-2vcpu-ubuntu-2404'
         type: string
       actions-ref:
@@ -65,6 +73,15 @@ jobs:
     steps:
       # Load the composite action at actions-ref into a fixed path, then invoke
       # it locally. Immutable only when the caller pins actions-ref to a SHA.
+      # Only the caller's .grype.yaml (ignore rules), if it has one; grype
+      # reads it from the working directory.
+      - name: Checkout grype config
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1.8.3
+        with:
+          persist-credentials: false
+          sparse-checkout: .grype.yaml
+          sparse-checkout-cone-mode: false
+
       - name: Checkout grype composite action
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1.8.3
         with:
@@ -86,3 +103,4 @@ jobs:
           fail-on-severity: ${{ inputs.fail-on-severity }}
           only-fixed: ${{ inputs.only-fixed }}
           sarif-upload: ${{ inputs.sarif-upload }}
+          sarif-category: ${{ inputs.sarif-category }}
