@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
 """Normalise one upstream threat feed into the mirror's common envelope.
 
-Usage: normalize.py --feed <kev|epss|threatfox|feodo|urlhaus> --input FILE
+Usage: normalize.py --feed <kev|epss|threatfox|feodo|urlhaus|advisories|vulnrichment>
+                    --input FILE
                     --output FILE [--previous FILE] [--now ISO8601]
 
 Envelope: {"schema_version", "feed", "fetched_at", "source_url", "count",
            "upstream_count", "dropped_count", "skipped_count", "meta",
            "entries": [...]}
-Entry:    {"value", "type" (cve|ip|domain|url), "confidence" (0-100),
+Entry:    {"value", "type" (cve|ip|domain|url|advisory), "confidence" (0-100),
            "first_seen"?, "last_seen"?, "expires_at"?, "meta"?}
 
 schema_version changes only when a field is removed or changes meaning;
 new fields are additive within a version.
 
 Expiry (SecOps plan Step 27 IOC lifecycle): ip 30 days, url 60, domain 90,
-cve never. The clock runs from last_seen when the feed has it, else
+advisory 90, cve never. The clock runs from last_seen when the feed has it, else
 first_seen. Expired entries are dropped and counted; a feed whose entries
 have all expired publishes count 0.
 
@@ -26,6 +27,8 @@ skipped_count instead of failing the feed.
 Exit codes: 0 ok; 1 unreadable feed or no usable entries; 2 upstream entry
 count (before expiry) fell by more than half against --previous (the
 mirror treats this as an upstream outage). Nothing is written on 1 or 2.
+vulnrichment is exempt from both the empty check and the drop check: its
+size follows the 30-day KEV window, not upstream health.
 Standard library only; run with python3 -I.
 """
 
@@ -38,12 +41,14 @@ import json
 import os
 import re
 import sys
+import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
 
 SCHEMA_VERSION = 1
 
-EXPIRY_DAYS = {"ip": 30, "url": 60, "domain": 90, "cve": None}
+EXPIRY_DAYS = {"ip": 30, "url": 60, "domain": 90, "advisory": 90, "cve": None}
 
 # Public endpoints, recorded as source_url (never the Auth-Key).
 SOURCE_URLS = {
@@ -52,6 +57,8 @@ SOURCE_URLS = {
     "threatfox": "https://threatfox-api.abuse.ch/api/v1/ (get_iocs, days 7)",
     "feodo": "https://feodotracker.abuse.ch/downloads/ipblocklist.json",
     "urlhaus": "https://urlhaus-api.abuse.ch/v2/files/exports/<Auth-Key>/recent.csv",
+    "advisories": "https://www.cisa.gov/cybersecurity-advisories/all.xml",
+    "vulnrichment": "https://github.com/cisagov/vulnrichment",
 }
 
 MAX_DROP_RATIO = 0.5
@@ -106,7 +113,7 @@ def clean(value, typ):
     if typ == "domain":
         value = value.lower().rstrip(".")
         return value if HOST_RE.fullmatch(value) else None
-    if typ == "url":
+    if typ in ("url", "advisory"):
         if CONTROL_RE.search(value):
             return None
         parts = urlsplit(value)
@@ -162,6 +169,7 @@ def parse_kev(text):
             "vendor": v.get("vendorProject"), "product": v.get("product"),
             "name": v.get("vulnerabilityName"), "due_date": v.get("dueDate"),
             "ransomware": v.get("knownRansomwareCampaignUse"),
+            "forensic_triage": v.get("forensicTriage"),
         },
     ))
     return out, skipped, {"catalog_version": data.get("catalogVersion"), "date_released": data.get("dateReleased")}
@@ -230,7 +238,55 @@ def parse_urlhaus(text):
     return out, skipped, {}
 
 
-PARSERS = {"kev": parse_kev, "epss": parse_epss, "threatfox": parse_threatfox, "feodo": parse_feodo, "urlhaus": parse_urlhaus}
+def parse_advisories(text):
+    """CISA 'All Advisories' RSS: one entry per item, keyed by link; CVE ids pulled from title and description."""
+    if "<!DOCTYPE" in text or "<!ENTITY" in text:
+        raise ValueError("RSS with a DOCTYPE or ENTITY declaration")  # no entity expansion from a feed
+
+    def convert(item):
+        title = (item.findtext("title") or "").strip()
+        desc = item.findtext("description") or ""
+        try:
+            published = parsedate_to_datetime(item.findtext("pubDate") or "")
+        except (TypeError, ValueError):
+            published = None
+        cves = sorted(set(CVE_RE.findall(title + " " + desc)))
+        return entry(item.findtext("link"), "advisory", 100, first_seen=published, meta={"title": title, "cves": cves})
+
+    out, skipped = collect(ET.fromstring(text).iter("item"), convert)
+    return out, skipped, {}
+
+
+def parse_vulnrichment(text):
+    """{"records": [<CVE JSON 5 record>...]} as assembled by the mirror from cisagov/vulnrichment.
+
+    Keeps the CISA ADP SSVC decision points (exploitation, automatable, technical impact)
+    and the highest CVSS base score found in any container."""
+    def convert(rec):
+        cve = rec["cveMetadata"]["cveId"]
+        meta = {"exploitation": None, "automatable": None, "technical_impact": None, "cvss": None}
+        containers = rec.get("containers") or {}
+        for c in [containers.get("cna") or {}] + list(containers.get("adp") or []):
+            for m in c.get("metrics") or []:
+                other = m.get("other") or {}
+                if other.get("type") == "ssvc":
+                    for opt in (other.get("content") or {}).get("options") or []:
+                        for k, v in opt.items():
+                            key = k.lower().replace(" ", "_")
+                            if key in meta:
+                                meta[key] = str(v).lower()
+                for key in ("cvssV4_0", "cvssV3_1", "cvssV3_0"):
+                    score = (m.get(key) or {}).get("baseScore")
+                    if score is not None and (meta["cvss"] is None or float(score) > meta["cvss"]):
+                        meta["cvss"] = float(score)
+        return entry(cve, "cve", 100, meta=meta)
+
+    out, skipped = collect(json.loads(text)["records"], convert)
+    return out, skipped, {}
+
+
+PARSERS = {"kev": parse_kev, "epss": parse_epss, "threatfox": parse_threatfox, "feodo": parse_feodo,
+           "urlhaus": parse_urlhaus, "advisories": parse_advisories, "vulnrichment": parse_vulnrichment}
 
 
 def apply_expiry(entries, now):
@@ -279,17 +335,19 @@ def main():
     title = f"threat-feeds {args.feed}"
     try:
         entries, skipped, meta = PARSERS[args.feed](read_text(args.input))
-    except (OSError, EOFError, ValueError, KeyError, TypeError, AttributeError, csv.Error) as exc:
+    except (OSError, EOFError, ValueError, KeyError, TypeError, AttributeError, csv.Error, ET.ParseError) as exc:
         # malformed upstream payload (JSONDecodeError and UnicodeDecodeError are ValueErrors)
         print(f"::error title={title}::cannot parse {esc(args.input)}: {type(exc).__name__}: {esc(exc)}")
         return 1
-    if not entries:
+    # vulnrichment follows the 30-day KEV window, so empty and shrinking are both normal.
+    windowed = args.feed == "vulnrichment"
+    if not entries and not windowed:
         print(f"::error title={title}::feed has no usable entries ({skipped} skipped)")
         return 1
 
     # The drop check measures upstream health, so it counts entries before expiry.
     upstream = len(entries)
-    if args.previous:
+    if args.previous and not windowed:
         prev = previous_count(args.previous, title)
         if prev and upstream < prev * MAX_DROP_RATIO:
             print(f"::error title={title}::upstream entry count fell from {prev} to {upstream} (more than {int(MAX_DROP_RATIO * 100)} percent); upstream outage or format change")

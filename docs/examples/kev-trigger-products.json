@@ -1,0 +1,27 @@
+{
+  "$comment": "Example product list for the kev-trigger composite, kept in a PRIVATE repo: it maps the products you run to their exposure and owners, which is Confidential (docs/validation.md). List the products that the asset register cannot name (the register lists cloud resources, not the software on them). One entry per product: `match` are case-insensitive whole words or phrases tested against the KEV vendorProject, product and vulnerability name and against advisory titles; `repos` are the repositories that deploy it (their asset-register records supply exposure and owners); `exposure` is the fallback when the register has no record for those repos. Reviewed when a product is added or retired; the kev-trigger job summary lists new KEV entries that matched nothing. Issue #187.",
+  "products": [
+    {
+      "name": "Example map server",
+      "vendor": "Example",
+      "match": [
+        "example map server"
+      ],
+      "repos": [
+        "your-org/map-infra"
+      ],
+      "exposure": "public",
+      "owner": "team-a"
+    },
+    {
+      "name": "Example database",
+      "vendor": "Example",
+      "match": [
+        "example db"
+      ],
+      "repos": [],
+      "exposure": "internal",
+      "owner": "team-b"
+    }
+  ]
+}
