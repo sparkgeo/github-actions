@@ -1,0 +1,201 @@
+name: DR Check (OpenTofu)
+
+# Reusable DR-readiness check for Terraform / OpenTofu (issue #93, plan Steps
+# 8 and 19). Runs the curated backup and DR checks from policies/dr/checks.txt
+# plus the SPK_DR_* graph policies with the checkov composite: an advisory run
+# over every check feeds one updating PR comment (grouped by resource, with
+# remediation and suppressions that lack a reason), then the strict-checks
+# subset runs as the gate. Tiers per id: docs/dr-checklist.md (#95, planned).
+#
+# Deliberately does NOT use step-security/harden-runner: this workflow runs in
+# the caller's context and may be consumed by private repos where third-party
+# CI telemetry is not acceptable. See docs/approved-actions.md.
+
+on:
+  workflow_call:
+    inputs:
+      directory:
+        description: 'Directory to scan (recursively)'
+        default: '.'
+        type: string
+      plan-json:
+        description: 'Optional plan JSON file; scans it with the terraform_plan framework instead of the directory, so count and for_each are resolved'
+        default: ''
+        type: string
+      strict-checks:
+        description: 'Comma-separated check IDs that fail the job; empty means advisory only'
+        default: ''
+        type: string
+      artifact-name:
+        description: 'Name of the results artefact; give each call in one run its own'
+        default: 'dr-check'
+        type: string
+      comment:
+        description: 'Keep one PR comment up to date with the findings (needs pull-requests: write)'
+        default: true
+        type: boolean
+      runs-on:
+        description: >-
+          Runner label. Default: Blacksmith x64. Use ubuntu-latest in repos
+          without the Blacksmith GitHub App (otherwise the job waits for a
+          runner until GitHub cancels it). x64 only: checkov publishes no
+          arm64 binary.
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      actions-ref:
+        description: >-
+          Ref or commit SHA of sparkgeo/github-actions to load the checkov
+          composite from. Pin this to the SAME SHA you pinned dr-check-tofu.yml
+          to, so the whole workflow is immutable.
+        default: 'main'
+        type: string
+    outputs:
+      failed-count:
+        description: 'Findings in the advisory run'
+        value: ${{ jobs.dr.outputs.failed-count }}
+      unreasoned-skips:
+        description: 'checkov:skip comments without a reason'
+        value: ${{ jobs.dr.outputs.unreasoned-skips }}
+
+# No permissions block: a reusable workflow inherits the caller job's granted
+# permissions. The caller grants `contents: read` and `pull-requests: write`
+# for the comment. See README.
+jobs:
+  dr:
+    name: DR readiness
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 30
+    outputs:
+      failed-count: ${{ steps.report.outputs.failed-count }}
+      unreasoned-skips: ${{ steps.report.outputs.unreasoned-skips }}
+    steps:
+      - name: Checkout repository under test
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      # Load the composite action at the caller-pinned ref into a fixed path,
+      # then invoke it locally. Keeps the action reference immutable (no
+      # mutable cross-repo @main) while honouring the repo's SHA-pin policy.
+      - name: Checkout checkov composite action
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          persist-credentials: false
+
+      - name: Resolve checks and scan target
+        id: cfg
+        env:
+          PLAN_JSON: ${{ inputs.plan-json }}
+          DIRECTORY: ${{ inputs.directory }}
+          STRICT: ${{ inputs.strict-checks }}
+        run: |
+          set -euo pipefail
+          dir=".sparkgeo-github-actions/policies/dr"
+          checks="$(grep -oE '^CKV[A-Z0-9_]*' "${dir}/checks.txt" | paste -sd, -)"
+          custom="$(grep -hoE 'id(: |=)"SPK_DR_[0-9]+"' "${dir}"/*.yaml "${dir}"/*.py | grep -oE 'SPK_DR_[0-9]+' | sort -u | paste -sd, -)"
+          # checkov silently ignores an id it does not know, so a typo in
+          # strict-checks would gate nothing: accept only ids from the pack.
+          for id in ${STRICT//,/ }; do
+            if ! tr , '\n' <<< "${checks},${custom}" | grep -qxF "${id}"; then
+              echo "::error title=dr-check::strict-checks id '${id}' is not in policies/dr (checks.txt or SPK_DR_*)"
+              exit 1
+            fi
+          done
+          if [ -n "${PLAN_JSON}" ]; then
+            # The composite scans a directory; give it one holding only the
+            # plan, so other JSON next to it is not read as a plan.
+            [ -f "${PLAN_JSON}" ] || { echo "::error title=dr-check::plan-json '${PLAN_JSON}' not found"; exit 1; }
+            target="$(mktemp -d "${RUNNER_TEMP}/dr-plan.XXXXXX")"; cp "${PLAN_JSON}" "${target}/plan.json"
+            framework="terraform_plan"
+          else
+            target="${DIRECTORY}"; framework="terraform"
+          fi
+          {
+            echo "policies=${dir}"
+            echo "checks=${checks},${custom}"
+            echo "target=${target}"
+            echo "framework=${framework}"
+          } >> "${GITHUB_OUTPUT}"
+          echo "checks: ${checks},${custom}; target ${target} (${framework})"
+
+      - name: Advisory run (all DR checks)
+        id: advisory
+        uses: ./.sparkgeo-github-actions/.github/actions/checkov
+        with:
+          directory: ${{ steps.cfg.outputs.target }}
+          frameworks: ${{ steps.cfg.outputs.framework }}
+          checks: ${{ steps.cfg.outputs.checks }}
+          external-checks-dir: ${{ steps.cfg.outputs.policies }}
+          include-passed: "true"
+          fail-on-severity: none
+          sarif-upload: "false"
+
+      - name: Report
+        id: report
+        env:
+          RESULTS: ${{ steps.advisory.outputs.results-json }}
+          SCANNED: ${{ inputs.plan-json || inputs.directory }}
+          REPORT: ${{ runner.temp }}/dr-report.md
+        run: |
+          python3 -I .sparkgeo-github-actions/.github/actions/checkov/dr-report.py \
+            --json "${RESULTS}" --report "${REPORT}" --directory "${SCANNED}"
+          echo "report-path=${REPORT}" >> "${GITHUB_OUTPUT}"
+          # The JSON is uploaded below. Drop checkov's code_block fields first:
+          # with plan-json they hold plan lines, which can include secrets.
+          jq 'walk(if type == "object" then del(.code_block) else . end)' \
+            "${RESULTS}" > "${RESULTS}.tmp"
+          mv "${RESULTS}.tmp" "${RESULTS}"
+
+      # One comment per PR, found by its marker among this token's own comments
+      # and edited in place. Fork and Dependabot PRs get a read-only token and
+      # are skipped. A failed comment must not hide the gate: the report is
+      # also in the job summary and the artefact, so carry on with a warning.
+      - name: Update PR comment
+        if: >-
+          inputs.comment && github.event_name == 'pull_request'
+          && github.event.pull_request.head.repo.full_name == github.repository
+          && github.actor != 'dependabot[bot]'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          REPORT: ${{ steps.report.outputs.report-path }}
+        run: |
+          set -euo pipefail
+          # The report's first line is its marker, which names the directory,
+          # so calls for different directories keep separate comments.
+          marker="$(head -n 1 "${REPORT}")"
+          existing="$(gh api --paginate "repos/${REPO}/issues/${PR}/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]") | [.id, (.body | split("\n") | .[0])] | @tsv' \
+            | awk -F '\t' -v m="${marker}" '$2 == m { print $1; exit }')"
+          body="$(jq -n --rawfile r "${REPORT}" '{body: $r}')"
+          if [ -n "${existing}" ]; then
+            echo "${body}" | gh api -X PATCH "repos/${REPO}/issues/comments/${existing}" --input - > /dev/null
+          else
+            echo "${body}" | gh api -X POST "repos/${REPO}/issues/${PR}/comments" --input - > /dev/null
+          fi
+
+      - name: Upload results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ${{ inputs.artifact-name }}
+          retention-days: 14
+          path: |
+            ${{ steps.advisory.outputs.results-json }}
+            ${{ steps.report.outputs.report-path }}
+          if-no-files-found: ignore
+
+      - name: Strict run (gate)
+        if: inputs.strict-checks != ''
+        uses: ./.sparkgeo-github-actions/.github/actions/checkov
+        with:
+          directory: ${{ steps.cfg.outputs.target }}
+          frameworks: ${{ steps.cfg.outputs.framework }}
+          checks: ${{ inputs.strict-checks }}
+          external-checks-dir: ${{ steps.cfg.outputs.policies }}
+          fail-on-severity: high
+          sarif-upload: "false"
