@@ -851,9 +851,10 @@ jobs:
 **Output.** The `github` reporter puts one check annotation per failure at the spec file and line; the step summary lists tests per file and every failure with its message. The workflow outputs `tests-total`, `tests-failed` and `tests-skipped`, summed over all shards by the report job. Artefacts (prefix `artifact-name`): `playwright-results[-N]` (JUnit and blob; also the HTML report when unsharded and the run wrote a blob) always, `playwright-traces[-N]` (`test-results/`: traces, videos, screenshots) only when tests fail, and with `shards > 1` a merged `playwright-report`. The report job builds that report with `npx @playwright/test@<installed version>` (install scripts off).
 
 **Artefacts can hold secrets.** Traces and reports record typed values, request headers, cookies and screenshots, and are kept 14 days. In a public repo anyone can download them: use throwaway test accounts, and never let tests type a real credential. Egress: the npm registry and `cdn.playwright.dev` for browser downloads. Pair with the `axe-core` checks from #70 inside the same suite for accessibility.
+
 ### Cost Diff (Infracost)
 
-[`cost-diff-tofu.yml`](.github/workflows/cost-diff-tofu.yml) prices every pull request to an OpenTofu repository (issues #89 and #91). With Terramate it plans only the stacks changed against the base branch; without it, the `directory` input. Both refs are planned with the same read-only role (`tofu init`, `tofu plan -lock=false`, `tofu show -json`), the base plans are priced with `infracost breakdown`, the head plans with `infracost diff --compare-to`, and the result is one PR comment (marker `<!-- infracost -->`, edited in place) ending with the cost gate line from [`docs/cost-gate.md`](docs/cost-gate.md). The job fails when `max-monthly-increase` or `max-percent-increase` is crossed; both at 0 is comment-only.
+[`cost-diff-tofu.yml`](.github/workflows/cost-diff-tofu.yml) prices every pull request to an OpenTofu repository (issues #89 and #91). With Terramate (the default) it plans only the stacks changed against the base branch; with `use-terramate: false` it plans the one root in the `directory` input. Both refs are planned with the same read-only role in `aws-region` (default `us-west-2`): `tofu init`, `tofu plan -lock=false`, `tofu show -json`, with no `-var` flags, so stacks take their inputs from Terramate globals, tfvars files or `TF_VAR_*`. The base plans are priced with `infracost breakdown`, the head plans with `infracost diff --compare-to`, and the result is one PR comment (first line `<!-- <artifact-name> -->`, edited in place, naming the head commit) ending with the cost gate line from [`docs/cost-gate.md`](docs/cost-gate.md). The job fails when `max-monthly-increase` or `max-percent-increase` is crossed; both at 0 is comment-only. A failed plan or pricing step replaces the numbers in the comment with a note, and a push that no longer changes any stack edits the comment to say so.
 
 ```yaml
 # .github/workflows/cost.yml in the consuming repo
@@ -871,11 +872,17 @@ jobs:
       role-arn: arn:aws:iam::123456789012:role/github-plan
       max-monthly-increase: 200
       max-percent-increase: 10
+      # use-terramate: false   # plan one root instead of the changed stacks
+      # directory: infra
     secrets:
       INFRACOST_API_KEY: ${{ secrets.INFRACOST_API_KEY }}
 ```
 
-The plan role is documented in [`docs/oidc-trust-policies.md`](docs/oidc-trust-policies.md) (read-only account access plus the state bucket and lock table). `INFRACOST_API_KEY` is an org secret (free Infracost account). Usage-based resources need an `infracost-usage.yml` at the repo root ([starter](docs/examples/infracost-usage.yml)); the comment warns when it is missing. Artefact `infracost` holds both Infracost JSONs and the gate snippet; the plan JSONs are deleted on the runner because `tofu show -json` includes sensitive values. Egress: `pricing.api.infracost.io` and `dashboard.api.infracost.io` (API key validation) besides GitHub and the cloud APIs; update checks and Infracost Cloud uploads are off.
+The job sets its own concurrency group (workflow, `artifact-name`, PR number) with `cancel-in-progress`, so a new push cancels the estimate for the previous one. Call it once per plan role (one per AWS account) with a distinct `artifact-name` each, so artefacts and comments do not collide. `timeout-minutes` (default 45) stays under the plan role's default one-hour session; raise the role's `MaxSessionDuration` before raising it. Fork and Dependabot pull requests get no secrets or OIDC token and skip with a notice.
+
+**Trust.** `tofu init` and `tofu plan` run the pull request's modules and providers inside the job, so PR code can reach every later step. Treat `INFRACOST_API_KEY` and the comment token as visible to anyone who can open a same-repo pull request, keep the plan role read-only with the data-plane denies in the policy doc, and pin `actions-ref` to the same SHA as the workflow (the default `main` floats, #282). Known limit: a stack the PR deletes is planned on the base ref only, so its removal is not priced; when every changed stack is removed, the comment says so instead of showing a diff.
+
+The plan role is documented in [`docs/oidc-trust-policies.md`](docs/oidc-trust-policies.md) (read-only account access plus the state bucket and lock table). `INFRACOST_API_KEY` is an org secret (free Infracost account). Usage-based resources need an `infracost-usage.yml` at the repo root ([starter](docs/examples/infracost-usage.yml)); the comment warns when it is missing. Artefact `<artifact-name>` (default `infracost`) holds both Infracost JSONs and the gate snippet; the plan JSONs are deleted on the runner because `tofu show -json` includes sensitive values. Egress: `pricing.api.infracost.io` and `dashboard.api.infracost.io` (API key validation) besides GitHub and the cloud APIs; update checks and Infracost Cloud uploads are off.
 
 ## Consuming repo CI setup
 

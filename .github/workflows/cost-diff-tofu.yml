@@ -49,11 +49,26 @@ on:
         description: 'Terramate version (use-terramate only)'
         default: '0.14.7'
         type: string
+      artifact-name:
+        description: 'Name of the results artefact and the PR comment marker; give each call in one run its own (one per plan role, for example)'
+        default: 'infracost'
+        type: string
+      runs-on:
+        description: >-
+          Runner label. Default: Blacksmith x64. Use ubuntu-latest in repos
+          without the Blacksmith GitHub App (otherwise the job waits for a
+          runner until GitHub cancels it). x64 or arm64.
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      timeout-minutes:
+        description: 'Job timeout. Keep it under the plan role session (1 h by default), or raise the role MaxSessionDuration'
+        default: 45
+        type: number
       actions-ref:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the composites
           from. Pin this to the SAME SHA you pinned cost-diff-tofu.yml to, so
-          the whole workflow is immutable.
+          the whole workflow is immutable; the default main floats (#282).
         default: 'main'
         type: string
     secrets:
@@ -64,64 +79,121 @@ on:
         description: 'diffTotalMonthlyCost'
         value: ${{ jobs.cost.outputs.monthly-diff }}
       gate:
-        description: 'comment-only, passed or failed'
+        description: 'comment-only, passed or failed; empty when nothing was priced or the gate could not decide'
         value: ${{ jobs.cost.outputs.gate }}
 
 # No permissions block: a reusable workflow inherits the caller job's granted
 # permissions. The caller grants `id-token: write` (OIDC), `contents: read`
 # and `pull-requests: write` for the comment. See README.
+#
+# Trust model: `tofu init` and `tofu plan` run the PR's modules and providers
+# in this job, so code from the PR can reach every later step (it can write
+# $GITHUB_ENV or the composite files). Treat INFRACOST_API_KEY and the comment
+# token as visible to PR authors, and keep the plan role read-only with the
+# data-plane denies in docs/oidc-trust-policies.md.
 jobs:
   cost:
     name: Infracost
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    # A newer push supersedes the running estimate for the same call.
+    concurrency:
+      group: ${{ github.workflow }}-${{ inputs.artifact-name }}-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
     outputs:
       monthly-diff: ${{ steps.diff.outputs.monthly-diff }}
       gate: ${{ steps.diff.outputs.gate }}
     steps:
-      - name: Checkout head
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0  # Terramate change detection needs the base commit
+      # Fork and Dependabot PRs get no secrets and no OIDC token, so they skip
+      # with a notice instead of failing at the role assumption.
+      - name: Check the event
+        id: event
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT}" != pull_request ]; then
+            echo "::error title=infracost::cost-diff-tofu.yml runs on pull_request events only (got ${EVENT})"
+            exit 1
+          fi
+          if [ "${HEAD_REPO}" != "${REPO}" ] || [ "${ACTOR}" = "dependabot[bot]" ]; then
+            echo "::notice title=infracost::no secrets or OIDC token for this pull request (fork or Dependabot); skipped"
+            echo "run=false" >> "${GITHUB_OUTPUT}"
+          else
+            echo "run=true" >> "${GITHUB_OUTPUT}"
+          fi
 
-      - name: Checkout base
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Checkout head
+        if: steps.event.outputs.run == 'true'
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          path: .cost-base
           persist-credentials: false
+          fetch-depth: 0  # base worktree and Terramate change detection need the base commit
 
       # Load the composite actions at the caller-pinned ref into a fixed path,
-      # then invoke them locally. Keeps the action reference immutable (no
-      # mutable cross-repo @main) while honouring the repo's SHA-pin policy.
+      # then invoke them locally. Immutable only when the caller pins
+      # actions-ref to a SHA. Sparse, so no fixture joins the caller's stacks.
       - name: Checkout sparkgeo composite actions
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        if: steps.event.outputs.run == 'true'
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           repository: sparkgeo/github-actions
           ref: ${{ inputs.actions-ref }}
           path: .sparkgeo-github-actions
+          sparse-checkout: .github/actions
           persist-credentials: false
 
+      # A worktree outside GITHUB_WORKSPACE, so the base tree never shows up
+      # as untracked files in the head checkout.
+      - name: Check out the base ref
+        if: steps.event.outputs.run == 'true'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_DIR: ${{ runner.temp }}/cost-base
+        run: git worktree add --detach "${BASE_DIR}" "${BASE_SHA}"
+
       - name: Assume the plan role
+        if: steps.event.outputs.run == 'true'
         uses: ./.sparkgeo-github-actions/.github/actions/aws-oidc-auth
         with:
           role-arn: ${{ inputs.role-arn }}
           aws-region: ${{ inputs.aws-region }}
 
       - name: Setup OpenTofu
-        uses: opentofu/setup-opentofu@847eaa4afeb791b06daa46e8eafa8b1b68d7cfb4  # v2.0.1
+        if: steps.event.outputs.run == 'true'
+        uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4  # v2.0.2
         with:
           tofu_version: ${{ inputs.tofu-version }}
           tofu_wrapper: false
 
+      # Same install as the terramate-opentofu-setup composite (arch-aware,
+      # checksum-verified); terramate-action always downloads the x86_64 build.
       - name: Setup Terramate
-        if: inputs.use-terramate
-        uses: terramate-io/terramate-action@c5a1375801a3fac44d29fc7e0ebb3757ea0db3e0  # v3.0.0
-        with:
-          version: ${{ inputs.terramate-version }}
+        if: steps.event.outputs.run == 'true' && inputs.use-terramate
+        env:
+          TERRAMATE_VERSION: ${{ inputs.terramate-version }}
+        run: |
+          set -euo pipefail
+          case "${RUNNER_ARCH}" in X64) ARCH=x86_64 ;; ARM64) ARCH=arm64 ;; *) echo "::error::unsupported runner architecture ${RUNNER_ARCH}"; exit 1 ;; esac
+          VERSION="${TERRAMATE_VERSION#v}"
+          TMP="$(mktemp -d)"
+          BASE="https://github.com/terramate-io/terramate/releases/download/v${VERSION}"
+          TARBALL="terramate_${VERSION}_linux_${ARCH}.tar.gz"
+          curl -sSfL --retry 3 -o "${TMP}/${TARBALL}" "${BASE}/${TARBALL}"
+          curl -sSfL --retry 3 -o "${TMP}/checksums.txt" "${BASE}/checksums.txt"
+          ( cd "${TMP}" && grep " ${TARBALL}\$" checksums.txt | sha256sum -c - )
+          tar -xzf "${TMP}/${TARBALL}" -C "${TMP}" terramate
+          if [ -w /usr/local/bin ]; then install "${TMP}/terramate" /usr/local/bin/terramate
+          else sudo install "${TMP}/terramate" /usr/local/bin/terramate; fi
+          rm -rf "${TMP}"
+          terramate --version
 
       - name: List stacks
         id: stacks
+        if: steps.event.outputs.run == 'true'
         env:
           USE_TERRAMATE: ${{ inputs.use-terramate }}
           DIRECTORY: ${{ inputs.directory }}
@@ -143,30 +215,45 @@ jobs:
             echo "stacks:"; cat "${STACKS}"
           fi
 
+      # A stack deleted by the PR is planned on the base ref only, so its
+      # removal does not show in the diff (known limit, see README).
       - name: Plan base and head
+        id: plan
         if: steps.stacks.outputs.any == 'true'
         env:
           STACKS: ${{ steps.stacks.outputs.stacks }}
           PLANS: ${{ runner.temp }}/plans
+          BASE_DIR: ${{ runner.temp }}/cost-base
         run: |
           set -euo pipefail
-          bash .sparkgeo-github-actions/.github/actions/infracost/plan.sh "${GITHUB_WORKSPACE}/.cost-base" "${STACKS}" "${PLANS}/base"
-          bash .sparkgeo-github-actions/.github/actions/infracost/plan.sh "${GITHUB_WORKSPACE}" "${STACKS}" "${PLANS}/head"
+          plan=.sparkgeo-github-actions/.github/actions/infracost/plan.sh
+          bash "${plan}" "${BASE_DIR}" "${STACKS}" "${PLANS}/base"
+          bash "${plan}" "${GITHUB_WORKSPACE}" "${STACKS}" "${PLANS}/head"
+          # No base plan at all (every stack is new): diff the head plan alone.
+          # No head plan at all (every stack was removed): nothing to diff.
+          echo "base-plans=$(find "${PLANS}/base" -name plan.json 2> /dev/null | wc -l)" >> "${GITHUB_OUTPUT}"
+          echo "head-plans=$(find "${PLANS}/head" -name plan.json 2> /dev/null | wc -l)" >> "${GITHUB_OUTPUT}"
+
+      # Pricing needs no AWS access: clear the session for the steps below.
+      - name: Drop the plan role credentials
+        if: always() && steps.event.outputs.run == 'true'
+        run: |
+          for v in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN; do echo "${v}=" >> "${GITHUB_ENV}"; done
 
       - name: Breakdown on the base ref
-        if: steps.stacks.outputs.any == 'true'
+        if: steps.plan.outputs.base-plans != '' && steps.plan.outputs.base-plans != '0' && steps.plan.outputs.head-plans != '0'
         uses: ./.sparkgeo-github-actions/.github/actions/infracost
         with:
           mode: breakdown
           api-key: ${{ secrets.INFRACOST_API_KEY }}
           stacks-file: ${{ steps.stacks.outputs.stacks }}
           plans-dir: ${{ runner.temp }}/plans/base
-          usage-file: .cost-base/${{ inputs.usage-file }}
+          usage-file: ${{ inputs.usage-file != '' && format('{0}/cost-base/{1}', runner.temp, inputs.usage-file) || '' }}
           out-file: ${{ runner.temp }}/infracost-base.json
 
       - name: Diff on the head ref
         id: diff
-        if: steps.stacks.outputs.any == 'true'
+        if: steps.plan.outcome == 'success' && steps.plan.outputs.head-plans != '0'
         uses: ./.sparkgeo-github-actions/.github/actions/infracost
         with:
           mode: diff
@@ -174,19 +261,34 @@ jobs:
           stacks-file: ${{ steps.stacks.outputs.stacks }}
           plans-dir: ${{ runner.temp }}/plans/head
           usage-file: ${{ inputs.usage-file }}
-          compare-to: ${{ runner.temp }}/infracost-base.json
-          out-file: ${{ runner.temp }}/infracost-diff.json
+          compare-to: ${{ steps.plan.outputs.base-plans != '0' && format('{0}/infracost-base.json', runner.temp) || '' }}
+          out-file: ${{ runner.temp }}/infracost-${{ inputs.artifact-name }}.json
           max-monthly-increase: ${{ inputs.max-monthly-increase }}
           max-percent-increase: ${{ inputs.max-percent-increase }}
 
+      # Runs after a failed plan or diff too, so the comment never keeps stale
+      # numbers. A failed comment does not fail the cost gate.
       - name: Update the PR comment
-        if: >-
-          always() && steps.stacks.outputs.any == 'true' && github.event_name == 'pull_request'
-          && github.event.pull_request.head.repo.full_name == github.repository
+        if: ${{ !cancelled() && steps.stacks.outputs.any == 'true' }}
+        continue-on-error: true
         uses: ./.sparkgeo-github-actions/.github/actions/infracost
         with:
           mode: comment
-          out-file: ${{ runner.temp }}/infracost-diff.json
+          marker: ${{ inputs.artifact-name }}
+          note: ${{ steps.plan.outputs.head-plans == '0' && 'Every changed stack was removed; removals are not priced (see the README)' || '' }}
+          out-file: ${{ runner.temp }}/infracost-${{ inputs.artifact-name }}.json
+          pull-request: ${{ github.event.pull_request.number }}
+
+      # No stack changed any more: edit an earlier estimate, never post a new one.
+      - name: Clear an earlier PR comment
+        if: steps.stacks.outputs.any == 'false'
+        continue-on-error: true
+        uses: ./.sparkgeo-github-actions/.github/actions/infracost
+        with:
+          mode: comment
+          marker: ${{ inputs.artifact-name }}
+          note: 'No changed stacks; nothing to price'
+          update-only: 'true'
           pull-request: ${{ github.event.pull_request.number }}
 
       # Plan JSON carries every planned value, sensitive ones included, so it
@@ -196,17 +298,17 @@ jobs:
         env:
           PLANS: ${{ runner.temp }}/plans
         run: |
-          [ -d "${PLANS}" ] && find "${PLANS:?}" -type f -delete
+          [ ! -d "${PLANS}" ] || find "${PLANS:?}" -type f -delete
           echo "plans removed"
 
       - name: Upload Infracost JSON
-        if: always() && steps.stacks.outputs.any == 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        if: ${{ !cancelled() && steps.stacks.outputs.any == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: infracost
+          name: ${{ inputs.artifact-name }}
           path: |
             ${{ runner.temp }}/infracost-base.json
-            ${{ runner.temp }}/infracost-diff.json
-            ${{ runner.temp }}/infracost-diff-gate.md
+            ${{ runner.temp }}/infracost-${{ inputs.artifact-name }}.json
+            ${{ runner.temp }}/infracost-${{ inputs.artifact-name }}-gate.md
           retention-days: 14
           if-no-files-found: ignore

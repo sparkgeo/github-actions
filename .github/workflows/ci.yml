@@ -908,20 +908,49 @@ jobs:
       - name: Gate and config fixtures
         run: tests/infracost/run.sh
 
-      # Install smoke only: pricing needs INFRACOST_API_KEY and a plan. The
-      # comment step exits 2 on the empty PR number after the install passed.
-      - name: Composite install (no API key)
-        id: smoke
+      # Install smoke only: pricing needs INFRACOST_API_KEY and a plan.
+      - name: Composite install (x64)
+        uses: ./.github/actions/infracost
+        with:
+          mode: install
+
+      # The api-key guard: breakdown without a key must stop before pricing.
+      - name: Breakdown without an API key
+        id: nokey
         continue-on-error: true
         uses: ./.github/actions/infracost
         with:
-          mode: comment
-          pull-request: ""
+          mode: breakdown
+          stacks-file: tests/infracost/fixtures/increase.json
+          plans-dir: ${{ runner.temp }}
 
-      - name: Installed binary
+      - name: Check the guard failed
+        env:
+          OUTCOME: ${{ steps.nokey.outcome }}
         run: |
+          [ "${OUTCOME}" = failure ] || { echo "::error title=infracost::breakdown without api-key must fail, got ${OUTCOME}"; exit 1; }
           [ -x "${RUNNER_TEMP}/infracost" ] || { echo "::error title=infracost::binary not installed"; exit 1; }
-          "${RUNNER_TEMP}/infracost" --version
+
+  # The arm64 asset of the same install (the x64 one runs in Cost Gate).
+  infracost-arm64:
+    name: Infracost install (arm64)
+    runs-on: blacksmith-2vcpu-ubuntu-2404-arm
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/infracost
+        with:
+          mode: install
 
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
@@ -1323,6 +1352,8 @@ jobs:
     with:
       actions-ref: ${{ github.event.pull_request.head.sha }}
       comment-summary-in-pr: never
+      # Same exemption as the dependency-review job above.
+      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu
 
   # Verify Terramate and OpenTofu are installed correctly.
   # Terramate stack steps are no-ops in this repo (no stacks defined).

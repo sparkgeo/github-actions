@@ -1,21 +1,23 @@
 name: "Infracost"
 description: |
   Cost estimates for OpenTofu plans with a pinned, checksum-verified Infracost
-  binary (issues #89, #91). Three modes over plan JSON files listed per stack:
-  breakdown (price one ref to a JSON file), diff (price the other ref against
-  that file, then apply the cost gate from gate.py) and comment (render the
-  diff as a GitHub comment with the gate line appended and keep one updating
-  PR comment). Needs INFRACOST_API_KEY for breakdown and diff; update checks
-  and Infracost Cloud uploads are off.
+  binary (issues #89, #91), x64 or arm64. Modes over plan JSON files listed per
+  stack: install (binary only), breakdown (price one ref to a JSON file), diff
+  (price the other ref against that file, or the plan's own changes when
+  compare-to is empty, then apply the cost gate from gate.py) and comment
+  (render the diff as a GitHub comment with the gate line appended and keep
+  one updating PR comment; when the diff or the gate did not finish, the
+  comment says so instead of keeping stale numbers). Needs INFRACOST_API_KEY
+  for breakdown and diff; update checks and Infracost Cloud uploads are off.
 
   Required permissions on the calling job: contents: read, plus
   pull-requests: write for comment mode.
 inputs:
   version:
     description: "Infracost release to install (no leading 'v'), verified against its .sha256 file."
-    default: "0.10.46"
+    default: "0.10.54"
   mode:
-    description: "breakdown, diff or comment."
+    description: "install, breakdown, diff or comment."
     required: true
   api-key:
     description: "Infracost API key (breakdown and diff)."
@@ -30,11 +32,11 @@ inputs:
     description: "Path to infracost-usage.yml; empty or missing skips usage estimates."
     default: ""
   compare-to:
-    description: "Breakdown JSON of the base ref (diff)."
+    description: "Breakdown JSON of the base ref (diff). Empty prices the plan's own changes, for stacks that do not exist on the base ref."
     default: ""
   out-file:
-    description: "Where breakdown and diff write their JSON; what comment reads."
-    default: ${{ runner.temp }}/infracost.json
+    description: "Where breakdown and diff write their JSON; what comment reads. Default: $RUNNER_TEMP/infracost.json."
+    default: ""
   max-monthly-increase:
     description: "USD; the diff fails above this monthly increase (0 disables)."
     default: "0"
@@ -47,6 +49,15 @@ inputs:
   github-token:
     description: "Token for comment mode."
     default: ${{ github.token }}
+  marker:
+    description: "Comment mode: first line of the PR comment is <!-- marker -->; give each call in one run its own."
+    default: "infracost"
+  note:
+    description: "Comment mode: post this text instead of the estimate (for example, no stacks changed)."
+    default: ""
+  update-only:
+    description: "Comment mode: only edit an existing comment, never post a new one."
+    default: "false"
 outputs:
   monthly-diff:
     description: "diffTotalMonthlyCost (diff)."
@@ -58,27 +69,37 @@ outputs:
     description: "Increase as a percent of the base total, or n/a (diff)."
     value: ${{ steps.gate.outputs.percent-change }}
   gate:
-    description: "comment-only, passed or failed (diff)."
+    description: "comment-only, passed or failed (diff); empty when the gate could not decide."
     value: ${{ steps.gate.outputs.gate }}
+  gate-file:
+    description: "Markdown gate line written by diff mode (<out-file without .json>-gate.md); comment mode reads the same path."
+    value: ${{ steps.gate.outputs.gate-file }}
 runs:
   using: "composite"
   steps:
     - name: Install infracost
       shell: bash
       env:
+        MODE: ${{ inputs.mode }}
         INFRACOST_VERSION: ${{ inputs.version }}
       run: |
         set -euo pipefail
-        [ -x "${RUNNER_TEMP}/infracost" ] && exit 0
+        case "${MODE}" in install|breakdown|diff|comment) ;; *) echo "::error title=infracost::mode must be install, breakdown, diff or comment, not '${MODE}'"; exit 2 ;; esac
+        # Always download and verify: in cost-diff-tofu.yml, PR code (tofu plan)
+        # runs between calls and could leave its own file at this path.
+        # RUNNER_ARCH is set by the runner (X64, ARM64); asset names differ per tool.
+        case "${RUNNER_ARCH}" in X64) ARCH=amd64 ;; ARM64) ARCH=arm64 ;; *) echo "::error::unsupported runner architecture ${RUNNER_ARCH}"; exit 1 ;; esac
         TMP="$(mktemp -d)"
+        TARBALL="infracost-linux-${ARCH}.tar.gz"
         BASE="https://github.com/infracost/infracost/releases/download/v${INFRACOST_VERSION}"
-        curl -sSfL -o "${TMP}/infracost-linux-amd64.tar.gz" "${BASE}/infracost-linux-amd64.tar.gz"
-        curl -sSfL -o "${TMP}/infracost-linux-amd64.tar.gz.sha256" "${BASE}/infracost-linux-amd64.tar.gz.sha256"
+        curl -sSfL --retry 3 -o "${TMP}/${TARBALL}" "${BASE}/${TARBALL}"
+        curl -sSfL --retry 3 -o "${TMP}/${TARBALL}.sha256" "${BASE}/${TARBALL}.sha256"
         # Verify the downloaded archive against the published checksum before use.
-        ( cd "${TMP}" && sha256sum -c infracost-linux-amd64.tar.gz.sha256 )
-        tar -xzf "${TMP}/infracost-linux-amd64.tar.gz" -C "${TMP}"
+        ( cd "${TMP}" && sha256sum -c "${TARBALL}.sha256" )
+        tar -xzf "${TMP}/${TARBALL}" -C "${TMP}"
         # Installed to RUNNER_TEMP and invoked by absolute path; avoids GITHUB_PATH.
-        install "${TMP}/infracost-linux-amd64" "${RUNNER_TEMP}/infracost"
+        install "${TMP}/infracost-linux-${ARCH}" "${RUNNER_TEMP}/infracost"
+        rm -rf "${TMP}"
         "${RUNNER_TEMP}/infracost" --version
 
     - name: Price the plans
@@ -96,6 +117,7 @@ runs:
         INFRACOST_ENABLE_CLOUD: "false"
       run: |
         set -euo pipefail
+        OUT="${OUT:-${RUNNER_TEMP}/infracost.json}"
         [ -n "${INFRACOST_API_KEY}" ] || { echo "::error title=infracost::api-key is required for ${MODE}"; exit 2; }
         usage=""
         if [ -n "${USAGE}" ] && [ -f "${USAGE}" ]; then usage="$(cd "$(dirname "${USAGE}")" && pwd)/$(basename "${USAGE}")"; fi
@@ -103,6 +125,9 @@ runs:
         bash "${GITHUB_ACTION_PATH}/mkconfig.sh" "${STACKS}" "${PLANS}" "${usage}" > "${CONFIG}"
         if [ "${MODE}" = "breakdown" ]; then
           "${RUNNER_TEMP}/infracost" breakdown --config-file "${CONFIG}" --format json --out-file "${OUT}"
+        elif [ -z "${COMPARE_TO}" ]; then
+          # No base breakdown (every stack is new on this ref): the plan's own changes are the diff.
+          "${RUNNER_TEMP}/infracost" diff --config-file "${CONFIG}" --format json --out-file "${OUT}"
         else
           [ -f "${COMPARE_TO}" ] || { echo "::error title=infracost::compare-to ${COMPARE_TO} not found"; exit 2; }
           "${RUNNER_TEMP}/infracost" diff --config-file "${CONFIG}" --compare-to "${COMPARE_TO}" --format json --out-file "${OUT}"
@@ -119,10 +144,14 @@ runs:
         MAX_PERCENT: ${{ inputs.max-percent-increase }}
       run: |
         set -euo pipefail
+        OUT="${OUT:-${RUNNER_TEMP}/infracost.json}"
+        echo "gate-file=${OUT%.json}-gate.md" >> "${GITHUB_OUTPUT}"
         python3 -I "${GITHUB_ACTION_PATH}/gate.py" --json "${OUT}" --snippet "${OUT%.json}-gate.md" \
           --max-monthly-increase "${MAX_MONTHLY}" --max-percent-increase "${MAX_PERCENT}" --usage-file "${USAGE}"
 
-    # One comment per PR, found by its marker and edited in place.
+    # One comment per PR, found by its marker (the first line) among this
+    # token's own comments and edited in place, as dr-check-tofu.yml does; a
+    # user comment carrying the marker is never touched.
     - name: Comment on the pull request
       if: inputs.mode == 'comment'
       shell: bash
@@ -131,23 +160,37 @@ runs:
         PR: ${{ inputs.pull-request }}
         GH_TOKEN: ${{ inputs.github-token }}
         REPO: ${{ github.repository }}
+        SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        MARKER: ${{ inputs.marker }}
+        NOTE: ${{ inputs.note }}
+        UPDATE_ONLY: ${{ inputs.update-only }}
         INFRACOST_SKIP_UPDATE_CHECK: "true"
       run: |
         set -euo pipefail
+        OUT="${OUT:-${RUNNER_TEMP}/infracost.json}"
         [ -n "${PR}" ] || { echo "::error title=infracost::pull-request is required for comment mode"; exit 2; }
-        [ -f "${OUT}" ] || { echo "::error title=infracost::${OUT} not found; run diff first"; exit 2; }
         body="${RUNNER_TEMP}/infracost-comment.md"
+        gate="${OUT%.json}-gate.md"  # same path as the gate-file output of diff mode
+        first="<!-- ${MARKER} -->"
         {
-          echo "<!-- infracost -->"
-          "${RUNNER_TEMP}/infracost" output --format github-comment --path "${OUT}" --show-skipped
-          echo
-          if [ -f "${OUT%.json}-gate.md" ]; then cat "${OUT%.json}-gate.md"; fi
+          echo "${first}"
+          if [ -n "${NOTE}" ]; then
+            echo "${NOTE} (${SHA})"
+          elif [ -f "${OUT}" ]; then
+            "${RUNNER_TEMP}/infracost" output --format github-comment --path "${OUT}" --show-skipped
+            echo
+            if [ -f "${gate}" ]; then cat "${gate}"
+            else echo "Cost gate: could not decide for ${SHA}; see the job log. Earlier estimates on this pull request no longer apply."; fi
+          else
+            echo "Cost estimate unavailable for ${SHA}: planning or pricing failed; see the job log. Earlier estimates on this pull request no longer apply."
+          fi
         } > "${body}"
         existing="$(gh api --paginate "repos/${REPO}/issues/${PR}/comments" \
-          --jq '[.[] | select(.body | startswith("<!-- infracost -->")) | .id] | first // empty')"
+          --jq '.[] | select(.user.login == "github-actions[bot]") | [.id, (.body | split("\n") | .[0])] | @tsv' \
+          | awk -F '\t' -v m="${first}" '$2 == m { print $1; exit }')"
         payload="$(jq -n --rawfile r "${body}" '{body: $r}')"
         if [ -n "${existing}" ]; then
           echo "${payload}" | gh api -X PATCH "repos/${REPO}/issues/comments/${existing}" --input - > /dev/null
-        else
+        elif [ "${UPDATE_ONLY}" != "true" ]; then
           echo "${payload}" | gh api -X POST "repos/${REPO}/issues/${PR}/comments" --input - > /dev/null
         fi

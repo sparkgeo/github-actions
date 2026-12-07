@@ -7,6 +7,7 @@
 set -euo pipefail
 
 STACKS="$1"; PLANS="$2"; USAGE="${3:-}"
+q() { jq -Rn --arg s "$1" '$s'; }
 echo 'version: "0.1"'
 echo 'projects:'
 count=0
@@ -17,9 +18,10 @@ while IFS= read -r stack; do
     echo "::notice title=infracost::${stack} has no plan under ${PLANS}; skipped" >&2
     continue
   fi
-  echo "  - path: ${plan}"
-  echo "    name: ${stack}"
-  [ -n "${USAGE}" ] && echo "    usage_file: ${USAGE}"
+  # JSON strings are valid YAML scalars, so a name with ':' or '#' stays one value.
+  echo "  - path: $(q "${plan}")"
+  echo "    name: $(q "${stack}")"
+  [ -z "${USAGE}" ] || echo "    usage_file: $(q "${USAGE}")"
   count=$((count + 1))
 done < "${STACKS}"
 if [ "${count}" -eq 0 ]; then
