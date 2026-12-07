@@ -429,6 +429,106 @@ jobs:
       fail-on-severity: none
       sarif-upload: false
 
+  # Package the source tree the way a release would, so the provenance jobs
+  # below have a real file subject to attest. Those jobs need the OIDC token,
+  # which fork PRs and Dependabot runs do not get, so the whole chain is gated
+  # here and skipped through `needs`. Push to main still runs it.
+  release-assets:
+    name: Release Assets
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    if: >-
+      github.actor != 'dependabot[bot]' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Archive source
+        run: |
+          set -euo pipefail
+          mkdir -p assets
+          git archive --format=tar.gz --prefix=github-actions/ -o assets/source.tar.gz HEAD
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release-assets
+          path: assets/
+          if-no-files-found: error
+
+  # Dogfood the build-provenance reusable workflow: SLSA provenance for the
+  # source archive plus an SBOM attestation from the sbom job's x64 SBOM. Each run stores
+  # two attestations against this repository.
+  # Skipped through `needs` when release-assets is gated off (fork PRs,
+  # Dependabot): do not add always() here or below, or those runs fail
+  # without an OIDC token.
+  provenance:
+    name: Build Provenance
+    needs: [release-assets, sbom]
+    permissions:
+      contents: read
+      id-token: write      # Sigstore keyless signing
+      attestations: write  # store the attestation against this repo
+    uses: ./.github/workflows/build-provenance.yml
+    with:
+      subject-artifact: release-assets
+      subject-path: subjects/source.tar.gz
+      sbom-artifact: sbom-x64
+      sbom-file: sbom.cyclonedx.json
+
+  # Verify the attestations just produced, the way a deploy workflow would.
+  provenance-verify:
+    name: Build Provenance Verify
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    needs: provenance
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: release-assets
+          path: subjects
+
+      - name: Verify provenance and SBOM attestations
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNER: ${{ github.repository }}/.github/workflows/build-provenance.yml
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh attestation verify subjects/source.tar.gz --repo "${REPO}" --signer-workflow "${SIGNER}"
+          gh attestation verify subjects/source.tar.gz --repo "${REPO}" --signer-workflow "${SIGNER}" \
+            --predicate-type https://cyclonedx.org/bom
+          # Pin the ref, and the calling workflow: --signer-workflow names only build-provenance.yml.
+          callers=$(gh attestation verify subjects/source.tar.gz --repo "${REPO}" --signer-workflow "${SIGNER}" \
+            --source-ref "${GITHUB_REF}" \
+            --format json --jq '.[].verificationResult.signature.certificate.buildConfigURI')
+          if ! grep -qx "https://github.com/${REPO}/.github/workflows/ci.yml@${GITHUB_REF}" <<< "${callers}"; then
+            echo "::error title=provenance::no attestation from ci.yml at ${GITHUB_REF}"; exit 1
+          fi
+          # The gate must also reject: a changed file, and another signer workflow.
+          cp subjects/source.tar.gz tampered.tar.gz && printf 'x' >> tampered.tar.gz
+          if gh attestation verify tampered.tar.gz --repo "${REPO}" --signer-workflow "${SIGNER}"; then
+            echo "::error title=provenance::a modified archive passed verification"; exit 1
+          fi
+          if gh attestation verify subjects/source.tar.gz --repo "${REPO}" --signer-workflow "${REPO}/.github/workflows/ci.yml"; then
+            echo "::error title=provenance::verification passed with the wrong signer workflow"; exit 1
+          fi
+
   # Security-scan workflow and action YAML files with zizmor.
   zizmor:
     name: Zizmor
