@@ -886,9 +886,9 @@ jobs:
           CONFTEST: ${{ runner.temp }}/conftest
         run: tests/k8s-policy/run.sh
 
-  # Cost gate (#91): gate.py against sample Infracost JSON. The composite's
-  # breakdown and diff modes need INFRACOST_API_KEY and run in consuming
-  # repos through cost-diff-tofu.yml (#89).
+  # Cost gate (#91): gate.py against sample Infracost JSON. The infracost
+  # composite and cost-diff-tofu.yml that run it in consuming repos with
+  # INFRACOST_API_KEY land in #171 (issue #89).
   cost-gate:
     name: Cost Gate
     runs-on: blacksmith-2vcpu-ubuntu-2404
