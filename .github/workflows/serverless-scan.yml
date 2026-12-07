@@ -1,0 +1,228 @@
+name: Serverless Scan
+
+# Reusable PR gate for serverless stacks (issue #183, plan Step 17 Standard):
+# scans Lambda deployment packages and layers for known vulnerabilities with
+# trivy, runs the curated checkov checks plus the SPK_SLS_* custom policies
+# from policies/serverless (own role, no wildcard grants, declared log group
+# with retention, dead-letter queue, no secrets or plaintext environment),
+# and flags a role shared by more than one function in CloudFormation, SAM
+# and CDK templates (JSON or YAML).
+#
+# Deliberately does NOT use step-security/harden-runner: this workflow runs in
+# the caller's context and may be consumed by private repos where third-party
+# CI telemetry is not acceptable. Hosts reached: github.com (checkout, checkov
+# and trivy releases), and the registries trivy pulls its vulnerability
+# databases from (mirror.gcr.io, then ghcr.io and
+# pkg-containers.githubusercontent.com). checkov runs with no API key and
+# --skip-download, so it sends nothing (docs/approved-actions.md).
+
+on:
+  workflow_call:
+    inputs:
+      directory:
+        description: 'Directory holding the IaC (Terraform/OpenTofu, or CloudFormation and SAM templates)'
+        default: '.'
+        type: string
+      framework:
+        description: 'checkov framework: terraform, or cloudformation for SAM, CloudFormation and cdk.out templates'
+        default: 'terraform'
+        type: string
+      template-path:
+        description: 'JSON template file or directory for the shared-role check (cdk.out, sam build output); empty skips it'
+        default: ''
+        type: string
+      package-glob:
+        description: >-
+          Comma-separated globs of deployment packages and layers to scan. A
+          matched zip is unpacked; a matched directory (CDK asset folders,
+          sam build output) is scanned as it is; other files are ignored.
+        default: 'dist/*.zip,.serverless/*.zip,cdk.out/asset.*,.aws-sam/build/*'
+        type: string
+      fail-on-severity:
+        description: 'Lowest package vulnerability severity that fails the job: critical, high, medium, low, or none'
+        default: 'critical'
+        type: string
+      policy-fail-on-severity:
+        description: 'Lowest checkov finding severity that fails the job (docs/gate-policy.md)'
+        default: 'high'
+        type: string
+      require-per-function-role:
+        description: 'Fail on a function without a declared role (SPK_SLS_1) or on a role shared by several functions'
+        default: true
+        type: boolean
+      require-log-retention:
+        description: 'Fail on a function without a declared log group (SPK_SLS_3) or a log group without retention (CKV_AWS_66)'
+        default: true
+        type: boolean
+      trivy-version:
+        description: 'trivy release to install (no leading v). Set trivy-sha256 with it.'
+        default: '0.75.0'
+        type: string
+      trivy-sha256:
+        description: 'sha256 of trivy_<version>_Linux-64bit.tar.gz; empty uses the trivy composite default, which matches its default version'
+        default: ''
+        type: string
+      sarif-upload:
+        description: 'Upload checkov and trivy SARIF to the Security tab (needs security-events: write)'
+        default: true
+        type: boolean
+      runs-on:
+        description: >-
+          Runner label. Default: Blacksmith x64. Use ubuntu-latest in repos
+          without the Blacksmith GitHub App (otherwise the job waits for a
+          runner until GitHub cancels it). x64 only: checkov and the trivy
+          download here are x64 binaries.
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      actions-ref:
+        description: >-
+          Ref or commit SHA of sparkgeo/github-actions to load the checkov
+          composite and policies/serverless from. Pin this to the SAME SHA you
+          pinned serverless-scan.yml to, so the whole workflow is immutable.
+        default: 'main'
+        type: string
+    outputs:
+      package-vulnerabilities:
+        description: 'Vulnerabilities of any severity in the deployment packages; empty when no package matched package-glob'
+        value: ${{ jobs.scan.outputs.package-vulnerabilities }}
+      package-max-severity:
+        description: 'Highest package finding as critical, high, medium, low or none (docs/gate-policy.md); empty when no package matched'
+        value: ${{ jobs.scan.outputs.package-max-severity }}
+      policy-findings:
+        description: 'Failed checkov checks of any severity (checkov without an API key rates every finding high)'
+        value: ${{ jobs.scan.outputs.policy-findings }}
+      shared-roles:
+        description: 'Roles referenced by more than one function, counted even when require-per-function-role is false; empty when template-path is empty'
+        value: ${{ jobs.scan.outputs.shared-roles }}
+
+# No permissions block: a reusable workflow inherits the caller job's granted
+# permissions. The caller grants `contents: read` and adds
+# `security-events: write` only when it wants SARIF upload. See README.
+jobs:
+  scan:
+    name: Serverless
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 30
+    outputs:
+      package-vulnerabilities: ${{ steps.packages.outputs.vulnerabilities }}
+      package-max-severity: ${{ steps.packages.outputs.max-severity }}
+      policy-findings: ${{ steps.policies.outputs.failed-count }}
+      shared-roles: ${{ steps.roles.outputs.shared-roles }}
+    steps:
+      - name: Checkout repository under test
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      # Load the composite action and the policy pack at the caller-pinned ref
+      # into a fixed path, then invoke locally. Keeps the action reference
+      # immutable (no mutable cross-repo @main) while honouring the SHA policy.
+      - name: Checkout checkov composite action and policies
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          persist-credentials: false
+
+      - name: Collect deployment packages
+        id: collect
+        shell: bash
+        env:
+          GLOBS: ${{ inputs.package-glob }}
+        run: |
+          set -euo pipefail
+          shopt -s globstar nullglob
+          DEST="${RUNNER_TEMP}/packages"; mkdir -p "${DEST}"
+          # File names come from the repository under test: escape them in
+          # workflow commands.
+          esc() { local v="${1//%/%25}"; v="${v//$'\r'/%0D}"; printf '%s' "${v//$'\n'/%0A}"; }
+          n=0
+          IFS=',' read -ra patterns <<< "${GLOBS}"
+          for pat in "${patterns[@]}"; do
+            pat="$(echo "${pat}" | tr -d ' ')"
+            for src in ${pat}; do
+              name="$(echo "${src}" | tr '/' '_' | sed 's/\.zip$//')"
+              [ -e "${DEST}/${name}" ] && continue  # matched by an earlier glob
+              if [ -d "${src}" ]; then
+                cp -R "${src}" "${DEST}/${name}"
+              elif [ -f "${src}" ] && [[ "${src}" == *.zip ]]; then
+                mkdir -p "${DEST}/${name}"
+                # unzip exits 1 on warnings with the files extracted; 2 and up is a failure.
+                rc=0; unzip -q -o "${src}" -d "${DEST}/${name}" || rc=$?
+                if [ "${rc}" -gt 1 ]; then
+                  rm -rf "${DEST:?}/${name}"
+                  echo "::warning title=serverless-scan::$(esc "${src}") could not be unpacked (unzip exit ${rc}); skipped"
+                  continue
+                fi
+              else
+                continue
+              fi
+              n=$((n + 1)); echo "$(esc "${src}") -> $(esc "${DEST}/${name}")"
+            done
+          done
+          echo "packages=${n}" >> "${GITHUB_OUTPUT}"
+          echo "dir=${DEST}" >> "${GITHUB_OUTPUT}"
+          [ "${n}" -gt 0 ] || echo "::notice title=serverless-scan::no deployment package matched ${GLOBS}; build the stack before this job, or set package-glob"
+
+      - name: Scan packages and layers (trivy)
+        id: packages
+        if: steps.collect.outputs.packages != '0'
+        uses: ./.sparkgeo-github-actions/.github/actions/trivy
+        with:
+          target: ${{ steps.collect.outputs.dir }}
+          version: ${{ inputs.trivy-version }}
+          version-sha256: ${{ inputs.trivy-sha256 || 'c6e65abddb348e25f10549df887045629cf28cc72453cd1c63acb717316b3f3f' }}
+          fail-on-severity: ${{ inputs.fail-on-severity }}
+          sarif-upload: ${{ inputs.sarif-upload && 'true' || 'false' }}
+          sarif-category: serverless-packages
+
+      - name: Resolve policy checks
+        id: cfg
+        shell: bash
+        env:
+          ROLE: ${{ inputs.require-per-function-role }}
+          LOGS: ${{ inputs.require-log-retention }}
+        run: |
+          set -euo pipefail
+          dir=".sparkgeo-github-actions/policies/serverless"
+          # Built-in ids from checks.txt, custom ids from the policy files (as
+          # dr-check-tofu.yml does). The two toggles drop the checks they own.
+          checks="$(grep -oE '^CKV[A-Z0-9_]*' "${dir}/checks.txt" | paste -sd, -)"
+          custom="$(grep -hoE '(id: |ID = )"SPK_SLS_[0-9]+"' "${dir}"/*.yaml "${dir}"/*.py | grep -oE 'SPK_SLS_[0-9]+' | sort -u | paste -sd, -)"
+          { [ -n "${checks}" ] && [ -n "${custom}" ]; } || { echo "::error title=serverless-scan::no checks found under ${dir}"; exit 1; }
+          drop=(-e none)
+          [ "${ROLE}" = "true" ] || drop+=(-e SPK_SLS_1)
+          [ "${LOGS}" = "true" ] || drop+=(-e SPK_SLS_3 -e CKV_AWS_66)
+          checks="$(tr , '\n' <<< "${checks},${custom}" | grep -vxF "${drop[@]}" | paste -sd, -)"
+          echo "policies=${dir}" >> "${GITHUB_OUTPUT}"
+          echo "checks=${checks}" >> "${GITHUB_OUTPUT}"
+          echo "checks: ${checks}"
+
+      # Run even when the package gate failed, so one run reports both.
+      - name: Policy checks (checkov)
+        id: policies
+        if: ${{ !cancelled() }}
+        uses: ./.sparkgeo-github-actions/.github/actions/checkov
+        with:
+          directory: ${{ inputs.directory }}
+          frameworks: ${{ inputs.framework }}
+          checks: ${{ steps.cfg.outputs.checks }}
+          external-checks-dir: ${{ steps.cfg.outputs.policies }}
+          fail-on-severity: ${{ inputs.policy-fail-on-severity }}
+          sarif-upload: ${{ inputs.sarif-upload && 'true' || 'false' }}
+          # Own category, so iac-scan.yml's checkov upload for the same directory does not replace it.
+          sarif-category: checkov-serverless-${{ inputs.directory }}
+
+      - name: Shared roles across functions
+        id: roles
+        if: always() && inputs.template-path != ''
+        shell: bash
+        env:
+          TEMPLATE: ${{ inputs.template-path }}
+          ROLE: ${{ inputs.require-per-function-role }}
+        run: |
+          set -euo pipefail
+          args=(--template "${TEMPLATE}")
+          [ "${ROLE}" = "true" ] && args+=(--fail)
+          python3 -I .sparkgeo-github-actions/.github/actions/checkov/serverless-roles.py "${args[@]}"

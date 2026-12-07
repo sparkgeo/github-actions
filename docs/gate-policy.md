@@ -57,7 +57,7 @@ control *what counts as a finding*, not how severe it is:
 
 Tools with a native threshold (`actions/dependency-review-action`, tflint) get
 the canonical value translated inside their composite. Tools with no native
-gate (osv-scanner, grype; trivy when added) hand their findings file to
+gate (osv-scanner, grype, trivy) hand their findings file to
 the shared `severity-gate` gate, which emits one annotation per affected
 package (titled with the scanner's name) and applies the table above. The
 `severity-gate` composite also exposes `max-score`, `max-severity` and
@@ -78,6 +78,15 @@ on any of its advisories (GitHub advisories carry one), at the threshold the
 label names: `CRITICAL` 9.0, `HIGH` 7.0, `MODERATE`/`MEDIUM` 4.0, `LOW` 0.1. A
 group with neither scores 0, and its warning says to review it by hand. A
 findings file the gate cannot read fails the job rather than passing it.
+
+A trivy-json finding (the `trivy` composite, used by `serverless-scan.yml`)
+scores its highest CVSS v3 or v4 base score from any source trivy reports,
+else its `Severity` label at the same thresholds (`UNKNOWN` scores 0 and asks
+for review). Findings are grouped per package, version and package type.
+
+`serverless-scan.yml` has two thresholds: `fail-on-severity` for the package
+scan (this table) and `policy-fail-on-severity` for its checkov policy checks,
+which use checkov's own severity mapping (see the `checkov` composite).
 
 | Workflow / composite | Native gate | How the vocabulary is applied |
 |---|---|---|

@@ -346,6 +346,123 @@ jobs:
           n="$(jq '[.. | objects | select(has("code_block"))] | length' "${json}")"
           [ "${n}" = "0" ] || { echo "::error title=dr-check::${n} code_block fields left in the artefact"; exit 1; }
 
+  # Serverless policy pack (#183): checkov over the Terraform and CloudFormation
+  # fixtures, the shared-role script and the trivy package scan through the
+  # test script, then the composite on the Terraform fail fixture.
+  serverless-scan:
+    name: Serverless Scan
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      # Same parsing as serverless-scan.yml, so a new id is tested once added.
+      - name: Resolve policy checks
+        id: ids
+        run: |
+          set -euo pipefail
+          dir=policies/serverless
+          checks="$(grep -oE '^CKV[A-Z0-9_]*' "${dir}/checks.txt" | paste -sd, -)"
+          custom="$(grep -hoE '(id: |ID = )"SPK_SLS_[0-9]+"' "${dir}"/*.yaml "${dir}"/*.py | grep -oE 'SPK_SLS_[0-9]+' | sort -u | paste -sd, -)"
+          echo "checks=${checks},${custom}" >> "${GITHUB_OUTPUT}"
+
+      - name: Install checkov through the composite (Terraform pass fixture, zero findings)
+        id: pass
+        uses: ./.github/actions/checkov
+        with:
+          directory: tests/serverless-scan/fixtures/terraform/pass
+          frameworks: terraform
+          checks: ${{ steps.ids.outputs.checks }}
+          external-checks-dir: policies/serverless
+          include-passed: "true"
+          sarif-upload: "false"
+
+      # Installs trivy (pinned sha256) for run.sh and checks the composite
+      # finds the vendored idna 2.7 in the unpacked layer fixture.
+      - name: trivy composite on the package fixture (advisory)
+        id: trivy
+        uses: ./.github/actions/trivy
+        with:
+          target: tests/serverless-scan/fixtures/package
+          fail-on-severity: none
+          sarif-upload: "false"
+
+      - name: Policy pack, shared-role script and package scan fixtures
+        env:
+          CHECKOV: ${{ runner.temp }}/checkov
+          TRIVY: ${{ runner.temp }}/trivy
+        run: tests/serverless-scan/run.sh
+
+      - name: Composite on the Terraform fail fixture (advisory)
+        id: failing
+        uses: ./.github/actions/checkov
+        with:
+          directory: tests/serverless-scan/fixtures/terraform/fail
+          frameworks: terraform
+          checks: ${{ steps.ids.outputs.checks }}
+          external-checks-dir: policies/serverless
+          fail-on-severity: none
+          sarif-upload: "false"
+
+      - name: Outcomes
+        env:
+          PASS_FAILED: ${{ steps.pass.outputs.failed-count }}
+          FAIL_FAILED: ${{ steps.failing.outputs.failed-count }}
+          TRIVY_FOUND: ${{ steps.trivy.outputs.vulnerabilities }}
+          TRIVY_MAX: ${{ steps.trivy.outputs.max-severity }}
+        run: |
+          [ "${PASS_FAILED}" = "0" ] || { echo "::error title=serverless-scan::pass fixture had ${PASS_FAILED} findings"; exit 1; }
+          [ "${FAIL_FAILED}" = "12" ] || { echo "::error title=serverless-scan::expected 12 findings on the fail fixture, got ${FAIL_FAILED}"; exit 1; }
+          { [ "${TRIVY_FOUND:-0}" -gt 0 ] && [ "${TRIVY_MAX}" != "none" ]; } || { echo "::error title=serverless-scan::trivy composite: ${TRIVY_FOUND} findings, max '${TRIVY_MAX}' (want idna 2.7 findings)"; exit 1; }
+
+  # Call serverless-scan.yml end to end on the CloudFormation pass fixture and
+  # the unpacked layer fixture (a directory, as cdk.out/asset.* would be).
+  serverless-scan-workflow:
+    name: Serverless Scan (workflow)
+    uses: ./.github/workflows/serverless-scan.yml
+    permissions:
+      contents: read
+    with:
+      directory: tests/serverless-scan/fixtures/cloudformation/pass
+      framework: cloudformation
+      template-path: tests/serverless-scan/fixtures/cloudformation/pass
+      package-glob: tests/serverless-scan/fixtures/package,tests/serverless-scan/fixtures/no-such-*.zip
+      fail-on-severity: none
+      sarif-upload: false
+      actions-ref: ${{ github.event.pull_request.head.sha }}
+
+  serverless-scan-workflow-verify:
+    name: Serverless Scan (workflow outputs)
+    needs: serverless-scan-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Package findings reported, pass fixture clean
+        env:
+          VULNS: ${{ needs.serverless-scan-workflow.outputs.package-vulnerabilities }}
+          MAX: ${{ needs.serverless-scan-workflow.outputs.package-max-severity }}
+          POLICY: ${{ needs.serverless-scan-workflow.outputs.policy-findings }}
+          SHARED: ${{ needs.serverless-scan-workflow.outputs.shared-roles }}
+        run: |
+          { [ "${VULNS:-0}" -gt 0 ] && [ -n "${MAX}" ] && [ "${MAX}" != "none" ]; } || { echo "::error title=serverless-scan::package scan: '${VULNS}' findings, max '${MAX}' (want the idna 2.7 findings)"; exit 1; }
+          [ "${POLICY}" = "0" ] || { echo "::error title=serverless-scan::pass fixture had '${POLICY}' policy findings"; exit 1; }
+          [ "${SHARED}" = "0" ] || { echo "::error title=serverless-scan::pass fixture had '${SHARED}' shared roles"; exit 1; }
+
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
   # is its exit code, which needs continue-on-error + if:always; those are
