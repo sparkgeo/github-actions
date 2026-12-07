@@ -465,28 +465,31 @@ jobs:
 `fail-on-severity` maps to CVSS: `critical` ≥ 9.0, `high` ≥ 7.0, `medium` ≥ 4.0, `low` ≥ 0.1, `none` never fails. Same vocabulary on every scanner in this repo: [docs/gate-policy.md](docs/gate-policy.md). An advisory group with no CVSS score is scored from a severity label on any of its advisories (GitHub advisories carry one), at the threshold the label names: `CRITICAL` 9.0, `HIGH` 7.0, `MODERATE` 4.0, `LOW` 0.1. A group with neither (for example a `GO-*` advisory with no GitHub alias) cannot be gated by severity: its warning says to review it by hand. On a private repo with no GitHub Code Security license, set `sarif-upload: false` (findings still appear as job annotations and in the log).
 ### SBOM Generate (syft)
 
-The build-stage inventory. [syft](https://github.com/anchore/syft) scans a source directory (lockfiles, vendored packages) or a container image reference and writes one SBOM per format: `sbom/sbom.cyclonedx.json` and `sbom/sbom.spdx.json`. The workflow uploads the directory as a workflow artefact (`sbom` by default) on every run and, on a `release` event, attaches the files to that release as assets. Feed the artefact to the grype gate (`sbom-scan.yml`, issue #63) so the inventory that is published is the one that was scanned.
+The build-stage inventory. [syft](https://github.com/anchore/syft) scans a source directory (lockfiles, vendored packages) or a container image reference and writes one SBOM per format: `sbom/sbom.cyclonedx.json` and `sbom/sbom.spdx.json`. The workflow uploads the directory as a workflow artefact (`sbom` by default) on every run and, on a `release` event, attaches the files to that release as assets. The planned grype gate (issue #63) will scan this artefact, so the inventory that is published is the one that was scanned.
 
 ```yaml
 # .github/workflows/release.yml
 on:
   release:
     types: [published]
-  pull_request:
 
 jobs:
   sbom:
     uses: sparkgeo/github-actions/.github/workflows/sbom-generate.yml@<SHA>
     permissions:
-      contents: write   # read is enough when attach-to-release is false
+      contents: write   # attach the SBOM to the release
     with:
       actions-ref: <SHA>
-      target: ghcr.io/sparkgeo/app@sha256:...   # or a directory; default '.'
+      target: .                                 # or a public image reference
       formats: cyclonedx-json,spdx-json         # default
       attach-to-release: true                   # default; only acts on release events
 ```
 
-For an image target the runner pulls from the registry directly; log in first (`docker/login-action`) for private registries. Scanning a directory needs no credentials. Package counts per file are written to the job summary.
+On `pull_request` (or any non-release trigger) call it from a separate job with `contents: read`: the artefact is still uploaded and nothing is attached. Each call in one release needs its own `artifact-name`, because the release assets are named `<artifact-name>.cyclonedx.json` and `<artifact-name>.spdx.json`.
+
+For an image target the runner pulls from the registry directly. `sbom-generate.yml` runs in its own job, so a login in your workflow does not reach it: it scans directories and public images only. For a private image, run the `syft` composite in your own job after `docker login` (or set `SYFT_REGISTRY_AUTH_*` in that job). Scanning a directory needs no credentials. Package counts per file are written to the job summary.
+
+The attach job runs on `release` events only. A release created with `GITHUB_TOKEN` (release-please, semantic-release, `gh release create` in a workflow) does not start `release` workflows, so nothing is attached; the artefact is still uploaded on whatever trigger called the workflow.
 
 ## Consuming repo CI setup
 

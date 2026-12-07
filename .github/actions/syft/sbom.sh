@@ -26,7 +26,10 @@ done
 
 mkdir -p "${OUTPUT_DIR}"
 echo "Generating SBOM for ${TARGET} (${FORMATS})"
-"${SYFT}" scan "${TARGET}" --quiet "${ARGS[@]}"
+# sbom-generate.yml checks this repo out under .sparkgeo-github-actions in the
+# caller's workspace; its test fixtures must not land in the caller's SBOM.
+# Relative to a directory target; matches nothing in an image.
+"${SYFT}" scan "${TARGET}" --quiet --exclude './.sparkgeo-github-actions/**' "${ARGS[@]}"
 
 {
   echo "### SBOM (syft)"
@@ -38,8 +41,9 @@ echo "Generating SBOM for ${TARGET} (${FORMATS})"
   for file in "${FILES[@]}"; do
     case "${file}" in
       # Count packages only: syft also lists the scanned files/root as entries.
-      sbom.cyclonedx.json) n="$(jq '[.components[] | select(.type != "file")] | length' "${OUTPUT_DIR}/${file}")" ;;
-      sbom.spdx.json)      n="$(jq '[.packages[] | select(.SPDXID | startswith("SPDXRef-Package-"))] | length' "${OUTPUT_DIR}/${file}")" ;;
+      # An empty scan has no .components key in CycloneDX.
+      sbom.cyclonedx.json) n="$(jq '[(.components // [])[] | select(.type != "file")] | length' "${OUTPUT_DIR}/${file}")" ;;
+      sbom.spdx.json)      n="$(jq '[(.packages // [])[] | select(.SPDXID | startswith("SPDXRef-Package-"))] | length' "${OUTPUT_DIR}/${file}")" ;;
     esac
     echo "| ${file} | ${n} |"
   done

@@ -360,6 +360,20 @@ jobs:
           path: ${{ steps.sbom.outputs.sbom-dir }}/
           if-no-files-found: error
 
+  # The reusable workflow as consumers call it: nested checkout of this repo
+  # at the PR head, local composite path, artefact upload. No release upload.
+  sbom-generate:
+    name: SBOM Generate
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/sbom-generate.yml
+    with:
+      actions-ref: ${{ github.event.pull_request.head.sha }}
+      target: tests/syft/fixtures/app
+      artifact-name: sbom-generate
+      attach-to-release: false
+
   # Security-scan workflow and action YAML files with zizmor.
   zizmor:
     name: Zizmor
