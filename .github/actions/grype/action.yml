@@ -1,0 +1,121 @@
+name: "Grype SBOM Scan"
+description: |
+  Matches an SBOM produced by the syft composite against the grype
+  vulnerability database and gates on severity. Scanning the SBOM rather
+  than the artefact means the inventory that is published is the one that
+  was checked.
+
+  Installs a pinned, checksum-verified grype binary (x64 or arm64); grype
+  pulls its database on first run. Writes JSON and SARIF results to
+  RUNNER_TEMP, uploads the SARIF to the Security tab when sarif-upload is
+  true, then hands the JSON to the shared severity-gate (format grype-json):
+  one annotation per affected package, an error at or above
+  fail-on-severity (which fails the step), else a warning.
+
+  fail-on-severity uses the vocabulary in docs/gate-policy.md, the same as
+  dep-scan-app.yml: a match scores its highest CVSS base score, or grype's
+  severity label when it has none.
+
+  grype reads ignore rules from .grype.yaml in the working directory (the
+  caller's checkout); suppress false positives there.
+
+  Required permissions on calling job: contents: read, plus
+  security-events: write when sarif-upload is true.
+inputs:
+  version:
+    description: "grype version to install (no leading 'v')."
+    default: "0.122.1"
+  sbom:
+    description: "Path to the SBOM file to scan (CycloneDX or SPDX JSON from the syft composite)."
+    default: "sbom/sbom.cyclonedx.json"
+  fail-on-severity:
+    description: "Minimum severity that fails the step: critical, high, medium, low, or none (report only). See docs/gate-policy.md."
+    default: "critical"
+  only-fixed:
+    description: "Ignore matches that have no fix available yet."
+    default: "false"
+  sarif-upload:
+    description: "Upload SARIF results to the GitHub Security tab (needs security-events: write)."
+    default: "true"
+  sarif-category:
+    description: "SARIF category. Give each grype scan in one repo its own, or later uploads replace earlier ones."
+    default: "grype"
+outputs:
+  max-score:
+    description: "Highest score among the matches (0 when there are none)."
+    value: ${{ steps.gate.outputs.max-score }}
+  max-severity:
+    description: "max-score as a severity: critical, high, medium, low or none."
+    value: ${{ steps.gate.outputs.max-severity }}
+runs:
+  using: "composite"
+  steps:
+    - name: Install grype
+      shell: bash
+      env:
+        GRYPE_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        TMP="$(mktemp -d)"
+        BASE="https://github.com/anchore/grype/releases/download/v${GRYPE_VERSION}"
+        # RUNNER_ARCH is set by the runner (X64, ARM64); asset names differ per tool.
+        case "${RUNNER_ARCH}" in X64) ARCH=amd64 ;; ARM64) ARCH=arm64 ;; *) echo "::error::unsupported runner architecture ${RUNNER_ARCH}"; exit 1 ;; esac
+        TARBALL="grype_${GRYPE_VERSION}_linux_${ARCH}.tar.gz"
+        curl -sSfL --retry 3 --max-time 120 -o "${TMP}/${TARBALL}" "${BASE}/${TARBALL}"
+        curl -sSfL --retry 3 --max-time 120 -o "${TMP}/checksums.txt" "${BASE}/grype_${GRYPE_VERSION}_checksums.txt"
+        # Verify the downloaded binary against the published checksum before use.
+        ( cd "${TMP}" && grep " ${TARBALL}\$" checksums.txt | sha256sum -c - )
+        tar -xzf "${TMP}/${TARBALL}" -C "${TMP}" grype
+        # Install to RUNNER_TEMP and invoke by absolute path; avoids GITHUB_PATH.
+        install "${TMP}/grype" "${RUNNER_TEMP}/grype"
+
+    - name: Scan SBOM
+      id: scan
+      shell: bash
+      env:
+        SBOM: ${{ inputs.sbom }}
+        ONLY_FIXED: ${{ inputs.only-fixed }}
+        GRYPE_CHECK_FOR_APP_UPDATE: "false"
+      run: |
+        set -euo pipefail
+        if [ ! -f "${SBOM}" ]; then
+          echo "::error title=grype::SBOM file not found: ${SBOM}"
+          exit 2
+        fi
+        RESULTS="${RUNNER_TEMP}/grype.json"
+        SARIF="${RUNNER_TEMP}/grype.sarif"
+        rm -f "${RESULTS}" "${SARIF}"
+        ARGS=(--quiet -o "json=${RESULTS}" -o "sarif=${SARIF}")
+        if [ "${ONLY_FIXED}" = "true" ]; then
+          ARGS+=(--only-fixed)
+        fi
+        # The gate decides pass/fail. grype exits 2 when a fail-on-severity in the
+        # caller's .grype.yaml trips; it has still written its results then.
+        rc=0
+        "${RUNNER_TEMP}/grype" "sbom:${SBOM}" "${ARGS[@]}" || rc=$?
+        if [ "${rc}" -ne 0 ] && { [ "${rc}" -ne 2 ] || [ ! -s "${RESULTS}" ] || [ ! -s "${SARIF}" ]; }; then
+          echo "::error title=grype::grype failed (exit ${rc})"
+          exit "${rc}"
+        fi
+        echo "results=${RESULTS}" >> "${GITHUB_OUTPUT}"
+        echo "sarif=${SARIF}" >> "${GITHUB_OUTPUT}"
+
+    - name: Upload SARIF to GitHub Security tab
+      if: ${{ inputs.sarif-upload != 'false' }}
+      uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
+      with:
+        sarif_file: ${{ steps.scan.outputs.sarif }}
+        category: ${{ inputs.sarif-category }}
+
+    # Annotate and gate even when the SARIF upload failed.
+    - name: Enforce gate
+      id: gate
+      if: ${{ !cancelled() && steps.scan.outcome == 'success' }}
+      shell: bash
+      env:
+        FINDINGS_FILE: ${{ steps.scan.outputs.results }}
+        FORMAT: grype-json
+        FAIL_ON: ${{ inputs.fail-on-severity }}
+        TOOL: grype
+      # Shared gate, by path so it stays at this action's ref (as osv-scanner does).
+      run: bash "${GITHUB_ACTION_PATH}/../severity-gate/gate.sh"

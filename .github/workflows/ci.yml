@@ -374,6 +374,61 @@ jobs:
       artifact-name: sbom-generate
       attach-to-release: false
 
+  # Run the grype composite end to end on each SBOM from the sbom job. The
+  # gate is tested on recorded results in the severity-gate job; here it
+  # reports only (none), so a new advisory in the live database cannot turn
+  # every PR red.
+  sbom-scan:
+    name: SBOM Scan (${{ matrix.arch }})
+    needs: sbom
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, runner: blacksmith-2vcpu-ubuntu-2404}
+          - {arch: arm64, runner: blacksmith-2vcpu-ubuntu-2404-arm}
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      security-events: write  # SARIF upload to the Security tab
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Download SBOM artefact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: sbom-${{ matrix.arch }}
+          path: ${{ runner.temp }}/sbom
+
+      - uses: ./.github/actions/grype
+        with:
+          sbom: ${{ runner.temp }}/sbom/sbom.cyclonedx.json
+          fail-on-severity: none
+          # One upload per commit and category; the arm64 leg checks the binary.
+          sarif-upload: ${{ matrix.arch == 'x64' }}
+
+  # sbom-scan.yml as consumers call it, on the artefact from sbom-generate.
+  sbom-scan-workflow:
+    name: SBOM Scan Workflow
+    if: github.event_name == 'pull_request'
+    needs: sbom-generate
+    permissions:
+      contents: read
+    uses: ./.github/workflows/sbom-scan.yml
+    with:
+      actions-ref: ${{ github.event.pull_request.head.sha }}
+      sbom-artifact: sbom-generate
+      fail-on-severity: none
+      sarif-upload: false
+
   # Security-scan workflow and action YAML files with zizmor.
   zizmor:
     name: Zizmor

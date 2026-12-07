@@ -11,7 +11,7 @@ description: |
   from the registry directly; no Docker daemon is needed. Private registries
   need a prior docker login (or SYFT_REGISTRY_AUTH_* env) in the same job.
 
-  The SBOM is the input to the planned grype gate (issue #63).
+  The SBOM is the input to the grype composite and sbom-scan.yml.
 
   Required permissions on calling job: contents: read
 inputs:
