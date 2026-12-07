@@ -98,6 +98,7 @@ which use checkov's own severity mapping (see the `checkov` composite).
 | `k8s-policy.yml` / `k8s-policy` | no (conftest `deny` / `warn` levels) | mapped in `gate.sh`: `deny` → `high`, `warn` → `medium`; `critical` blocks on denies the same as `high`. A render failure or no targets always fails |
 | `secrets-precommit.yml`, `secrets-scan.yml` | n/a | not configurable, see above |
 | `lint-app.yml` (MegaLinter), `lint-helm.yml` (kubeconform) | n/a | any error blocks; these are correctness checks, not severity-ranked findings |
+| `infracost` / `gate.py` (cost gate) | n/a | USD and percent thresholds, not severities: see [`cost-gate.md`](cost-gate.md). Unreadable or non-numeric Infracost output always fails |
 
 ## Adding a new scanner
 
