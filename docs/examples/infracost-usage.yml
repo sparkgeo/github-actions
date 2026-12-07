@@ -1,9 +1,18 @@
 # Starter infracost-usage.yml (docs/cost-gate.md, issue #91). Copy to the
 # repository root, keep only the resources the stack has, and replace the
-# values with measured or contracted figures. Keys are the OpenTofu resource
-# addresses; wildcards (aws_s3_bucket.*) apply one estimate to every match.
+# values with measured or contracted figures. Keys under resource_usage are
+# OpenTofu resource addresses (module.x.aws_s3_bucket.y for modules); [*]
+# applies one estimate to every element of a count or for_each resource
+# (aws_cloudwatch_log_group.api[*]). resource_type_default_usage sets values
+# for every resource of a type; a resource_usage entry overrides them.
 # Reference: https://www.infracost.io/docs/features/usage_based_resources/
 version: 0.1
+resource_type_default_usage:
+  # Every Lambda function without its own entry below.
+  aws_lambda_function:
+    monthly_requests: 100000
+    request_duration_ms: 100
+
 resource_usage:
   # S3: storage and request counts per bucket. Measure with CloudWatch
   # BucketSizeBytes and the S3 request metrics after a month of traffic.
@@ -32,8 +41,7 @@ resource_usage:
     monthly_read_request_units: 50000000
     storage_gb: 20
 
-  # CloudWatch log groups: ingested and stored data; archived is the retained
-  # volume beyond the first month.
+  # CloudWatch log groups: stored, ingested and Logs Insights scanned data.
   aws_cloudwatch_log_group.api:
     storage_gb: 10
     monthly_data_ingested_gb: 30

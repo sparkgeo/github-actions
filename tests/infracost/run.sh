@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016  # backticks in expected messages are literal markdown
 # Checks gate.py against sample Infracost JSON: USD and percent caps, decreases,
 # a zero base, the usage-file warning, outputs and exit codes. Needs python3.
 set -euo pipefail
@@ -51,12 +52,28 @@ grep -qF "threshold applied: max monthly increase \$200.00 (within)" "${TMP}/usd
 echo "== percent cap"
 run pct-fail "${FIX}/increase.json" --max-percent-increase 10
 [ "${rc}" -eq 1 ] || fail "pct-fail rc ${rc}"
-grep -q '^::error title=infracost::monthly increase of 15.0% exceeds the 10% cap' "${TMP}/pct-fail/log" || fail "pct-fail error: $(cat "${TMP}/pct-fail/log")"
+grep -q '^::error title=infracost::monthly increase of 15.0%25 exceeds the 10%25 cap' "${TMP}/pct-fail/log" || fail "pct-fail error: $(cat "${TMP}/pct-fail/log")"
 run pct-pass "${FIX}/increase.json" --max-percent-increase 20
 [ "${rc}" -eq 0 ] || fail "pct-pass rc ${rc}"
+[ "$(output pct-pass gate)" = "passed" ] || fail "pct-pass gate"
 run both "${FIX}/increase.json" --max-monthly-increase 200 --max-percent-increase 10
 [ "${rc}" -eq 1 ] || fail "both: percent cap must still fail"
 grep -qF "max monthly increase \$200.00 (within), max percent increase 10% (exceeded)" "${TMP}/both/snippet.md" || fail "both snippet: $(cat "${TMP}/both/snippet.md")"
+
+echo "== cap boundaries: equal passes, just over fails"
+run usd-eq "${FIX}/increase.json" --max-monthly-increase 150
+[ "${rc}" -eq 0 ] || fail "usd-eq rc ${rc}"
+grep -qF "max monthly increase \$150.00 (within)" "${TMP}/usd-eq/snippet.md" || fail "usd-eq snippet"
+run usd-over "${FIX}/increase.json" --max-monthly-increase 149.99
+[ "${rc}" -eq 1 ] || fail "usd-over rc ${rc}"
+run pct-eq "${FIX}/increase.json" --max-percent-increase 15
+[ "${rc}" -eq 0 ] || fail "pct-eq rc ${rc}"
+run pct-over "${FIX}/increase.json" --max-percent-increase 14.9
+[ "${rc}" -eq 1 ] || fail "pct-over rc ${rc}"
+
+printf '{"totalMonthlyCost":"1100.004","pastTotalMonthlyCost":"1000","diffTotalMonthlyCost":"100.004","projects":[{"name":"empty","metadata":{"errors":[{"code":106,"message":"no IaC"}]}}]}' > "${TMP}/sub-cent.json"
+run sub-cent "${TMP}/sub-cent.json" --max-monthly-increase 100 --max-percent-increase 10
+[ "${rc}" -eq 0 ] || fail "sub-cent: compared as \$100.00 and 10.0%, the values shown: rc ${rc}: $(cat "${TMP}/sub-cent/log")"
 
 echo "== decreases never fail"
 run dec "${FIX}/decrease.json" --max-monthly-increase 1 --max-percent-increase 1
@@ -70,19 +87,72 @@ run zero-pct "${FIX}/zero-base.json" --max-percent-increase 10
 [ "$(output zero-pct percent-change)" = "n/a" ] || fail "zero-base percent-change $(output zero-pct percent-change)"
 run zero-usd "${FIX}/zero-base.json" --max-monthly-increase 100
 [ "${rc}" -eq 0 ] || fail "zero-base usd rc ${rc}"
+[ "$(output zero-usd gate)" = "passed" ] || fail "zero-usd gate"
 run flat "${FIX}/no-change.json" --max-monthly-increase 1 --max-percent-increase 1
 [ "${rc}" -eq 0 ] || fail "no change rc ${rc}"
+[ "$(output flat gate)" = "passed" ] || fail "flat gate"
 
 echo "== usage file"
 run usage-ok "${FIX}/increase.json" --usage-file "${FIX}/infracost-usage.yml"
+{ [ "${rc}" -eq 0 ] && grep -q '^Cost gate:' "${TMP}/usage-ok/log"; } || fail "usage-ok rc ${rc}: $(cat "${TMP}/usage-ok/log")"
 ! grep -q '^::warning' "${TMP}/usage-ok/log" || fail "usage file present must not warn"
+! grep -qF 'usage-based' "${TMP}/usage-ok/snippet.md" || fail "usage-ok snippet must not carry the warning"
 run usage-missing "${FIX}/increase.json" --usage-file "${TMP}/nope.yml"
-grep -q '^::warning title=infracost::usage file .*nope.yml not found' "${TMP}/usage-missing/log" || fail "missing usage file warning: $(cat "${TMP}/usage-missing/log")"
+grep -q '^::warning title=infracost::usage file `.*nope.yml` not found' "${TMP}/usage-missing/log" || fail "missing usage file warning: $(cat "${TMP}/usage-missing/log")"
 run usage-none "${FIX}/no-change.json"
+{ [ "${rc}" -eq 0 ] && grep -q '^Cost gate:' "${TMP}/usage-none/log"; } || fail "usage-none rc ${rc}: $(cat "${TMP}/usage-none/log")"
 ! grep -q '^::warning' "${TMP}/usage-none/log" || fail "no usage-based resources must not warn"
 
-echo "== missing JSON exits 2"
-run missing "${TMP}/nope.json"
-[ "${rc}" -eq 2 ] || fail "missing rc ${rc}"
+echo "== a \$0 base with no change passes the percent cap"
+printf '{"totalMonthlyCost":"0","pastTotalMonthlyCost":"0","diffTotalMonthlyCost":"0"}' > "${TMP}/zero-flat.json"
+run zero-flat "${TMP}/zero-flat.json" --max-percent-increase 10
+[ "${rc}" -eq 0 ] || fail "zero-flat rc ${rc}"
+printf '{"totalMonthlyCost":"40","pastTotalMonthlyCost":null,"diffTotalMonthlyCost":"40"}' > "${TMP}/null-base.json"
+run null-base "${TMP}/null-base.json" --max-percent-increase 10
+[ "${rc}" -eq 1 ] || fail "null past base counts as \$0: rc ${rc}"
+
+echo "== empty thresholds are 0 (comment-only)"
+run empty "${FIX}/increase.json" --max-monthly-increase "" --max-percent-increase ""
+{ [ "${rc}" -eq 0 ] && [ "$(output empty gate)" = "comment-only" ]; } || fail "empty thresholds rc ${rc}: $(cat "${TMP}/empty/log")"
+
+echo "== the gate cannot decide: exit 2 with one annotation, never a pass"
+bad() {  # <name> <expected error text> <json file> [args]
+  local name="$1" want="$2"; shift 2
+  run "${name}" "$@"
+  [ "${rc}" -eq 2 ] || fail "${name} rc ${rc}: $(cat "${TMP}/${name}/log")"
+  grep -qF "::error title=infracost::${want}" "${TMP}/${name}/log" || fail "${name} error: $(cat "${TMP}/${name}/log")"
+  [ ! -s "${TMP}/${name}/out" ] || fail "${name} must write no outputs"
+}
+bad missing "Infracost JSON ${TMP}/nope.json not found" "${TMP}/nope.json"
+printf '{' > "${TMP}/truncated.json"
+bad truncated "cannot read ${TMP}/truncated.json" "${TMP}/truncated.json"
+: > "${TMP}/empty.json"
+bad empty-file "cannot read ${TMP}/empty.json" "${TMP}/empty.json"
+printf '[]' > "${TMP}/list.json"
+bad list "${TMP}/list.json is not an Infracost JSON object" "${TMP}/list.json"
+printf '{"totalMonthlyCost":"10","pastTotalMonthlyCost":"0","diffTotalMonthlyCost":null}' > "${TMP}/null-diff.json"
+bad null-diff "diffTotalMonthlyCost is null, not a number" "${TMP}/null-diff.json" --max-monthly-increase 1
+printf '{"totalMonthlyCost":"10","pastTotalMonthlyCost":"0"}' > "${TMP}/no-diff.json"
+bad no-diff "diffTotalMonthlyCost is null, not a number" "${TMP}/no-diff.json"
+printf '{"totalMonthlyCost":"10","pastTotalMonthlyCost":"0","diffTotalMonthlyCost":"lots"}' > "${TMP}/word-diff.json"
+bad word-diff 'diffTotalMonthlyCost is "lots", not a number' "${TMP}/word-diff.json"
+printf '{"totalMonthlyCost":"NaN","pastTotalMonthlyCost":"0","diffTotalMonthlyCost":"1"}' > "${TMP}/nan-total.json"
+bad nan-total "totalMonthlyCost is NaN, not a finite number" "${TMP}/nan-total.json"
+bad nan-cap "--max-percent-increase is nan, not a finite number" "${FIX}/increase.json" --max-percent-increase nan
+bad word-cap '--max-monthly-increase is "abc", not a number' "${FIX}/increase.json" --max-monthly-increase abc
+printf '{"currency":"EUR","totalMonthlyCost":"10","pastTotalMonthlyCost":"0","diffTotalMonthlyCost":"10"}' > "${TMP}/eur.json"
+bad eur 'Infracost currency is "EUR"; the caps are USD' "${TMP}/eur.json"
+printf '{"totalMonthlyCost":"10","pastTotalMonthlyCost":"10","diffTotalMonthlyCost":"0","projects":[{"name":"ok","metadata":{"errors":[{"code":106,"message":"no IaC"}]}},{"name":"infra/prod","metadata":{"errors":[{"code":101,"message":"plan failed"}]}}]}' > "${TMP}/project-error.json"
+bad project-error 'Infracost could not price 1 project(s), so the totals are incomplete; first: "infra/prod": "plan failed"' "${TMP}/project-error.json"
+bad negative-cap "--max-monthly-increase is -5; use 0 to turn the cap off" "${FIX}/increase.json" --max-monthly-increase -5
+
+echo "== annotation text is escaped"
+run escape "${FIX}/increase.json" --usage-file $'x\n::error::injected%'
+grep -qF 'usage file `x\n::error::injected%` not found' "${TMP}/escape/snippet.md" || fail "escape snippet: $(cat "${TMP}/escape/snippet.md")"
+[ "$(grep -c '^::' "${TMP}/escape/log")" -eq 1 ] || fail "escape: one annotation expected: $(cat "${TMP}/escape/log")"
+grep -qF 'usage file `x\n::error::injected%25` not found' "${TMP}/escape/log" || fail "escape encoding: $(cat "${TMP}/escape/log")"
+
+run escape-json $'nope\n::error::injected'
+{ [ "${rc}" -eq 2 ] && [ "$(grep -c '^::' "${TMP}/escape-json/log")" -eq 1 ]; } || fail "escape-json: $(cat "${TMP}/escape-json/log")"
 
 echo "all infracost gate checks passed"
