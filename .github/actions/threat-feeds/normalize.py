@@ -4,17 +4,28 @@
 Usage: normalize.py --feed <kev|epss|threatfox|feodo|urlhaus> --input FILE
                     --output FILE [--previous FILE] [--now ISO8601]
 
-Envelope: {"feed", "fetched_at", "source_url", "count", "dropped_count",
-           "skipped_count", "meta", "entries": [...]}
-Entry:    {"value", "type" (cve|ip|cidr|domain|url), "confidence" (0-100),
+Envelope: {"schema_version", "feed", "fetched_at", "source_url", "count",
+           "upstream_count", "dropped_count", "skipped_count", "meta",
+           "entries": [...]}
+Entry:    {"value", "type" (cve|ip|domain|url), "confidence" (0-100),
            "first_seen"?, "last_seen"?, "expires_at"?, "meta"?}
+
+schema_version changes only when a field is removed or changes meaning;
+new fields are additive within a version.
 
 Expiry (SecOps plan Step 27 IOC lifecycle): ip 30 days, url 60, domain 90,
 cve never. The clock runs from last_seen when the feed has it, else
-first_seen. Expired entries are dropped and counted.
+first_seen. Expired entries are dropped and counted; a feed whose entries
+have all expired publishes count 0.
 
-Exit codes: 0 ok; 1 unreadable or empty feed; 2 entry count fell by more
-than half against --previous (the mirror treats this as an upstream outage).
+Each upstream entry is checked on its own: a value that does not parse as
+its type (an IP address, an http(s) URL, a host name, a CVE id), or an
+entry with a missing or malformed field, is skipped and counted in
+skipped_count instead of failing the feed.
+
+Exit codes: 0 ok; 1 unreadable feed or no usable entries; 2 upstream entry
+count (before expiry) fell by more than half against --previous (the
+mirror treats this as an upstream outage). Nothing is written on 1 or 2.
 Standard library only; run with python3 -I.
 """
 
@@ -22,38 +33,84 @@ import argparse
 import csv
 import gzip
 import io
+import ipaddress
 import json
 import os
+import re
 import sys
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 
-EXPIRY_DAYS = {"ip": 30, "url": 60, "domain": 90, "cve": None, "cidr": 30}
+SCHEMA_VERSION = 1
 
+EXPIRY_DAYS = {"ip": 30, "url": 60, "domain": 90, "cve": None}
+
+# Public endpoints, recorded as source_url (never the Auth-Key).
 SOURCE_URLS = {
     "kev": "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
     "epss": "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz",
-    "threatfox": "https://threatfox.abuse.ch/export/json/recent/",
+    "threatfox": "https://threatfox-api.abuse.ch/api/v1/ (get_iocs, days 7)",
     "feodo": "https://feodotracker.abuse.ch/downloads/ipblocklist.json",
-    "urlhaus": "https://urlhaus.abuse.ch/downloads/csv_recent/",
+    "urlhaus": "https://urlhaus-api.abuse.ch/v2/files/exports/<Auth-Key>/recent.csv",
 }
 
 MAX_DROP_RATIO = 0.5
+
+CVE_RE = re.compile(r"CVE-\d{4}-\d{4,}")
+HOST_RE = re.compile(r"(?=.{1,253}$)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}")
+CONTROL_RE = re.compile(r"[\x00-\x20\x7f]")
 
 
 def iso(dt):
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def esc(text):
+    """Workflow-command data: % CR LF must be encoded."""
+    return str(text).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
 def parse_ts(value):
-    """Feed timestamps: 'YYYY-MM-DD', 'YYYY-MM-DD HH:MM:SS' or ISO 8601. None if absent."""
+    """Feed timestamps: 'YYYY-MM-DD', 'YYYY-MM-DD HH:MM:SS[ UTC]' or ISO 8601. None if absent or unparseable."""
     if not value:
         return None
     value = str(value).strip()
+    if value.endswith(" UTC"):
+        value = value[:-4]
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d", "%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S.%fZ"):
         try:
             return datetime.strptime(value, fmt).replace(tzinfo=timezone.utc)
         except ValueError:
             continue
+    try:
+        dt = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def clean(value, typ):
+    """The value in canonical form if it is a valid <typ>, else None."""
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if not value or (typ != "url" and CONTROL_RE.search(value)):
+        return None
+    if typ == "cve":
+        return value.upper() if CVE_RE.fullmatch(value.upper()) else None
+    if typ == "ip":
+        try:
+            return str(ipaddress.ip_address(value.strip("[]")))
+        except ValueError:
+            return None
+    if typ == "domain":
+        value = value.lower().rstrip(".")
+        return value if HOST_RE.fullmatch(value) else None
+    if typ == "url":
+        if CONTROL_RE.search(value):
+            return None
+        parts = urlsplit(value)
+        return value if parts.scheme in ("http", "https") and parts.hostname else None
     return None
 
 
@@ -66,7 +123,11 @@ def read_text(path):
 
 
 def entry(value, typ, confidence, first_seen=None, last_seen=None, meta=None):
-    e = {"value": value, "type": typ, "confidence": int(confidence)}
+    """One normalised entry, or None when the value is not a valid <typ>."""
+    value = clean(value, typ)
+    if value is None:
+        return None
+    e = {"value": value, "type": typ, "confidence": max(0, min(100, int(confidence)))}
     if first_seen:
         e["first_seen"] = iso(first_seen)
     if last_seen:
@@ -76,21 +137,34 @@ def entry(value, typ, confidence, first_seen=None, last_seen=None, meta=None):
     return e
 
 
+def collect(rows, convert):
+    """Apply convert to each upstream row; bad rows are skipped, not fatal."""
+    out, skipped = [], 0
+    for row in rows:
+        try:
+            e = convert(row)
+        except (KeyError, ValueError, TypeError, AttributeError):
+            e = None
+        if e is None:
+            skipped += 1
+        else:
+            out.append(e)
+    return out, skipped
+
+
 # --- per-feed parsers: return (entries, skipped_count, envelope_meta) -------
 
 def parse_kev(text):
     data = json.loads(text)
-    out = []
-    for v in data.get("vulnerabilities", []):
-        out.append(entry(
-            v["cveID"], "cve", 100, first_seen=parse_ts(v.get("dateAdded")),
-            meta={
-                "vendor": v.get("vendorProject"), "product": v.get("product"),
-                "name": v.get("vulnerabilityName"), "due_date": v.get("dueDate"),
-                "ransomware": v.get("knownRansomwareCampaignUse"),
-            },
-        ))
-    return out, 0, {"catalog_version": data.get("catalogVersion"), "date_released": data.get("dateReleased")}
+    out, skipped = collect(data["vulnerabilities"], lambda v: entry(
+        v["cveID"], "cve", 100, first_seen=parse_ts(v.get("dateAdded")),
+        meta={
+            "vendor": v.get("vendorProject"), "product": v.get("product"),
+            "name": v.get("vulnerabilityName"), "due_date": v.get("dueDate"),
+            "ransomware": v.get("knownRansomwareCampaignUse"),
+        },
+    ))
+    return out, skipped, {"catalog_version": data.get("catalogVersion"), "date_released": data.get("dateReleased")}
 
 
 def parse_epss(text):
@@ -103,55 +177,57 @@ def parse_epss(text):
                 meta[k.strip()] = v.strip()
             continue
         rows.append(line)
-    out = []
-    for r in csv.DictReader(io.StringIO("\n".join(rows))):
-        out.append(entry(r["cve"], "cve", 100, meta={"epss": float(r["epss"]), "percentile": float(r["percentile"])}))
-    return out, 0, {"model_version": meta.get("model_version"), "score_date": meta.get("score_date")}
+    out, skipped = collect(csv.DictReader(io.StringIO("\n".join(rows))), lambda r: entry(
+        r["cve"], "cve", 100, meta={"epss": float(r["epss"]), "percentile": float(r["percentile"])}))
+    return out, skipped, {"model_version": meta.get("model_version"), "score_date": meta.get("score_date")}
 
 
 def parse_threatfox(text):
+    """The Auth-Key API response ({"query_status", "data": [...]}) or the legacy export ({"<id>": [...]})."""
     data = json.loads(text)
-    out, skipped = [], 0
-    for iocs in data.values():
-        for i in iocs:
-            typ, value = i.get("ioc_type"), i.get("ioc_value")
-            meta = {"malware": i.get("malware"), "threat_type": i.get("threat_type"), "tags": i.get("tags")}
-            if typ == "ip:port":
-                host, _, port = value.rpartition(":")
-                typ, value = "ip", host
-                meta["port"] = int(port)
-            elif typ not in ("domain", "url"):
-                skipped += 1  # hashes: checksum-verified downloads already cover that path
-                continue
-            out.append(entry(value, typ, i.get("confidence_level", 50),
-                             first_seen=parse_ts(i.get("first_seen_utc")),
-                             last_seen=parse_ts(i.get("last_seen_utc")), meta=meta))
+    if "query_status" in data:
+        if data["query_status"] not in ("ok", "no_result"):
+            raise ValueError(f"query_status {data['query_status']}")
+        rows, k_value, k_first, k_last = data.get("data") or [], "ioc", "first_seen", "last_seen"
+    else:
+        rows = [i for iocs in data.values() for i in iocs]
+        k_value, k_first, k_last = "ioc_value", "first_seen_utc", "last_seen_utc"
+
+    def convert(i):
+        typ, value = i["ioc_type"], i[k_value]
+        meta = {"malware": i.get("malware"), "threat_type": i.get("threat_type"), "tags": i.get("tags")}
+        if typ == "ip:port":
+            host, _, port = value.rpartition(":")
+            typ, value = "ip", host
+            meta["port"] = int(port)
+        elif typ not in ("domain", "url"):
+            return None  # hashes: checksum-verified downloads already cover that path
+        return entry(value, typ, i.get("confidence_level") or 50,
+                     first_seen=parse_ts(i.get(k_first)), last_seen=parse_ts(i.get(k_last)), meta=meta)
+
+    out, skipped = collect(rows, convert)
     return out, skipped, {}
 
 
 def parse_feodo(text):
-    out = []
-    for i in json.loads(text):
-        out.append(entry(
-            i["ip_address"], "ip", 100 if i.get("status") == "online" else 50,
-            first_seen=parse_ts(i.get("first_seen")), last_seen=parse_ts(i.get("last_online")),
-            meta={"malware": i.get("malware"), "port": i.get("port"), "status": i.get("status"),
-                  "as_number": i.get("as_number"), "country": i.get("country")},
-        ))
-    return out, 0, {}
+    out, skipped = collect(json.loads(text), lambda i: entry(
+        i["ip_address"], "ip", 100 if i.get("status") == "online" else 50,
+        first_seen=parse_ts(i.get("first_seen")), last_seen=parse_ts(i.get("last_online")),
+        meta={"malware": i.get("malware"), "port": i.get("port"), "status": i.get("status"),
+              "as_number": i.get("as_number"), "country": i.get("country")},
+    ))
+    return out, skipped, {}
 
 
 def parse_urlhaus(text):
     header = ["id", "dateadded", "url", "url_status", "last_online", "threat", "tags", "urlhaus_link", "reporter"]
-    rows = [l for l in text.splitlines() if l and not l.startswith("#")]
-    out = []
-    for r in csv.DictReader(io.StringIO("\n".join(rows)), fieldnames=header):
-        out.append(entry(
-            r["url"], "url", 100 if r.get("url_status") == "online" else 50,
-            first_seen=parse_ts(r.get("dateadded")), last_seen=parse_ts(r.get("last_online")),
-            meta={"threat": r.get("threat"), "tags": r.get("tags"), "status": r.get("url_status"), "id": r.get("id")},
-        ))
-    return out, 0, {}
+    rows = [line for line in text.splitlines() if line and not line.startswith("#")]
+    out, skipped = collect(csv.DictReader(io.StringIO("\n".join(rows)), fieldnames=header), lambda r: entry(
+        r["url"], "url", 100 if r.get("url_status") == "online" else 50,
+        first_seen=parse_ts(r.get("dateadded")), last_seen=parse_ts(r.get("last_online")),
+        meta={"threat": r.get("threat"), "tags": r.get("tags"), "status": r.get("url_status"), "id": r.get("id")},
+    ))
+    return out, skipped, {}
 
 
 PARSERS = {"kev": parse_kev, "epss": parse_epss, "threatfox": parse_threatfox, "feodo": parse_feodo, "urlhaus": parse_urlhaus}
@@ -177,6 +253,19 @@ def apply_expiry(entries, now):
     return kept, dropped
 
 
+def previous_count(path, title):
+    """Upstream entry count of the previous snapshot; 0 (check skipped) when unreadable."""
+    try:
+        with open(path) as f:
+            doc = json.load(f)
+        if not isinstance(doc, dict):
+            raise ValueError(f"not an object but {type(doc).__name__}")
+        return int(doc.get("upstream_count", doc.get("count", 0)))
+    except (OSError, ValueError, TypeError) as exc:
+        print(f"::warning title={title}::previous snapshot unreadable, drop check skipped: {esc(exc)}")
+        return 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--feed", required=True, choices=sorted(PARSERS))
@@ -190,40 +279,33 @@ def main():
     title = f"threat-feeds {args.feed}"
     try:
         entries, skipped, meta = PARSERS[args.feed](read_text(args.input))
-    except Exception as exc:  # malformed upstream payload
-        print(f"::error title={title}::cannot parse {args.input}: {exc}")
+    except (OSError, EOFError, ValueError, KeyError, TypeError, AttributeError, csv.Error) as exc:
+        # malformed upstream payload (JSONDecodeError and UnicodeDecodeError are ValueErrors)
+        print(f"::error title={title}::cannot parse {esc(args.input)}: {type(exc).__name__}: {esc(exc)}")
         return 1
     if not entries:
-        print(f"::error title={title}::feed parsed to zero entries")
+        print(f"::error title={title}::feed has no usable entries ({skipped} skipped)")
         return 1
+
+    # The drop check measures upstream health, so it counts entries before expiry.
+    upstream = len(entries)
+    if args.previous:
+        prev = previous_count(args.previous, title)
+        if prev and upstream < prev * MAX_DROP_RATIO:
+            print(f"::error title={title}::upstream entry count fell from {prev} to {upstream} (more than {int(MAX_DROP_RATIO * 100)} percent); upstream outage or format change")
+            return 2
 
     entries, dropped = apply_expiry(entries, now)
     env = {
-        "feed": args.feed, "fetched_at": iso(now), "source_url": SOURCE_URLS[args.feed],
-        "count": len(entries), "dropped_count": dropped, "skipped_count": skipped,
-        "meta": meta, "entries": entries,
+        "schema_version": SCHEMA_VERSION, "feed": args.feed, "fetched_at": iso(now),
+        "source_url": SOURCE_URLS[args.feed], "count": len(entries), "upstream_count": upstream,
+        "dropped_count": dropped, "skipped_count": skipped, "meta": meta, "entries": entries,
     }
     with open(args.output, "w") as f:
         json.dump(env, f, separators=(",", ":"))
         f.write("\n")
 
-    line = f"{args.feed}: {len(entries)} entries ({dropped} expired, {skipped} skipped)"
-    summary = os.environ.get("GITHUB_STEP_SUMMARY")
-    if summary:
-        with open(summary, "a") as f:
-            f.write(f"| {args.feed} | {len(entries)} | {dropped} | {skipped} |\n")
-
-    if args.previous:
-        try:
-            with open(args.previous) as f:
-                prev = int(json.load(f).get("count", 0))
-        except (OSError, ValueError) as exc:
-            print(f"::warning title={title}::previous snapshot unreadable, drop check skipped: {exc}")
-            prev = 0
-        if prev and len(entries) < prev * MAX_DROP_RATIO:
-            print(f"::error title={title}::entry count fell from {prev} to {len(entries)} (more than {int(MAX_DROP_RATIO * 100)} percent); upstream outage or format change")
-            return 2
-    print(line)
+    print(f"{args.feed}: {len(entries)} entries ({dropped} expired, {skipped} skipped)")
     return 0
 
 

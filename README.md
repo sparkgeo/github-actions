@@ -15,7 +15,7 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | Serverless Scan | [`serverless-scan.yml`](.github/workflows/serverless-scan.yml) | `workflow_call` | Reusable serverless gate — trivy over Lambda deployment packages and layers, curated checkov checks plus the `SPK_SLS_*` custom policies (own role, no wildcard grants, declared log group with retention, dead-letter queue, no secrets in the environment), and a shared-role check over JSON and YAML templates (#183; see [`docs/serverless.md`](docs/serverless.md)) |
 | E2E | [`e2e-playwright.yml`](.github/workflows/e2e-playwright.yml) | `workflow_call` | Reusable Playwright gate — browsers and dependencies cached, optional sharding, one check annotation per failure, traces on failure, merged HTML report |
 | Cost Diff (OpenTofu) | [`cost-diff-tofu.yml`](.github/workflows/cost-diff-tofu.yml) | `workflow_call` | Reusable PR cost gate — plans changed Terramate stacks (or one OpenTofu root) on base and head with a read-only OIDC role, prices both with Infracost, keeps one updating PR comment with the diff and the cost gate line, fails above the thresholds |
-| Threat Feeds Mirror | [`threat-feeds-mirror.yml`](.github/workflows/threat-feeds-mirror.yml) | `schedule` (daily), `workflow_dispatch` | Mirrors CISA KEV, EPSS, ThreatFox, Feodo Tracker and URLhaus into one normalised, checksummed snapshot per day, published as release assets (`threat-feeds-latest` and dated tags) for the `threat-feeds` composite |
+| Threat Feeds Mirror | [`threat-feeds-mirror.yml`](.github/workflows/threat-feeds-mirror.yml) | `schedule` (daily), `workflow_dispatch` | Mirrors CISA KEV, EPSS and Feodo Tracker (plus ThreatFox and URLhaus when `ABUSECH_AUTH_KEY` is set) into one normalised, checksummed snapshot per day, published as release assets (`threat-feeds-latest` and dated tags) for the `threat-feeds` composite |
 | Secrets Pre-commit | [`secrets-precommit.yml`](.github/workflows/secrets-precommit.yml) | `workflow_call` | Reusable Gitleaks gate — call from a consuming repo's PR workflow to block secrets in CI |
 | Secrets PR Scan | [`secrets-scan.yml`](.github/workflows/secrets-scan.yml) | `workflow_call` | Reusable TruffleHog gate — verifies matched credentials are live; hard-blocks on verified secrets; uploads SARIF to the Security tab |
 | Lint Pre-commit | [`lint-precommit.yml`](.github/workflows/lint-precommit.yml) | `workflow_call` | Reusable gate that runs the consuming repo's `.pre-commit-config.yaml` hooks in CI; language-agnostic; shared across app/IaC/Helm lint stages |
@@ -72,7 +72,7 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | K8s Policy | [`k8s-policy`](.github/actions/k8s-policy/action.yml) | Renders Helm charts / Kustomize overlays and evaluates them with conftest against the bundled org policy set ([`policies/`](.github/actions/k8s-policy/policies)); error annotations + job summary per violation. Installs a checksum-verified conftest binary | `version` (default: `0.71.1`), `charts-dir` (default: `charts`), `kustomize-dir` (default: `""`), `policy-path` (default: `""`), `data-path` (default: `""`), `fail-on-severity` (default: `high`). Outputs `deny-count`, `warn-count`. x64 and arm64 |
 | Infracost | [`infracost`](.github/actions/infracost/action.yml) | Checksum-verified Infracost with `breakdown`, `diff` (plus the `gate.py` threshold gate) and `comment` modes over per-stack plan JSON; `plan.sh` and `mkconfig.sh` next to it produce the plans and the config file | `mode` (required), `api-key`, `stacks-file`, `plans-dir`, `usage-file`, `compare-to`, `out-file`, `max-monthly-increase` (default: `0`), `max-percent-increase` (default: `0`), `pull-request`, `github-token`, `version` (default: `0.10.46`) |
 | Verification Map | [`verify-map`](.github/actions/verify-map/action.yml) | Validates `verify.yml` with jsonschema, maps the changed files, checks the PR body table, writes `verify-map.json` | `map-path` (default: `verify.yml`), `high-risk-globs`, `changed-list`, `pr-body-path`, `require-table` (default: `false`), `strict-high-risk` (default: `false`), `output-path` |
-| Threat Feeds | [`threat-feeds`](.github/actions/threat-feeds/action.yml) | Downloads the daily threat-intelligence snapshot from this repo's releases, verifies `SHA256SUMS`, caches per release; exposes `feeds-dir` with one JSON per feed. GitHub is the only egress | `feeds` (default: `kev,epss,threatfox,feodo,urlhaus`), `ref` (default: `latest`), `repository` (default: `sparkgeo/github-actions`), `token` (default: `github.token`) |
+| Threat Feeds | [`threat-feeds`](.github/actions/threat-feeds/action.yml) | Downloads the daily threat-intelligence snapshot from this repo's releases, checks each file against `SHA256SUMS` and the envelope `schema_version`, warns when stale, caches per snapshot; exposes `feeds-dir` with one JSON per feed. GitHub is the only egress | `feeds` (default: `kev,epss,feodo`), `ref` (default: `latest`), `repository` (default: `sparkgeo/github-actions`), `token` (default: `github.token`), `max-age-days` (default: `3`) |
 
 ### GitHub Actionlint
 
@@ -904,39 +904,47 @@ The job sets its own concurrency group (workflow, `artifact-name`, PR number) wi
 The plan role is documented in [`docs/oidc-trust-policies.md`](docs/oidc-trust-policies.md) (read-only account access plus the state bucket and lock table). `INFRACOST_API_KEY` is an org secret (free Infracost account). Usage-based resources need an `infracost-usage.yml` at the repo root ([starter](docs/examples/infracost-usage.yml)); the comment warns when it is missing. Artefact `<artifact-name>` (default `infracost`) holds both Infracost JSONs and the gate snippet; the plan JSONs are deleted on the runner because `tofu show -json` includes sensitive values. Egress: `pricing.api.infracost.io` and `dashboard.api.infracost.io` (API key validation) besides GitHub and the cloud APIs; update checks and Infracost Cloud uploads are off.
 ### Threat Feeds (mirror and composite)
 
-Free threat-intelligence feeds consumed by CI gates (SecOps plan Step 27, parent #108): CISA KEV and FIRST EPSS (so a CVE that is being exploited is treated as Critical regardless of CVSS, #80), and the abuse.ch ThreatFox, Feodo Tracker and URLhaus exports (C2 IPs, domains and malware URLs matched against IaC, container and dependency sources, #110). The feeds are mirrored once a day by [`threat-feeds-mirror.yml`](.github/workflows/threat-feeds-mirror.yml) in this repo and consumed many times through the `threat-feeds` composite, so consuming jobs reach only GitHub, there are no upstream rate limits, and every snapshot is a dated record of what CI knew.
+Free threat-intelligence feeds consumed by CI gates (SecOps plan Step 27, parent #108): CISA KEV and FIRST EPSS (so a CVE that is being exploited is treated as Critical regardless of CVSS, #80), and the abuse.ch Feodo Tracker, ThreatFox and URLhaus feeds (C2 IPs, domains and malware URLs matched against IaC, container and dependency sources, #110). The feeds are mirrored once a day by [`threat-feeds-mirror.yml`](.github/workflows/threat-feeds-mirror.yml) in this repo and consumed many times through the `threat-feeds` composite, so consuming jobs reach only GitHub, there are no upstream rate limits, and every snapshot is a dated record of what CI knew.
 
 ```yaml
       - id: feeds
         uses: sparkgeo/github-actions/.github/actions/threat-feeds@<SHA>
         with:
-          feeds: kev,epss        # default: all five
+          feeds: kev,epss        # default: kev,epss,feodo
           ref: latest            # or a date: 2026-10-07
+          max-age-days: 3        # warn when a requested feed is older
       - run: jq '.count' "${FEEDS_DIR}/kev.json"
         env:
           FEEDS_DIR: ${{ steps.feeds.outputs.feeds-dir }}
 ```
 
-**Snapshot layout.** Each release (`threat-feeds-YYYY-MM-DD`, plus the rolling `threat-feeds-latest`, 90 dated tags retained) carries `kev.json`, `epss.json`, `threatfox.json`, `feodo.json`, `urlhaus.json` and `SHA256SUMS`. Every file has the same envelope:
+**abuse.ch Auth-Key.** Since 2026-10-21 abuse.ch serves ThreatFox and URLhaus only with an Auth-Key. The mirror fetches them only when the `ABUSECH_AUTH_KEY` repository secret is set (ThreatFox through its `get_iocs` API, URLhaus through the authenticated `recent.csv` export); without it they are skipped with a notice and are not published, so the composite's default is `kev,epss,feodo`. Get a key at [auth.abuse.ch](https://auth.abuse.ch/). Before you set the secret, check that the abuse.ch terms allow the data to be republished as public release assets in this repo; the free tier is for non-commercial use. The authenticated URLhaus export is assumed to keep the legacy CSV columns, so the first run with a key is the first real test of that parser.
+
+**Snapshot layout.** Each release (`threat-feeds-YYYY-MM-DD`, 90 dated tags retained, plus the permanent `threat-feeds-latest`, whose assets are replaced in place every day) carries one `<feed>.json` per published feed and `SHA256SUMS`. Every file has the same envelope:
 
 ```json
-{"feed": "threatfox", "fetched_at": "2026-10-07T05:17:40Z", "source_url": "https://threatfox.abuse.ch/export/json/recent/",
- "count": 7358, "dropped_count": 12, "skipped_count": 1190, "meta": {},
+{"schema_version": 1, "feed": "threatfox", "fetched_at": "2026-10-07T05:17:40Z",
+ "source_url": "https://threatfox-api.abuse.ch/api/v1/ (get_iocs, days 7)",
+ "count": 7358, "upstream_count": 7370, "dropped_count": 12, "skipped_count": 1190, "meta": {},
  "entries": [{"value": "203.0.113.10", "type": "ip", "confidence": 75,
               "first_seen": "2026-10-01T08:00:00Z", "last_seen": "2026-10-06T09:00:00Z",
-              "expires_at": "2026-11-05T09:00:00Z", "meta": {"malware": "Cobalt Strike", "port": 4444}}]}
+              "expires_at": "2026-11-05T09:00:00Z", "meta": {"malware": "win.cobalt_strike", "port": 4444}}]}
 ```
 
 | Field | Meaning |
 |---|---|
-| `type` | `cve`, `ip`, `cidr`, `domain` or `url`. ThreatFox `ip:port` becomes `ip` with `meta.port`; hash indicators are skipped (checksum-verified downloads already cover that path) and counted in `skipped_count` |
-| `confidence` | 0–100. ThreatFox's own `confidence_level`; 100 for KEV, EPSS and online Feodo/URLhaus entries, 50 for offline ones |
+| `schema_version` | `1`. It changes only when a field is removed or changes meaning; new fields are additive. The composite fails on a version it does not know, so a consumer pinned to an older composite SHA never reads a changed format silently |
+| `upstream_count` | Valid entries before expiry; the day-over-day drop check compares this. `count` is what remains after expiry |
+| `type` | `cve`, `ip`, `domain` or `url`. Each value is checked against its type (an IP address, an http(s) URL with a host, a host name, a CVE id); entries that fail, or have a missing or malformed field, are skipped and counted in `skipped_count`. ThreatFox `ip:port` becomes `ip` with `meta.port`; hash indicators are skipped (checksum-verified downloads already cover that path) |
+| `confidence` | 0–100, clamped. ThreatFox's own `confidence_level`; 100 for KEV, EPSS and online Feodo/URLhaus entries, 50 for offline ones |
 | `expires_at` | IOC lifecycle policy from the plan: `ip` 30 days, `url` 60, `domain` 90, counted from `last_seen` (else `first_seen`); `cve` never expires. Expired entries are dropped by the mirror and counted in `dropped_count` |
-| `meta` | Feed-specific extras: KEV `due_date`, `ransomware`, `vendor`, `product`; EPSS `epss`, `percentile`; abuse.ch `malware`, `threat_type`, `tags`, `status` |
+| `meta` | Feed-specific extras: KEV `due_date`, `ransomware`, `vendor`, `product`; EPSS `epss`, `percentile`; ThreatFox `malware`, `threat_type`, `tags`, `port`; Feodo `malware`, `port`, `status`, `as_number`, `country`; URLhaus `threat`, `tags`, `status`, `id` |
 
-EPSS is the whole score set (about 380,000 CVEs, 39 MB); the other four are small. The composite caches the downloaded set per release, so a job pays the download once per snapshot.
+EPSS is the whole score set (about 380,000 CVEs, 39 MB); the other feeds are small. The composite caches the downloaded set keyed on the snapshot's `SHA256SUMS`, so a job pays the download once per snapshot, and checks each requested file against its own `SHA256SUMS` line on every run, cache hit or not. That check proves the files match the release they came from; it does not prove who published the release.
 
-**Mirror failure handling.** Any fetch or parse failure, or a feed losing more than half of its entries day over day, fails the run before anything is published and opens (or comments on) a `Threat feeds mirror failed` issue. Consumers keep reading the last good `threat-feeds-latest`. Feodo Tracker's export lists only recently active C2 servers and can legitimately normalise to zero entries after expiry.
+**Mirror failure handling.** Feeds are independent. A feed whose fetch or parse fails, or whose upstream entry count falls by more than half day over day, keeps the previous snapshot's file and its old `fetched_at`; the other feeds still publish. The run then fails and opens (or comments on) a `Threat feeds mirror failed` issue that names the feeds, and the next clean run closes it. The composite warns when a requested feed's `fetched_at` is older than `max-age-days`, which also catches a schedule that stopped running. Feodo Tracker's export lists only recently active C2 servers and can legitimately normalise to `count: 0` after expiry; that is a valid snapshot, and the drop check still works because it counts entries before expiry.
+
+**Runbook.** When the tracking issue opens: read the run's step summary, which has one row per feed with its status. For a 410 or 401 from abuse.ch, check the `ABUSECH_AUTH_KEY` secret. For a drop-check failure, compare the upstream feed by hand; if the drop is real, rerun with **Actions → Threat Feeds Mirror → Run workflow** on `main` (a dispatch from any other branch is a dry run and publishes nothing). The previous snapshot stays in place until a run succeeds.
 
 **Local run.**
 
@@ -945,7 +953,7 @@ python3 -I .github/actions/threat-feeds/normalize.py --feed kev \
   --input <(curl -sSfL https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json) --output kev.json
 ```
 
-The mirror job's upstream hosts are the harden-runner `allowed-endpoints` in [`threat-feeds-mirror.yml`](.github/workflows/threat-feeds-mirror.yml); no other job may reach them. The per-job allowlist document arrives with #83 (#139). Feed terms of use, the expiry policy rationale and the MISP graduation criteria are documented in #112.
+The mirror job's upstream hosts are listed in a comment at its harden-runner step in [`threat-feeds-mirror.yml`](.github/workflows/threat-feeds-mirror.yml); no other job may reach them. The per-job allowlist document arrives with #83 (#139). Feed terms of use, the expiry policy rationale and the MISP graduation criteria are documented in #112.
 
 ## Consuming repo CI setup
 

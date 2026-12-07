@@ -1033,30 +1033,27 @@ jobs:
           [ "${FALLBACK}/${MAPPED}/${ERRORS}" = "true/0/0" ] || { echo "::error title=verify-map::outputs '${FALLBACK}/${MAPPED}/${ERRORS}' (want true/0/0)"; exit 1; }
 
   # Dogfood the threat-feeds composite against the mirror's latest snapshot
-  # (threat-feeds-mirror.yml). Until the first mirror run after merge there is
-  # no release, so the composite step is skipped with a warning rather than
-  # failing. The normaliser is checked against recorded feed samples first.
+  # (threat-feeds-mirror.yml). The normaliser and the composite's verify
+  # script are checked against fixtures first. Until the first mirror run
+  # after merge there is no release, so the composite step is skipped with a
+  # warning; any other gh error fails the job.
   threat-feeds:
     name: Threat Feeds
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
-      - name: Harden the runner (block egress)
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411  # v2.19.4
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
-          egress-policy: block
-          # Copy these hosts into docs/egress-allowlist.md when #83 (#139) lands.
-          allowed-endpoints: >
-            github.com:443
-            api.github.com:443
-            release-assets.githubusercontent.com:443
+          egress-policy: audit
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
 
-      - name: Normaliser fixtures
+      - name: Normaliser and verify fixtures
         run: tests/threat-feeds/run.sh
 
       - name: Check for a published snapshot
@@ -1064,30 +1061,39 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view threat-feeds-latest --json id >/dev/null 2>&1; then
+          if err="$(gh release view threat-feeds-latest --json id 2>&1 >/dev/null)"; then
             echo "exists=true" >> "${GITHUB_OUTPUT}"
-          else
+          elif [[ "${err}" == *"release not found"* ]]; then
             echo "exists=false" >> "${GITHUB_OUTPUT}"
             echo "::warning title=threat-feeds::no threat-feeds-latest release yet; composite not exercised"
+          else
+            echo "::error title=threat-feeds::cannot read threat-feeds-latest: ${err}"
+            exit 1
           fi
 
       - id: feeds
         if: steps.snapshot.outputs.exists == 'true'
         uses: ./.github/actions/threat-feeds
         with:
-          feeds: kev,threatfox
+          feeds: kev,epss,feodo
 
-      - name: Inspect snapshot
+      - name: Check snapshot
         if: steps.snapshot.outputs.exists == 'true'
         env:
           DIR: ${{ steps.feeds.outputs.feeds-dir }}
           TAG: ${{ steps.feeds.outputs.tag }}
+          FETCHED: ${{ steps.feeds.outputs.fetched-at }}
         run: |
           set -euo pipefail
-          echo "snapshot ${TAG}"
-          for f in kev threatfox; do
-            jq -r '"\(.feed): \(.count) entries fetched \(.fetched_at)"' "${DIR}/${f}.json"
+          [ "${TAG}" = "threat-feeds-latest" ] || { echo "::error::tag output '${TAG}'"; exit 1; }
+          [ -n "${FETCHED}" ] || { echo "::error::fetched-at output is empty"; exit 1; }
+          for f in kev epss; do
+            F="${f}" jq -e '.feed == env.F and .schema_version == 1 and .count > 0' "${DIR}/${f}.json" >/dev/null \
+              || { echo "::error::${f}.json is empty or malformed"; exit 1; }
           done
+          # Feodo may legitimately be empty once every listed C2 has expired.
+          jq -e '.feed == "feodo" and .schema_version == 1 and .count >= 0' "${DIR}/feodo.json" >/dev/null
+          echo "snapshot ${TAG}, oldest feed fetched ${FETCHED}"
 
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate

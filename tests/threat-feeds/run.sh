@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Checks normalize.py against trimmed real feed samples. Needs python3 and jq.
+# Checks normalize.py against trimmed real feed samples, and the threat-feeds
+# composite's verify.sh against a built snapshot. Needs python3, jq and sha256sum.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NORM="${HERE}/../../.github/actions/threat-feeds/normalize.py"
+VERIFY="${HERE}/../../.github/actions/threat-feeds/verify.sh"
 FIX="${HERE}/fixtures"
 NOW="2026-10-07T00:00:00Z"
 TMP="$(mktemp -d)"
@@ -13,6 +15,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 
 norm() {  # <feed> <input> [extra args]; sets rc, writes $TMP/<feed>.json
   local feed="$1" input="$2"; shift 2
+  rm -f "${TMP}/${feed}.json"
   set +e
   python3 -I "${NORM}" --feed "${feed}" --input "${input}" --output "${TMP}/${feed}.json" --now "${NOW}" "$@" > "${TMP}/log" 2>&1
   rc=$?
@@ -89,5 +92,115 @@ echo "== empty feed fails"
 echo '{"vulnerabilities": []}' > "${TMP}/empty.json"
 norm kev "${TMP}/empty.json"
 [ "${rc}" -eq 1 ] || fail "empty: expected rc 1, got ${rc}"
+
+echo "== drop check: exit 2 writes nothing"
+norm threatfox "${FIX}/threatfox.json"
+norm threatfox "${FIX}/threatfox.json" --previous "${FIX}/previous/threatfox.json"
+[ "${rc}" -eq 2 ] || fail "drop check rerun: expected rc 2, got ${rc}"
+[ ! -e "${TMP}/threatfox.json" ] || fail "drop check left an output file"
+
+echo "== drop check: exactly half passes, just under half fails (upstream count 4, before expiry)"
+jq '.upstream_count = 8' "${FIX}/previous/threatfox.json" > "${TMP}/prev.json"
+norm threatfox "${FIX}/threatfox.json" --previous "${TMP}/prev.json"
+[ "${rc}" -eq 0 ] || fail "half: expected rc 0, got ${rc}"
+[ "$(field threatfox .upstream_count)" = "4" ] || fail "upstream_count"
+jq '.upstream_count = 9' "${FIX}/previous/threatfox.json" > "${TMP}/prev.json"
+norm threatfox "${FIX}/threatfox.json" --previous "${TMP}/prev.json"
+[ "${rc}" -eq 2 ] || fail "under half: expected rc 2, got ${rc}"
+
+echo "== drop check: unusable previous files are skipped with a warning"
+for prev in 'not json' '[]' '{"count": 0}'; do
+  printf '%s' "${prev}" > "${TMP}/prev.json"
+  norm threatfox "${FIX}/threatfox.json" --previous "${TMP}/prev.json"
+  [ "${rc}" -eq 0 ] || fail "previous '${prev}': expected rc 0, got ${rc}"
+done
+printf 'not json' > "${TMP}/prev.json"
+norm threatfox "${FIX}/threatfox.json" --previous "${TMP}/prev.json"
+grep -q "^::warning title=threat-feeds threatfox::previous snapshot unreadable" "${TMP}/log" || fail "unreadable previous: missing warning"
+
+echo "== epss: gzip input"
+gzip -c "${FIX}/epss.csv" > "${TMP}/epss.csv.gz"
+norm epss "${TMP}/epss.csv.gz"
+[ "${rc}" -eq 0 ] || fail "epss gz rc ${rc}: $(cat "${TMP}/log")"
+[ "$(field epss .count)" = "5" ] || fail "epss gz count"
+
+echo "== threatfox: Auth-Key API shape, malformed rows skipped, IPv6, confidence clamped"
+cat > "${TMP}/tf-api.json" <<'JSON'
+{"query_status": "ok", "data": [
+ {"ioc": "203.0.113.10:4444", "ioc_type": "ip:port", "first_seen": "2026-10-01 08:00:00 UTC", "last_seen": "2026-10-06 09:00:00 UTC", "confidence_level": 150, "malware": "win.cobalt_strike", "threat_type": "botnet_cc", "tags": null},
+ {"ioc": "[2001:db8::1]:443", "ioc_type": "ip:port", "first_seen": "2026-10-06 08:00:00 UTC", "last_seen": null, "confidence_level": 75},
+ {"ioc": "203.0.113.11:notaport", "ioc_type": "ip:port", "first_seen": "2026-10-06 08:00:00 UTC", "confidence_level": 75},
+ {"ioc": "999.1.1.1:80", "ioc_type": "ip:port", "first_seen": "2026-10-06 08:00:00 UTC", "confidence_level": 75},
+ {"ioc": null, "ioc_type": "domain", "first_seen": "2026-10-06 08:00:00 UTC", "confidence_level": 75},
+ {"ioc": "javascript:alert(1)", "ioc_type": "url", "first_seen": "2026-10-06 08:00:00 UTC", "confidence_level": 75},
+ {"ioc": "EVIL.Example.NET.", "ioc_type": "domain", "first_seen": "2026-10-06 08:00:00 UTC", "confidence_level": 50}
+]}
+JSON
+norm threatfox "${TMP}/tf-api.json"
+[ "${rc}" -eq 0 ] || fail "threatfox api rc ${rc}: $(cat "${TMP}/log")"
+[ "$(field threatfox .count)" = "3" ] || fail "threatfox api count $(field threatfox .count)"
+[ "$(field threatfox .skipped_count)" = "4" ] || fail "threatfox api skipped_count"
+[ "$(field threatfox '[.entries[].value] | sort | join(" ")')" = "2001:db8::1 203.0.113.10 evil.example.net" ] || fail "threatfox api values"
+[ "$(field threatfox '.entries[] | select(.value == "203.0.113.10") | .confidence')" = "100" ] || fail "confidence clamp"
+[ "$(field threatfox '.entries[] | select(.value == "203.0.113.10") | .expires_at')" = "2026-11-05T09:00:00Z" ] || fail "' UTC' timestamps"
+echo '{"query_status": "illegal_auth_key", "data": null}' > "${TMP}/tf-bad.json"
+norm threatfox "${TMP}/tf-bad.json"
+[ "${rc}" -eq 1 ] || fail "threatfox bad auth: expected rc 1, got ${rc}"
+
+echo "== kev: malformed rows skipped, feed kept"
+echo '{"vulnerabilities": [{"cveID": "CVE-2026-1000", "dateAdded": "2026-10-01"}, {"cveID": "not-a-cve"}, {"dateAdded": "2026-10-01"}, {"cveID": "cve-2026-1001"}]}' > "${TMP}/kev-bad.json"
+norm kev "${TMP}/kev-bad.json"
+[ "${rc}" -eq 0 ] || fail "kev malformed rc ${rc}: $(cat "${TMP}/log")"
+[ "$(field kev '[.entries[].value] | join(" ")')" = "CVE-2026-1000 CVE-2026-1001" ] || fail "kev malformed values"
+[ "$(field kev .skipped_count)" = "2" ] || fail "kev malformed skipped_count"
+
+echo "== feodo: every entry expired publishes count 0"
+jq '[.[] | select(.ip_address == "162.243.103.246")]' "${FIX}/feodo.json" > "${TMP}/feodo-old.json"
+norm feodo "${TMP}/feodo-old.json"
+[ "${rc}" -eq 0 ] || fail "feodo all expired rc ${rc}: $(cat "${TMP}/log")"
+[ "$(field feodo .count)" = "0" ] || fail "feodo all expired count"
+[ "$(field feodo .upstream_count)" = "1" ] || fail "feodo all expired upstream_count"
+
+echo "== schema_version in every envelope"
+[ "$(field feodo .schema_version)" = "1" ] || fail "schema_version"
+
+echo "== verify.sh: clean snapshot passes and reports the oldest fetched_at"
+SNAP="${TMP}/snap"; mkdir -p "${SNAP}"
+norm kev "${FIX}/kev.json"; cp "${TMP}/kev.json" "${SNAP}/kev.json"
+norm epss "${FIX}/epss.csv" --now 2026-10-08T00:00:00Z; cp "${TMP}/epss.json" "${SNAP}/epss.json"
+(cd "${SNAP}" && sha256sum kev.json epss.json > SHA256SUMS)
+vrun() {  # [verify args]; sets rc, stdout in $TMP/vout, stderr in $TMP/verr
+  set +e; "${VERIFY}" "$@" > "${TMP}/vout" 2> "${TMP}/verr"; rc=$?; set -e
+}
+vrun "${SNAP}" 3 kev epss
+[ "${rc}" -eq 0 ] || fail "verify clean rc ${rc}: $(cat "${TMP}/verr")"
+[ "$(cat "${TMP}/vout")" = "fetched-at=${NOW}" ] || fail "verify fetched-at: $(cat "${TMP}/vout")"
+grep -q "^::warning title=threat-feeds::oldest requested feed was fetched ${NOW}" "${TMP}/verr" || fail "verify: missing stale warning"
+vrun "${SNAP}" 100000 kev
+grep -q "::warning" "${TMP}/verr" && fail "verify: stale warning under the limit"
+
+echo "== verify.sh: tampered file fails"
+cp "${SNAP}/kev.json" "${TMP}/kev.bak"; echo ' ' >> "${SNAP}/kev.json"
+vrun "${SNAP}" 3 kev
+[ "${rc}" -ne 0 ] || fail "verify: tampered file passed"
+cp "${TMP}/kev.bak" "${SNAP}/kev.json"
+
+echo "== verify.sh: feed with no SHA256SUMS line fails"
+grep -v ' epss.json$' "${SNAP}/SHA256SUMS" > "${TMP}/sums"; cp "${SNAP}/SHA256SUMS" "${TMP}/sums.bak"; cp "${TMP}/sums" "${SNAP}/SHA256SUMS"
+vrun "${SNAP}" 3 kev epss
+[ "${rc}" -ne 0 ] || fail "verify: missing SHA256SUMS line passed"
+grep -q "SHA256SUMS has no line for epss.json" "${TMP}/verr" || fail "verify: missing-line message"
+cp "${TMP}/sums.bak" "${SNAP}/SHA256SUMS"
+
+echo "== verify.sh: missing file fails"
+vrun "${SNAP}" 3 kev feodo
+[ "${rc}" -ne 0 ] || fail "verify: missing file passed"
+grep -q "feodo.json is not in the snapshot" "${TMP}/verr" || fail "verify: missing-file message"
+
+echo "== verify.sh: unknown schema_version fails"
+jq -c '.schema_version = 2' "${TMP}/kev.json" > "${SNAP}/kev.json"
+(cd "${SNAP}" && sha256sum kev.json epss.json > SHA256SUMS)
+vrun "${SNAP}" 3 kev
+[ "${rc}" -ne 0 ] || fail "verify: schema_version 2 passed"
 
 echo "all threat-feeds checks passed"

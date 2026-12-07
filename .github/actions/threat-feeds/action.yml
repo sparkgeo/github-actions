@@ -2,20 +2,25 @@ name: "Threat Feeds"
 description: |
   Downloads the normalised threat-intelligence snapshot published by this
   repo's daily mirror (threat-feeds-mirror.yml, issue #109): CISA KEV, FIRST
-  EPSS, abuse.ch ThreatFox, Feodo Tracker and URLhaus, each as one JSON file
-  with a common envelope and the IOC expiry policy already applied. Verifies
-  SHA256SUMS and caches the set per release, so a consuming workflow talks
-  only to GitHub (github.com, api.github.com, release-assets.githubusercontent.com)
-  and never to the upstream feed hosts.
+  EPSS and abuse.ch Feodo Tracker always, abuse.ch ThreatFox and URLhaus when
+  the mirror has an abuse.ch Auth-Key. Each feed is one JSON file with a
+  common envelope and the IOC expiry policy already applied. Checks each file
+  against SHA256SUMS and the envelope schema_version, warns when a feed is
+  stale, and caches the set per snapshot, so a consuming workflow talks only
+  to GitHub (github.com, api.github.com, release-assets.githubusercontent.com
+  and the Actions cache) and never to the upstream feed hosts.
 
-  Entry schema: {value, type (cve|ip|cidr|domain|url), confidence 0-100,
+  The checksum check proves the files match SHA256SUMS from the same release
+  (integrity in transit and in cache). It does not prove who published them.
+
+  Entry schema: {value, type (cve|ip|domain|url), confidence 0-100,
   first_seen?, last_seen?, expires_at?, meta?}. See README "Threat Feeds".
 
   Required permissions on calling job: contents: read
 inputs:
   feeds:
-    description: "Comma-separated subset of kev, epss, threatfox, feodo, urlhaus."
-    default: "kev,epss,threatfox,feodo,urlhaus"
+    description: "Comma-separated subset of kev, epss, feodo, threatfox, urlhaus. threatfox and urlhaus are published only when the mirror has an abuse.ch Auth-Key."
+    default: "kev,epss,feodo"
   ref:
     description: "`latest`, a date (YYYY-MM-DD) for that day's snapshot, or a full release tag."
     default: "latest"
@@ -25,6 +30,9 @@ inputs:
   token:
     description: "Token for the GitHub API (the default GITHUB_TOKEN works; the mirror repo is public)."
     default: ${{ github.token }}
+  max-age-days:
+    description: "Warn when the oldest requested feed was fetched more than this many days ago."
+    default: "3"
 outputs:
   feeds-dir:
     description: "Directory containing <feed>.json files and SHA256SUMS."
@@ -32,9 +40,9 @@ outputs:
   tag:
     description: "Release tag the snapshot came from."
     value: ${{ steps.resolve.outputs.tag }}
-  published-at:
-    description: "Release publish time (ISO 8601)."
-    value: ${{ steps.resolve.outputs.published-at }}
+  fetched-at:
+    description: "When the oldest requested feed was fetched from upstream (ISO 8601)."
+    value: ${{ steps.verify.outputs.fetched-at }}
 runs:
   using: "composite"
   steps:
@@ -45,58 +53,87 @@ runs:
         GH_TOKEN: ${{ inputs.token }}
         REPO: ${{ inputs.repository }}
         REF: ${{ inputs.ref }}
+        FEEDS: ${{ inputs.feeds }}
       run: |
         set -euo pipefail
         case "${REF}" in
           latest) TAG="threat-feeds-latest" ;;
           [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) TAG="threat-feeds-${REF}" ;;
-          *) TAG="${REF}" ;;
+          threat-feeds-*) TAG="${REF}" ;;
+          *) echo "::error title=threat-feeds::ref '${REF}' is not latest, YYYY-MM-DD or a threat-feeds-* tag"; exit 1 ;;
         esac
-        # id changes whenever the rolling release is recreated, so it keys the cache.
-        read -r id published < <(gh release view "${TAG}" -R "${REPO}" --json id,publishedAt --jq '"\(.id) \(.publishedAt)"')
+        list=()
+        IFS=',' read -ra raw <<< "${FEEDS}"
+        for f in "${raw[@]}"; do
+          f="$(echo "${f}" | tr -d ' ')"
+          case "${f}" in
+            kev|epss|feodo|threatfox|urlhaus) list+=("${f}") ;;
+            *) echo "::error title=threat-feeds::unknown feed '${f}' (want kev, epss, feodo, threatfox, urlhaus)"; exit 1 ;;
+          esac
+        done
+        [ "${#list[@]}" -gt 0 ] || { echo "::error title=threat-feeds::feeds is empty"; exit 1; }
+        names="$(IFS=-; echo "${list[*]}")"
+        # One directory per tag and feed set, emptied first, so two calls in a job never share files.
+        DIR="${RUNNER_TEMP}/threat-feeds/${TAG}-${names}"
+        SUMS="${DIR}.SHA256SUMS"
+        rm -rf "${DIR}" "${SUMS}"
+        mkdir -p "${DIR}"
+        # SHA256SUMS is small and always fetched fresh: its hash keys the cache, so a
+        # changed snapshot (the latest release is updated in place) misses the cache.
+        if ! gh release download "${TAG}" -R "${REPO}" -p SHA256SUMS -O "${SUMS}"; then
+          echo "::error title=threat-feeds::cannot download SHA256SUMS from ${REPO} release ${TAG}"
+          exit 1
+        fi
         {
           echo "tag=${TAG}"
-          echo "release-id=${id}"
-          echo "published-at=${published}"
-          echo "dir=${RUNNER_TEMP}/threat-feeds"
+          echo "dir=${DIR}"
+          echo "sums=${SUMS}"
+          echo "feeds=${list[*]}"
+          echo "key=threat-feeds-${TAG}-$(sha256sum "${SUMS}" | cut -c1-16)-${names}"
         } >> "${GITHUB_OUTPUT}"
-        echo "::notice title=threat-feeds::using ${TAG} (${id}) published ${published}"
+        echo "::notice title=threat-feeds::using ${TAG} for ${list[*]}"
 
-    - name: Cache snapshot
-      id: cache
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+    - name: Restore cached snapshot
+      id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
       with:
         path: ${{ steps.resolve.outputs.dir }}
-        key: threat-feeds-${{ steps.resolve.outputs.release-id }}-${{ inputs.feeds }}
+        key: ${{ steps.resolve.outputs.key }}
 
     - name: Download assets
-      if: steps.cache.outputs.cache-hit != 'true'
+      if: steps.restore.outputs.cache-hit != 'true'
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.token }}
         REPO: ${{ inputs.repository }}
         TAG: ${{ steps.resolve.outputs.tag }}
         DIR: ${{ steps.resolve.outputs.dir }}
-        FEEDS: ${{ inputs.feeds }}
+        FEEDS: ${{ steps.resolve.outputs.feeds }}
       run: |
         set -euo pipefail
-        mkdir -p "${DIR}"
-        patterns=(-p SHA256SUMS)
-        IFS=',' read -ra list <<< "${FEEDS}"
-        for f in "${list[@]}"; do patterns+=(-p "$(echo "${f}" | tr -d ' ').json"); done
+        patterns=()
+        for f in ${FEEDS}; do patterns+=(-p "${f}.json"); done
         gh release download "${TAG}" -R "${REPO}" -D "${DIR}" --clobber "${patterns[@]}"
 
-    - name: Verify checksums
+    - name: Verify snapshot
+      id: verify
       shell: bash
       env:
         DIR: ${{ steps.resolve.outputs.dir }}
-        FEEDS: ${{ inputs.feeds }}
+        SUMS: ${{ steps.resolve.outputs.sums }}
+        FEEDS: ${{ steps.resolve.outputs.feeds }}
+        MAX_AGE: ${{ inputs.max-age-days }}
+        VERIFY: ${{ github.action_path }}/verify.sh
       run: |
         set -euo pipefail
-        cd "${DIR}"
-        IFS=',' read -ra list <<< "${FEEDS}"
-        for f in "${list[@]}"; do
-          f="$(echo "${f}" | tr -d ' ')"
-          [ -f "${f}.json" ] || { echo "::error title=threat-feeds::${f}.json is not in the snapshot"; exit 1; }
-        done
-        sha256sum -c --ignore-missing SHA256SUMS
+        cp "${SUMS}" "${DIR}/SHA256SUMS"
+        # shellcheck disable=SC2086 # FEEDS is a validated space-separated list
+        "${VERIFY}" "${DIR}" "${MAX_AGE}" ${FEEDS} >> "${GITHUB_OUTPUT}"
+
+    # Saved only after verification passes, so a bad download is never cached.
+    - name: Save snapshot to cache
+      if: steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: ${{ steps.resolve.outputs.dir }}
+        key: ${{ steps.resolve.outputs.key }}
