@@ -40,6 +40,11 @@ grype-vuln.json|grype-json|medium|1|high
 grype-vuln.json|grype-json|none|0|high
 grype-label-only.json|grype-json|critical|1|critical
 osv-python-cvss-8.9.json|grype-json|low|1|
+trivy-empty.json|trivy-json|low|0|none
+trivy-vuln.json|trivy-json|critical|0|high
+trivy-vuln.json|trivy-json|high|1|high
+trivy-vuln.json|trivy-json|none|0|high
+osv-python-cvss-8.9.json|trivy-json|low|1|
 CASES
 
 # grype-json: scoring precedence, label values, boundaries, grouping and
@@ -117,5 +122,27 @@ check "versions and ecosystems are separate rows" test "$(grep -c '^::warning ti
 jq -c '.matches[0].artifact.name = "evil\n::add-mask::x"' "$BASE" > "$TMPD/evil.json"
 run_grype "$TMPD/evil.json" high
 check "package names cannot start a workflow command" bash -c "! grep -q '^::add-mask::' '$TMPD/log' && grep -q '^::error title=grype::evil%0A::add-mask::x 1.26.5 (python): ' '$TMPD/log'"
+# trivy-json: CVSS over label, label fallback, grouping and escaping, on
+# inputs built from the recorded trivy rootfs fixture (idna 2.7).
+TBASE="$HERE/fixtures/trivy-vuln.json"
+run_trivy() {  # <findings file> <fail-on>: annotations to $TMPD/log, outputs to $TMPD/out
+  : > "$TMPD/out"
+  GITHUB_OUTPUT="$TMPD/out" FINDINGS_FILE="$1" FORMAT=trivy-json FAIL_ON="$2" TOOL=trivy bash "$GATE" > "$TMPD/log" 2>&1
+}
+run_trivy "$TBASE" critical
+check "trivy: CVSS 7.5 (NVD) outranks the MEDIUM label" grep -q '^max-score=7.5$' "$TMPD/out"
+check "trivy: one row per package" test "$(grep -c '^::warning title=trivy::idna 2.7 (python-pkg): CVE-2024-3651,CVE-2026-45409 (max CVSS 7.5)$' "$TMPD/log")" = 1
+jq -c '.Results[0].Vulnerabilities |= map(del(.CVSS) | .Severity = "CRITICAL")' "$TBASE" > "$TMPD/t-label.json"
+run_trivy "$TMPD/t-label.json" critical; rc=$?
+check "trivy: label stands in without CVSS" test "$rc" = 1
+jq -c '.Results[0].Vulnerabilities |= map(del(.CVSS) | .Severity = "UNKNOWN")' "$TBASE" > "$TMPD/t-unknown.json"
+run_trivy "$TMPD/t-unknown.json" low
+check "trivy: UNKNOWN scores 0 and asks for review" grep -q 'score 0: no CVSS score' "$TMPD/log"
+jq -c '.Results[0].Vulnerabilities[0].PkgName = "evil\n::add-mask::x"' "$TBASE" > "$TMPD/t-evil.json"
+run_trivy "$TMPD/t-evil.json" none
+check "trivy: package names cannot start a workflow command" bash -c "! grep -q '^::add-mask::' '$TMPD/log' && grep -q 'evil%0A::add-mask::x 2.7' '$TMPD/log'"
+echo '{"Results": []}' > "$TMPD/t-nosv.json"
+run_trivy "$TMPD/t-nosv.json" low; rc=$?
+check "trivy: no SchemaVersion fails closed" test "$rc" = 1
 echo "$fails failure(s)"
 exit "$fails"

@@ -51,6 +51,9 @@ inputs:
   sarif-upload:
     description: "Upload SARIF results to the GitHub Security tab (needs security-events: write)."
     default: "true"
+  sarif-category:
+    description: "SARIF category. Empty means checkov-<directory>. Set one when another checkov run uploads for the same directory, or the later upload replaces the earlier one."
+    default: ""
 outputs:
   failed-count:
     description: "Number of failed checks."
@@ -182,4 +185,4 @@ runs:
       uses: github/codeql-action/upload-sarif@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee  # v4.39.0
       with:
         sarif_file: ${{ steps.scan.outputs.sarif }}
-        category: checkov${{ inputs.directory != '.' && format('-{0}', inputs.directory) || '' }}
+        category: ${{ inputs.sarif-category || format('checkov{0}', inputs.directory != '.' && format('-{0}', inputs.directory) || '') }}
