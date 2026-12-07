@@ -110,6 +110,7 @@ medium 3.9 0
 low 0.1 1
 low 0.0 0
 moderate 4.0 1
+moderate 3.9 0
 none 10.0 0
 CASES
 gate bogus osv-cve-only.json bogus true
@@ -118,8 +119,46 @@ grep -q "invalid fail-on-severity 'bogus'" "${TMP}/bogus.log" || fail "bogus lev
 
 echo "== unparsable scan output fails closed"
 printf '\n' > "${TMP}/blank.json"
-set +e; sgate "${TMP}/blank.json" critical true > "${TMP}/blank.log" 2>&1; rc=$?; set -e
-[ "${rc}" -eq 1 ] || fail "blank output must fail: $(cat "${TMP}/blank.log")"
+echo 'not json' > "${TMP}/notjson.json"
+jq '.results[0].packages[0].groups[0].max_severity = "abc"' "${FIX}/osv-cve-only.json" > "${TMP}/abc.json"
+for f in blank notjson abc missing; do
+  set +e; sgate "${TMP}/${f}.json" none true > "${TMP}/${f}.log" 2>&1; rc=$?; set -e
+  [ "${rc}" -ne 0 ] || fail "${f} input must fail even at none: $(cat "${TMP}/${f}.log")"
+done
+set +e; FINDINGS_FILE="${FIX}/osv-cve-only.json" FORMAT=bogus FAIL_ON=critical GITHUB_OUTPUT=/dev/null bash "${GATE}" > "${TMP}/fmt.log" 2>&1; rc=$?; set -e
+[ "${rc}" -eq 1 ] || fail "unknown format rc ${rc}"
+grep -q "unknown findings format 'bogus'" "${TMP}/fmt.log" || fail "unknown format named: $(cat "${TMP}/fmt.log")"
+
+echo "== none: MAL-* still blocks unless fail-on-malicious is false"
+gate malnone osv-mal-only.json none true
+[ "${rc}" -eq 1 ] || fail "MAL-* at none must block: $(cat "${TMP}/malnone.log")"
+gate malnoneok osv-mal-only.json none false
+[ "${rc}" -eq 0 ] || fail "MAL-* at none with fail-on-malicious false passes: $(cat "${TMP}/malnoneok.log")"
+
+echo "== outputs"
+set +e; FINDINGS_FILE="${FIX}/osv-mal-and-cve.json" FORMAT=osv-json FAIL_ON=critical GITHUB_OUTPUT="${TMP}/out" bash "${GATE}" > /dev/null 2>&1; set -e
+grep -qx 'max-score=9.8' "${TMP}/out" || fail "max-score: $(cat "${TMP}/out")"
+grep -qx 'max-severity=critical' "${TMP}/out" || fail "max-severity: $(cat "${TMP}/out")"
+grep -qx 'malicious-count=1' "${TMP}/out" || fail "malicious-count: $(cat "${TMP}/out")"
+
+echo "== severity labels: each one scores at its threshold, case ignored"
+while read -r label want; do
+  jq --arg l "${label}" '(.results[].packages[].groups[].max_severity) = "" | (.results[].packages[].vulnerabilities[].database_specific.severity) = $l' "${FIX}/osv-cve-only.json" > "${TMP}/lbl.json"
+  : > "${TMP}/lbl.out"
+  set +e; FINDINGS_FILE="${TMP}/lbl.json" FORMAT=osv-json FAIL_ON=none GITHUB_OUTPUT="${TMP}/lbl.out" bash "${GATE}" > /dev/null 2>&1; set -e
+  grep -qx "max-score=${want}" "${TMP}/lbl.out" || fail "label ${label}: $(cat "${TMP}/lbl.out")"
+done <<'LABELS'
+HIGH 7.0
+MODERATE 4.0
+medium 4.0
+LOW 0.1
+LABELS
+
+echo "== TOOL names the annotation title; odd characters are dropped"
+set +e; TOOL=osv-scanner sgate "${FIX}/osv-cve-only.json" critical true > "${TMP}/tool.log" 2>&1; set -e
+grep -q '^::error title=osv-scanner::minimist: ' "${TMP}/tool.log" || fail "TOOL title: $(cat "${TMP}/tool.log")"
+set +e; TOOL=$'x::y\n%z,w' sgate "${FIX}/osv-cve-only.json" critical true > "${TMP}/tool2.log" 2>&1; set -e
+grep -q '^::error title=xyzw::minimist: ' "${TMP}/tool2.log" || fail "TOOL sanitised: $(cat "${TMP}/tool2.log")"
 
 echo "== scan.sh: exit codes from a stub osv-scanner"
 stub() {  # <exit code> <write output: yes|no>

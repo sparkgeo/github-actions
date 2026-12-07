@@ -91,6 +91,10 @@ jobs:
 
       - uses: ./.github/actions/osv-scanner
 
+      - name: osv-scanner gate fixtures (recorded osv-scanner 2.4.0 output)
+        shell: bash
+        run: bash tests/osv-scanner/run.sh
+
   # Unit-test the shared severity gate against fixture findings files.
   severity-gate:
     name: Severity Gate
@@ -111,8 +115,26 @@ jobs:
         shell: bash
         run: bash tests/severity-gate/run.sh
 
-      - name: osv-scanner fixtures (recorded osv-scanner 2.4.0 output)
-        run: tests/osv-scanner/run.sh
+      - name: Run severity mapping tables (tflint, dependency-review)
+        shell: bash
+        run: bash tests/severity-mapping/run.sh
+
+      # The composite wrapper itself: inputs reach gate.sh and outputs come back.
+      - name: Run the severity-gate composite on a fixture
+        id: composite
+        uses: ./.github/actions/severity-gate
+        with:
+          findings-file: tests/severity-gate/fixtures/osv-python-cvss-8.9.json
+          fail-on-severity: critical
+
+      - name: Check the composite outputs
+        shell: bash
+        env:
+          MAX_SEVERITY: ${{ steps.composite.outputs.max-severity }}
+          MALICIOUS: ${{ steps.composite.outputs.malicious-count }}
+        run: |
+          [ "${MAX_SEVERITY}" = "high" ] && [ "${MALICIOUS}" = "0" ] \
+            || { echo "::error::unexpected outputs: max-severity='${MAX_SEVERITY}' malicious-count='${MALICIOUS}'"; exit 1; }
 
   # Validate Helm/Kustomize with kubeconform against a one-template fixture
   # chart and overlay, so kubeconform, helm and kustomize all run on each

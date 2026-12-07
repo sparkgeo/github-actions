@@ -73,6 +73,7 @@ runs:
       env:
         FINDINGS_FILE: ${{ steps.scan.outputs.json }}
         FORMAT: osv-json
+        TOOL: osv-scanner
         FAIL_ON: ${{ inputs.fail-on-severity }}
         FAIL_ON_MALICIOUS: ${{ inputs.fail-on-malicious }}
       # Shared gate (docs/gate-policy.md). Referenced by path rather than

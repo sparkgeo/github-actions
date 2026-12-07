@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Shared severity gate (issue #79). Inputs via env: FINDINGS_FILE, FORMAT,
-# FAIL_ON, and FAIL_ON_MALICIOUS (default true). Writes max-score,
+# FAIL_ON, FAIL_ON_MALICIOUS (default true) and TOOL (annotation title,
+# default severity-gate; osv-scanner passes its own name). Writes max-score,
 # max-severity and malicious-count to GITHUB_OUTPUT. See docs/gate-policy.md.
 #
 # One job-level annotation per affected package with its advisory IDs and
@@ -31,6 +32,8 @@ case "${FAIL_ON}" in
   none)     THRESH="" ;;
   *) echo "::error title=severity-gate::invalid fail-on-severity '${FAIL_ON}' (critical|high|medium|low|none)"; exit 1 ;;
 esac
+# Keep the title to plain characters: it is a workflow-command property.
+T="$(tr -cd 'A-Za-z0-9._ -' <<<"${TOOL:-severity-gate}")"
 at_or_above() { [ -n "${THRESH}" ] && awk "BEGIN{exit !($1 >= ${THRESH})}"; }
 
 case "${FORMAT}" in
@@ -51,25 +54,25 @@ case "${FORMAT}" in
       | \"\(\$s)\t\(\$p)\t\([.vulnerabilities[]?.id | esc] | join(\",\"))\t\(\$mal | join(\",\"))\"" "${FINDINGS_FILE}")"
     MAX="$(jq "[.results[]?.packages[]? | ${SCORES}[]] | max // 0" "${FINDINGS_FILE}")"
     MAL="$(jq '[.results[]?.packages[]?.vulnerabilities[]?.id | select(startswith("MAL-"))] | length' "${FINDINGS_FILE}")" ;;
-  *) echo "::error title=severity-gate::unknown findings format '${FORMAT}'"; exit 1 ;;
+  *) echo "::error title=${T}::unknown findings format '${FORMAT}'"; exit 1 ;;
 esac
 
 # Job-level annotations: lockfiles have no reliable source-line mapping.
 while IFS=$'\t' read -r sev pkg ids mal; do
   [ -n "${pkg:-}" ] || continue
   if [ -n "${mal}" ]; then
-    echo "::error title=severity-gate (malicious)::${pkg}: ${mal} is an OpenSSF malicious-package report; remove the package and rotate any secret the install could read (${ids})"
+    echo "::error title=${T} (malicious)::${pkg}: ${mal} is an OpenSSF malicious-package report; remove the package and rotate any secret the install could read (${ids})"
   elif at_or_above "${sev}"; then
-    echo "::error title=severity-gate::${pkg}: ${ids} (max CVSS ${sev})"
+    echo "::error title=${T}::${pkg}: ${ids} (max CVSS ${sev})"
   elif [ "${sev}" = 0 ]; then
-    echo "::warning title=severity-gate::${pkg}: ${ids} (no CVSS score or severity label; review by hand)"
+    echo "::warning title=${T}::${pkg}: ${ids} (no CVSS score or severity label; review by hand)"
   else
-    echo "::warning title=severity-gate::${pkg}: ${ids} (max CVSS ${sev})"
+    echo "::warning title=${T}::${pkg}: ${ids} (max CVSS ${sev})"
   fi
 done <<< "${ROWS}"
 
 # Fail closed if the findings file held no value to compare.
-[[ "${MAX}" =~ ^[0-9]+(\.[0-9]+)?$ && "${MAL}" =~ ^[0-9]+$ ]] || { echo "::error title=severity-gate::unparsable findings file (max '${MAX}', malicious '${MAL}')"; exit 1; }
+[[ "${MAX}" =~ ^[0-9]+(\.[0-9]+)?$ && "${MAL}" =~ ^[0-9]+$ ]] || { echo "::error title=${T}::unparsable findings file (max '${MAX}', malicious '${MAL}')"; exit 1; }
 
 if   awk "BEGIN{exit !(${MAX} >= 9.0)}"; then MAXSEV=critical
 elif awk "BEGIN{exit !(${MAX} >= 7.0)}"; then MAXSEV=high
@@ -85,11 +88,11 @@ echo "Highest CVSS severity found: ${MAX} (${MAXSEV}); threshold '${FAIL_ON}'; m
 
 rc=0
 if [ "${MAL}" -gt 0 ] && [ "${FAIL_ON_MALICIOUS}" = "true" ]; then
-  echo "::error title=severity-gate::${MAL} malicious-package advisory(ies) (MAL-*): blocking regardless of fail-on-severity."
+  echo "::error title=${T}::${MAL} malicious-package advisory(ies) (MAL-*): blocking regardless of fail-on-severity."
   rc=1
 fi
 if at_or_above "${MAX}"; then
-  echo "::error title=severity-gate::findings at or above '${FAIL_ON}' severity (CVSS ${MAX})."
+  echo "::error title=${T}::findings at or above '${FAIL_ON}' severity (CVSS ${MAX})."
   rc=1
 fi
 exit "${rc}"

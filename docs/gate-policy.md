@@ -14,14 +14,15 @@ gate, across all tools and all teams.
 | `high` | CVSS ≥ 7.0 | High: 7 days, 30 days |
 | `medium` | CVSS ≥ 4.0 | Medium: 30 days, 90 days |
 | `low` | CVSS ≥ 0.1 | Low: 90 days or next maintenance |
-| `none` | never; findings are reported, the job passes | advisory rollout only |
+| `none` | never on severity; findings are reported, the job passes (exceptions below: `MAL-*` advisories, dependency-review) | advisory rollout only |
 
 `moderate` is accepted as an alias for `medium` because `actions/dependency-review-action`
 uses that word natively. New workflows must not introduce other aliases.
 
-Defaults follow the plan's Baseline tier: `critical` for dependency and container
-scanners, `high` for lint-style tools whose findings are configuration errors
-rather than CVEs. A consuming repo tightens by passing a lower value.
+Defaults: `critical` for osv-scanner (`dep-scan-app.yml`) and the shared
+`severity-gate`; `high` for `dependency-review` (`license-scan.yml`) and for
+tflint (`lint-iac.yml`), whose findings are configuration errors rather than
+CVEs. A consuming repo tightens by passing a lower value.
 
 ## Mapping for tools without CVSS
 
@@ -35,7 +36,10 @@ composite does the translation, so callers never see the tool-native word.
 | `notice` / `info` | `low` |
 
 So `fail-on-severity: high` on `lint-iac.yml` means "fail on tflint errors",
-and `medium` means "fail on warnings too".
+and `medium` means "fail on warnings too". Lint levels top out at `error`, so
+`critical` fails on errors the same as `high`. With `none`, findings are
+reported and the job passes, but a tflint run that fails to start (bad
+`.tflint.hcl`, HCL parse error) still fails.
 
 ## Secrets are not configurable
 
@@ -54,11 +58,15 @@ control *what counts as a finding*, not how severe it is:
 Tools with a native threshold (`actions/dependency-review-action`, tflint) get
 the canonical value translated inside their composite. Tools with no native
 gate (osv-scanner today; grype and trivy when added) hand their findings file to
-the shared `severity-gate` composite, which emits one annotation per affected
-package, exposes `max-score` and `max-severity` outputs, and applies the table
-above. Its script is `.github/actions/severity-gate/gate.sh`; its tests are
+the shared `severity-gate` gate, which emits one annotation per affected
+package (titled with the scanner's name) and applies the table above. The
+`severity-gate` composite also exposes `max-score`, `max-severity` and
+`malicious-count` outputs; osv-scanner runs the script directly by path, so it
+stays at the caller's ref, and does not re-export them. Its script is `.github/actions/severity-gate/gate.sh`; its tests are
 `tests/severity-gate/run.sh` and `tests/osv-scanner/run.sh` (recorded
-osv-scanner 2.4.0 output), run in CI.
+osv-scanner 2.4.0 output), run in CI. The tflint and dependency-review
+mappings live in each composite's `map-severity.sh`, tested by
+`tests/severity-mapping/run.sh`.
 
 One exception to the severity table: an OpenSSF malicious-package advisory
 (`MAL-*` in osv-json) has no CVSS score, so no threshold would ever block it.
@@ -75,7 +83,7 @@ findings file the gate cannot read fails the job rather than passing it.
 |---|---|---|
 | `dep-scan-app.yml` / `osv-scanner` | no | `severity-gate`, format `osv-json` |
 | `lint-iac.yml` / `tflint` | `--minimum-failure-severity` | mapped in the composite; `minimum-failure-severity` input kept as a deprecated alias |
-| `dependency-review` | `fail-on-severity` + `vulnerability-check` | `medium` → `moderate`; `none` → `vulnerability-check: false` |
+| `dependency-review` | `fail-on-severity` + `vulnerability-check` | `medium` → `moderate`; `none` → `vulnerability-check: false`, which turns vulnerability reporting off (upstream has no report-only mode that keeps the licence gate blocking); the licence check still runs |
 | `secrets-precommit.yml`, `secrets-scan.yml` | n/a | not configurable, see above |
 | `lint-app.yml` (MegaLinter), `lint-helm.yml` (kubeconform) | n/a | any error blocks; these are correctness checks, not severity-ranked findings |
 

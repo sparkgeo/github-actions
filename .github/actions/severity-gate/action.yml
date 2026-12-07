@@ -20,6 +20,9 @@ inputs:
   fail-on-severity:
     description: "Lowest severity that fails the job: critical, high, medium, low, or none."
     default: "critical"
+  tool:
+    description: "Scanner name used as the annotation title."
+    default: "severity-gate"
   fail-on-malicious:
     description: "osv-json: fail on any OpenSSF malicious-package (MAL-*) advisory regardless of fail-on-severity: true or false (case ignored)."
     default: "true"
@@ -44,4 +47,5 @@ runs:
         FORMAT: ${{ inputs.format }}
         FAIL_ON: ${{ inputs.fail-on-severity }}
         FAIL_ON_MALICIOUS: ${{ inputs.fail-on-malicious }}
+        TOOL: ${{ inputs.tool }}
       run: bash "${GITHUB_ACTION_PATH}/gate.sh"

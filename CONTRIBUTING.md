@@ -29,8 +29,9 @@ Every PR that adds or modifies a workflow or composite action must satisfy all o
 
 [ ] actionlint and zizmor pass locally before pushing (see Local setup below)
 
-[ ] Any scanner that can block a merge exposes `fail-on-severity` with exactly
-    critical | high | medium | low | none — see docs/gate-policy.md. Tools without a
+[ ] Any scanner whose findings carry a severity and can block a merge exposes
+    `fail-on-severity` with exactly critical | high | medium | low | none — see
+    docs/gate-policy.md (secret scanners and correctness linters are exempt there). Tools without a
     native threshold use the shared severity-gate composite; tools with levels map
     them inside the composite. Never add a second severity input under another name.
 ```

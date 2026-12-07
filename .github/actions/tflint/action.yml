@@ -64,21 +64,12 @@ runs:
         # compact format = "file:line:col: Severity - message (rule)", which the
         # problem matcher turns into inline PR annotations.
         # Canonical vocabulary (docs/gate-policy.md) mapped to tflint levels.
-        ADVISORY=false
-        if [ -n "${MIN_SEVERITY}" ]; then
-          echo "::warning title=tflint::minimum-failure-severity is deprecated; use fail-on-severity"
-        else
-          [ "${FAIL_ON}" = "none" ] && ADVISORY=true
-          case "${FAIL_ON}" in
-            critical|high) MIN_SEVERITY=error ;;
-            medium|moderate) MIN_SEVERITY=warning ;;
-            low|none) MIN_SEVERITY=notice ;;
-            *) echo "::error title=tflint::invalid fail-on-severity '${FAIL_ON}'"; exit 1 ;;
-          esac
-        fi
+        bash "${GITHUB_ACTION_PATH}/map-severity.sh" "${RUNNER_TEMP}/tflint-severity"
+        read -r MIN_SEVERITY ADVISORY < "${RUNNER_TEMP}/tflint-severity"
         "${RUNNER_TEMP}/tflint" --recursive --format compact \
           --minimum-failure-severity "${MIN_SEVERITY}" \
           && rc=0 || rc=$?
-        if [ "${ADVISORY}" = "true" ]; then rc=0; fi
+        # none: tflint exit 2 (issues found) passes; exit 1 (tflint could not run) still fails.
+        if [ "${ADVISORY}" = "true" ] && [ "${rc}" -eq 2 ]; then rc=0; fi
         echo "::remove-matcher owner=tflint::"
         exit "${rc}"
