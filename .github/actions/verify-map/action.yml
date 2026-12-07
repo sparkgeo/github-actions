@@ -5,8 +5,8 @@ description: |
   to their risk, rungs and tool (HIGH_RISK_GLOBS fallback when the map is
   absent), reports high-risk paths with no rung and implementation changes
   whose model did not change, and checks the PR body's "## Verification"
-  table when mapped paths changed. Writes map.json for the verify-*.yml
-  workflows to read.
+  table when mapped paths changed. Writes verify-map.json (keys in
+  docs/verification.md section 6) for the verify-*.yml workflows to read.
 
   Required permissions on the calling job: contents: read.
 inputs:
@@ -14,10 +14,10 @@ inputs:
     description: "verify.yml in the repository."
     default: "verify.yml"
   high-risk-globs:
-    description: "Space-separated fallback globs; empty uses the HIGH_RISK_GLOBS list from verify-brief.yml."
+    description: "Space-separated fallback globs; empty uses the HIGH_RISK_GLOBS list in check.py (docs/verification.md section 5)."
     default: ""
   changed-list:
-    description: "File listing changed paths; empty derives it from the pull request (base...head) or lists the whole tree."
+    description: "File listing changed paths; empty derives it from the pull request (merge base...head; needs the history, fetch-depth: 0) or, outside a pull request, lists the whole tree."
     default: ""
   pr-body-path:
     description: "File holding the PR body; empty reads it from the pull_request event."
@@ -29,7 +29,7 @@ inputs:
     description: "Fail on a changed high-risk path with no rung."
     default: "false"
   output-path:
-    description: "map.json path."
+    description: "verify-map.json path."
     default: "verify-map.json"
 outputs:
   mapped-count:
@@ -39,7 +39,7 @@ outputs:
     description: "Changed high-risk files with no rung."
     value: ${{ steps.check.outputs.bare-high-risk-count }}
   error-count:
-    description: "Errors."
+    description: "Errors (schema, strict high-risk, required table)."
     value: ${{ steps.check.outputs.error-count }}
   fallback:
     description: "true when no verify.yml was found."
@@ -47,12 +47,15 @@ outputs:
 runs:
   using: "composite"
   steps:
+    # -I and RUNNER_TEMP as the working directory: `python -m` would otherwise
+    # import a venv/ or pip/ package from the PR checkout in place of the real one.
     - id: env
       shell: bash
+      working-directory: ${{ runner.temp }}
       run: |
         set -euo pipefail
         ENV="${RUNNER_TEMP}/verify-map-env"
-        [ -x "${ENV}/bin/python" ] || { python3 -m venv "${ENV}"; "${ENV}/bin/python" -m pip install --quiet --disable-pip-version-check "pyyaml==6.0.3" "jsonschema==4.26.0"; }
+        [ -x "${ENV}/bin/python" ] || { python3 -I -m venv "${ENV}"; "${ENV}/bin/python" -I -m pip install --quiet --disable-pip-version-check --retries 5 --timeout 30 -r "${GITHUB_ACTION_PATH}/requirements.txt"; }
         echo "python=${ENV}/bin/python" >> "${GITHUB_OUTPUT}"
 
     - id: inputs
@@ -61,6 +64,7 @@ runs:
         CHANGED: ${{ inputs.changed-list }}
         BODY: ${{ inputs.pr-body-path }}
         PR_BODY: ${{ github.event.pull_request.body }}
+        PR_NUMBER: ${{ github.event.pull_request.number || '' }}
         PR_BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
         PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
       run: |
@@ -69,19 +73,26 @@ runs:
         if [ -n "${CHANGED}" ]; then
           cp "${CHANGED}" "${OUT}/changed.txt"
         elif [ -n "${PR_BASE_SHA}" ] && [ -n "${PR_HEAD_SHA}" ]; then
-          # a shallow checkout of the merge commit has neither SHA; fetch both,
-          # and when the diff still cannot be computed scan the whole tree
-          git fetch -q --depth=1 origin "${PR_BASE_SHA}" "${PR_HEAD_SHA}" 2>/dev/null || true
-          if ! git diff --name-only --diff-filter=ACMR "${PR_BASE_SHA}" "${PR_HEAD_SHA}" > "${OUT}/changed.txt" 2>/dev/null; then
-            echo "::notice title=verify-map::PR base or head not reachable (shallow checkout); mapping the whole tree"
-            git ls-files > "${OUT}/changed.txt"
+          # Three-dot: only what the PR changed since its merge base, not what
+          # main changed since. A shallow checkout lacks the merge base; try to
+          # fetch the history (public repos), else stop: mapping the whole tree
+          # would charge every high-risk file to this PR.
+          if ! git merge-base "${PR_BASE_SHA}" "${PR_HEAD_SHA}" > /dev/null 2>&1; then
+            if [ "$(git rev-parse --is-shallow-repository)" = true ]; then git fetch -q --no-tags --unshallow origin 2> "${OUT}/git.err" || true; fi
+            git fetch -q --no-tags origin "${PR_BASE_SHA}" "${PR_HEAD_SHA}" 2>> "${OUT}/git.err" || true
+          fi
+          if ! git -c core.quotePath=false diff --name-only --diff-filter=ACMR "${PR_BASE_SHA}...${PR_HEAD_SHA}" > "${OUT}/changed.txt" 2>> "${OUT}/git.err"; then
+            reason="$(grep -m1 . "${OUT}/git.err" 2>/dev/null | tr -d '\r' || true)"
+            echo "::error title=verify-map::cannot diff ${PR_BASE_SHA}...${PR_HEAD_SHA} (${reason:-no detail}): check out with fetch-depth: 0, or pass changed-list"
+            exit 2
           fi
         else
-          git ls-files > "${OUT}/changed.txt"
+          git -c core.quotePath=false ls-files > "${OUT}/changed.txt"
         fi
         if [ -n "${BODY}" ]; then
           cp "${BODY}" "${OUT}/body.md"
-        elif [ -n "${PR_BODY}" ]; then
+        elif [ -n "${PR_NUMBER}" ]; then
+          # An empty body is written too, so require-table sees "no table".
           printf '%s\n' "${PR_BODY}" > "${OUT}/body.md"
         fi
         echo "dir=${OUT}" >> "${GITHUB_OUTPUT}"

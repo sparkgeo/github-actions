@@ -58,9 +58,11 @@ The plan keeps two self-contained reference workflows beside each other, uncommi
 **/geometry/** **/geom/** **/crs/** **/projection*/** **/transform*/** **/tiles/** **/tile*/** **/index*/** **/h3/** **/s2/** **/quadkey*
 ```
 
+The list's source is `HIGH_RISK_GLOBS` in [`check.py`](../.github/actions/verify-map/check.py); `tests/verify-map/run.sh` fails if this block and the code differ. Only `verify-map.yml` exists today. The other `verify-*.yml` workflows, the verdicts, the SARIF upload, the rolling comment and mutation testing (§2, §7, §8) are planned in #222 to #228.
+
 ## 6. The map: `verify.yml`
 
-Schema: [`policies/verification/verify.schema.json`](../policies/verification/verify.schema.json); example with all three languages and the cross-language tools: [`examples/verify.yml`](examples/verify.yml). One entry per path glob: `risk` (`high`, `medium`, `low`), `rungs` (lowest first), `tool` (inferred from the extension when absent), `targets` for Dafny compile targets, `covers` for the implementation globs a model stands for, `budget` overrides. `verify-map.yml` validates the file, resolves the changed files to their entries (longest glob wins) or to the fallback, and writes `verify-map.json` (`files`, `mapped`, `bare_high_risk`, `by_tool`) for the other workflows. A changed high-risk path with no rung is a warning at Baseline and fails with `strict-high-risk`; an implementation change under a model's `covers` without a change to the model is a warning.
+Schema: [`policies/verification/verify.schema.json`](../policies/verification/verify.schema.json); example with all three languages and the cross-language tools: [`examples/verify.yml`](examples/verify.yml). One entry per path glob, matched as in `.gitignore`: `**/` spans zero or more directories, `*` stays inside one segment, a pattern without a slash matches at any depth, a leading `/` anchors at the repository root, and a pattern that matches a directory covers every file below it (`src/tiles/` and `src/tiles` both cover `src/tiles/quadkey.py`). `risk` (`high`, `medium`, `low`), `rungs` (lowest first), `tool` (inferred from the extension when absent), `targets` for Dafny compile targets, `covers` for the implementation globs a model stands for, `budget` overrides. `verify-map.yml` validates the file, resolves the changed files to their entries (longest glob wins) or to the fallback, and writes `verify-map.json` for the other workflows: `version` (1), `fallback`, `high_risk_globs`, `files` (per changed file: `glob`, `risk`, `rungs`, `tool`, `mapped`), `mapped`, `bare_high_risk`, `table_rows`, `errors`, `warnings`, `by_tool` and `by_rung` (file lists keyed by tool and by rung). Here `bare_high_risk` is the list of high-risk paths with no rung; in `summary.json` the same name is an integer count of uncontracted high-risk functions. The upload keeps it as the `verify-map` artifact for `retention-days` (default 90, the Standard window in §7). A changed high-risk path with no rung is a warning at Baseline and fails with `strict-high-risk`; an implementation change under a model's `covers` without a change to the model is a warning.
 
 ## 7. `summary.json` and evidence
 
@@ -80,7 +82,7 @@ Mutation scores say whether the properties would notice a wrong implementation. 
 
 ## 9. PR template section
 
-Add to `.github/PULL_REQUEST_TEMPLATE.md`; `verify-map.yml` with `require-table: true` (Standard) fails when mapped paths changed and the table is missing or empty:
+Add to `.github/PULL_REQUEST_TEMPLATE.md`; `verify-map.yml` with `require-table: true` (Standard) fails when mapped paths changed and the table is missing or empty. The check reads the PR body at run time, so add `edited` to the caller's trigger (`pull_request: types: [opened, synchronize, reopened, edited]`) to re-run it when the author fills the table in:
 
 ```markdown
 ## Verification
@@ -104,4 +106,6 @@ jobs:
       actions-ref: <SHA>      # same SHA as above
       # require-table: true   # Standard tier
       # strict-high-risk: true
+      # retention-days: 90    # verify-map artifact
+      # runs-on: ubuntu-latest  # default is a Blacksmith x64 runner
 ```
