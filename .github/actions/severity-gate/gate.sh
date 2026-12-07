@@ -11,7 +11,7 @@
 # carry no CVSS score, so a severity threshold alone never blocks them
 # (issue #5).
 #
-# grype-json: scoring is described in the format branch below.
+# grype-json and trivy-json: scoring is described in the format branches below.
 #
 # osv-json: a group's score is its CVSS max_severity. When that is empty, a
 # database_specific.severity label on any advisory in the group (GitHub
@@ -72,6 +72,20 @@ case "${FORMAT}" in
     # Not a grype result (no matches array): leave MAX unparsable so the gate fails closed.
     MAX="$(jq "if (.matches | type) == \"array\" then ([.matches[] | ${SCORE}] | max // 0) else \"invalid\" end" "${FINDINGS_FILE}")"
     MAL="$(jq '[.matches[]?.vulnerability.id | select(startswith("MAL-"))] | length' "${FINDINGS_FILE}")" ;;
+  trivy-json)
+    # A finding's score is the highest CVSS v3 or v4 base score any source
+    # gives it (trivy keeps NVD, GHSA, vendor scores side by side); with none,
+    # trivy's severity label stands in at the threshold it names (UNKNOWN
+    # scores 0). Rows are per package, version and type, as for grype.
+    SCORE='(([.CVSS[]? | .V3Score, .V40Score | numbers] | max)
+      // ({"CRITICAL": 9.0, "HIGH": 7.0, "MEDIUM": 4.0, "LOW": 0.1}[.Severity // ""] // 0))'
+    ROWS="$(jq -r "${ESC} [.Results[]? | .Type as \$t | .Vulnerabilities[]? | {p: ((.PkgName | esc) + \" \" + (.InstalledVersion | esc) + \" (\" + (\$t | esc) + \")\"),
+        id: (.VulnerabilityID | esc), s: ${SCORE}}]
+      | group_by(.p)[] | (map(.id) | unique) as \$ids
+      | \"\(map(.s) | max)\t\(.[0].p)\t\(\$ids | join(\",\"))\t\(\$ids | map(select(startswith(\"MAL-\"))) | join(\",\"))\"" "${FINDINGS_FILE}")"
+    # Not a trivy report (no SchemaVersion): leave MAX unparsable so the gate fails closed.
+    MAX="$(jq "if has(\"SchemaVersion\") then ([.Results[]?.Vulnerabilities[]? | ${SCORE}] | max // 0) else \"invalid\" end" "${FINDINGS_FILE}")"
+    MAL="$(jq '[.Results[]?.Vulnerabilities[]?.VulnerabilityID | select(startswith("MAL-"))] | length' "${FINDINGS_FILE}")" ;;
   *) echo "::error title=${T}::unknown findings format '${FORMAT}'"; exit 1 ;;
 esac
 

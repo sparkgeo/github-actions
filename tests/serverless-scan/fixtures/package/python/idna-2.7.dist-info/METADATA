@@ -1,0 +1,4 @@
+Metadata-Version: 2.1
+Name: idna
+Version: 2.7
+Summary: Fixture for tests/serverless-scan (issue #183): an unpacked Lambda layer holding an old idna with known moderate advisories, found by trivy rootfs. Only this metadata file is here; no code is vendored.

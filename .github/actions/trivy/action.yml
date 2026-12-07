@@ -1,0 +1,123 @@
+name: "Trivy Package Scan"
+description: |
+  Scans a directory of unpacked packages (Lambda deployment packages and
+  layers, issue #183) for known vulnerabilities and gates on severity.
+
+  Installs a pinned trivy release, verified against a sha256 recorded here
+  (trivy releases have been tampered with before, so the release's own
+  checksum file is not enough), x64 only. Runs `trivy rootfs`: an unpacked
+  package holds installed packages (*.dist-info, *.egg-info,
+  node_modules/*/package.json, jars) that `trivy fs` does not read. trivy
+  pulls its vulnerability databases on first run. Writes JSON and SARIF to
+  RUNNER_TEMP, adds a table to the job summary, uploads the SARIF when
+  sarif-upload is true, then hands the JSON to the shared severity-gate
+  (format trivy-json): one annotation per affected package, an error at or
+  above fail-on-severity (which fails the step), else a warning.
+
+  fail-on-severity uses the vocabulary in docs/gate-policy.md: a finding
+  scores its highest CVSS base score, or trivy's label when it has none.
+
+  Required permissions on calling job: contents: read, plus
+  security-events: write when sarif-upload is true.
+inputs:
+  target:
+    description: "Directory to scan."
+    required: true
+  version:
+    description: "trivy version to install (no leading 'v'). Change version-sha256 with it."
+    default: "0.75.0"
+  version-sha256:
+    description: "sha256 of trivy_<version>_Linux-64bit.tar.gz. The default matches the default version (release signature verified against aquasecurity/trivy's release workflow)."
+    default: "c6e65abddb348e25f10549df887045629cf28cc72453cd1c63acb717316b3f3f"
+  fail-on-severity:
+    description: "Minimum severity that fails the step: critical, high, medium, low, or none (report only). See docs/gate-policy.md."
+    default: "critical"
+  sarif-upload:
+    description: "Upload SARIF results to the GitHub Security tab (needs security-events: write)."
+    default: "true"
+  sarif-category:
+    description: "SARIF category. Give each trivy scan in one repo its own, or later uploads replace earlier ones."
+    default: "trivy"
+outputs:
+  vulnerabilities:
+    description: "Findings of any severity."
+    value: ${{ steps.scan.outputs.vulnerabilities }}
+  max-score:
+    description: "Highest score among the findings (0 when there are none)."
+    value: ${{ steps.gate.outputs.max-score }}
+  max-severity:
+    description: "max-score as a severity: critical, high, medium, low or none."
+    value: ${{ steps.gate.outputs.max-severity }}
+runs:
+  using: "composite"
+  steps:
+    - name: Install trivy
+      shell: bash
+      env:
+        TRIVY_VERSION: ${{ inputs.version }}
+        TRIVY_SHA256: ${{ inputs.version-sha256 }}
+      run: |
+        set -euo pipefail
+        [ "${RUNNER_ARCH}" = "X64" ] || { echo "::error title=trivy::x64 runners only (got ${RUNNER_ARCH})"; exit 1; }
+        [[ "${TRIVY_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error title=trivy::version must be X.Y.Z"; exit 1; }
+        TMP="$(mktemp -d)"
+        TARBALL="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+        curl -sSfL --retry 3 --max-time 120 -o "${TMP}/${TARBALL}" \
+          "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/${TARBALL}"
+        echo "${TRIVY_SHA256}  ${TMP}/${TARBALL}" | sha256sum -c -
+        tar -xzf "${TMP}/${TARBALL}" -C "${TMP}" trivy
+        # Install to RUNNER_TEMP and invoke by absolute path; avoids GITHUB_PATH.
+        install "${TMP}/trivy" "${RUNNER_TEMP}/trivy"
+        "${RUNNER_TEMP}/trivy" --version | head -1
+
+    - name: Scan packages
+      id: scan
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+      run: |
+        set -euo pipefail
+        [ -d "${TARGET}" ] || { echo "::error title=trivy::target directory not found"; exit 2; }
+        # The binary is ${RUNNER_TEMP}/trivy; one output directory per call.
+        OUT="$(mktemp -d "${RUNNER_TEMP}/trivy-scan.XXXXXX")"
+        "${RUNNER_TEMP}/trivy" rootfs --scanners vuln --timeout 15m --exit-code 0 -f json -o "${OUT}/results.json" "${TARGET}"
+        "${RUNNER_TEMP}/trivy" convert --format sarif -o "${OUT}/results.sarif" "${OUT}/results.json"
+        total="$(jq '[.Results[]?.Vulnerabilities[]?] | length' "${OUT}/results.json")"
+        # Paths and package names come from the packages: escape markdown
+        # table breaks; the gate escapes them for its workflow commands.
+        {
+          echo "## Packages: ${total} vulnerabilities"
+          echo
+          if [ "${total}" -gt 0 ]; then
+            echo "| Severity | Path | Dependency | Advisory | Fix |"; echo "|---|---|---|---|---|"
+            jq -r --arg dir "${TARGET%/}/" 'def c: tostring | gsub("[|\r\n`]"; " ");
+              .Results[]? | .Target as $t | .Vulnerabilities[]?
+              | "| \(.Severity | c) | \((.PkgPath // $t) | ltrimstr($dir) | c) | \("\(.PkgName)@\(.InstalledVersion)" | c) | \(.VulnerabilityID | c) | \(.FixedVersion // "none" | c) |"' \
+              "${OUT}/results.json" | sort | head -200
+          fi
+        } >> "${GITHUB_STEP_SUMMARY}"
+        {
+          echo "results=${OUT}/results.json"
+          echo "sarif=${OUT}/results.sarif"
+          echo "vulnerabilities=${total}"
+        } >> "${GITHUB_OUTPUT}"
+
+    - name: Upload SARIF to GitHub Security tab
+      if: ${{ inputs.sarif-upload != 'false' }}
+      uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
+      with:
+        sarif_file: ${{ steps.scan.outputs.sarif }}
+        category: ${{ inputs.sarif-category }}
+
+    # Annotate and gate even when the SARIF upload failed.
+    - name: Enforce gate
+      id: gate
+      if: ${{ !cancelled() && steps.scan.outcome == 'success' }}
+      shell: bash
+      env:
+        FINDINGS_FILE: ${{ steps.scan.outputs.results }}
+        FORMAT: trivy-json
+        FAIL_ON: ${{ inputs.fail-on-severity }}
+        TOOL: trivy
+      # Shared gate, by path so it stays at this action's ref (as grype does).
+      run: bash "${GITHUB_ACTION_PATH}/../severity-gate/gate.sh"
