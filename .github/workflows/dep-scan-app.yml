@@ -16,7 +16,7 @@ on:
         default: '.'
         type: string
       fail-on-severity:
-        description: 'Lowest CVSS severity that fails the build: critical, high, medium, low'
+        description: 'Lowest severity that fails the build: critical, high, medium, low, or none (docs/gate-policy.md)'
         default: 'critical'
         type: string
       fail-on-malicious:

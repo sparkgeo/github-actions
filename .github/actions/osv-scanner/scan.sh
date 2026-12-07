@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Run osv-scanner twice (SARIF for upload, JSON for gate.sh) and write the
+# Run osv-scanner twice (SARIF for upload, JSON for ../severity-gate/gate.sh)
+# and write the
 # output paths to GITHUB_OUTPUT (issue #5).
 #
 # Usage: scan.sh <osv-scanner binary> <directory> <out dir>
 #
 # osv-scanner exit codes (v2): 0 clean, 1 vulnerabilities found (output still
-# written), 128 no package sources found (nothing written). gate.sh applies the
+# written), 128 no package sources found (nothing written). The gate applies the
 # severity threshold, so 0 and 1 both continue. 128 gives an empty result, a
 # warning, and no SARIF upload. Anything else, or 0/1 with no output file, is
 # an error: the gate must not pass on a scan that did not run.
