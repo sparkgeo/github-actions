@@ -22,6 +22,7 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | Dependency Scan (App) | [`dep-scan-app.yml`](.github/workflows/dep-scan-app.yml) | `workflow_call` | Reusable osv-scanner gate — scans all lockfiles against the OSV database; blocks on `fail-on-severity` and, with `fail-on-malicious` (default `true`), on any `MAL-*` advisory; SARIF to Security tab; `runs-on` defaults to Blacksmith x64 (#5) |
 | SBOM Generate | [`sbom-generate.yml`](.github/workflows/sbom-generate.yml) | `workflow_call` | Reusable syft build step — generates CycloneDX and SPDX SBOMs, uploads them as a workflow artefact, attaches them to the GitHub release on `release` events; `runs-on` defaults to Blacksmith x64 (#62) |
 | SBOM Scan | [`sbom-scan.yml`](.github/workflows/sbom-scan.yml) | `workflow_call` | Reusable grype gate — downloads the SBOM artefact, matches it against the vulnerability database, blocks at or above `fail-on-severity` via the shared severity gate, uploads SARIF to the Security tab; `runs-on` defaults to Blacksmith x64 (#63) |
+| VEX | [`vex.yml`](.github/workflows/vex.yml) | `workflow_call` | Reusable VEX publisher: checks the reviewed OpenVEX statements under `vex/`, merges them into `vex.openvex.json`, writes a CycloneDX VEX copy for Dependency-Track, uploads both as an artefact and attaches them to the release beside the SBOM; `sbom-scan.yml` takes the artefact as `vex-artifact` (#232) |
 
 ## Composite Actions
 
@@ -50,7 +51,8 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | OSV-Scanner | [`osv-scanner`](.github/actions/osv-scanner/action.yml) | Scans lockfiles against the OSV database; job-level annotations + SARIF; fails at/above the CVSS threshold. Installs a checksum-verified osv-scanner binary (x64 or arm64) | `version` (default: `2.4.0`), `directory` (default: `.`), `fail-on-severity` (default: `critical`), `fail-on-malicious` (default: `true`), `sarif-upload` (default: `true`) |
 | Severity Gate | [`severity-gate`](.github/actions/severity-gate/action.yml) | Shared pass/fail gate for scanners without a native threshold: reads a findings file, annotates per package, outputs `max-score`/`max-severity`, fails at/above `fail-on-severity`; for `osv-json`, any OpenSSF malicious-package (`MAL-*`) advisory fails unless `fail-on-malicious` is `false`. Vocabulary in [docs/gate-policy.md](docs/gate-policy.md) | `findings-file` (required), `format` (`osv-json` default, or `grype-json`), `fail-on-severity` (default: `critical`), `fail-on-malicious` (default: `true`) |
 | Syft SBOM | [`syft`](.github/actions/syft/action.yml) | Generates a Software Bill of Materials (CycloneDX JSON, SPDX JSON) from a directory or an image reference; writes `sbom/sbom.cyclonedx.json` and `sbom/sbom.spdx.json`. Installs a checksum-verified syft binary (x64 or arm64) | `version` (default: `1.54.1`), `target` (default: `.`), `formats` (default: `cyclonedx-json,spdx-json`), `output-dir` (default: `sbom`) |
-| Grype SBOM Scan | [`grype`](.github/actions/grype/action.yml) | Matches an SBOM file against the grype vulnerability database; the shared `severity-gate` annotates each affected package and blocks at or above `fail-on-severity`; uploads SARIF. Installs a checksum-verified grype binary (x64 or arm64) | `version` (default: `0.122.1`), `sbom` (default: `sbom/sbom.cyclonedx.json`), `fail-on-severity` (default: `critical`), `only-fixed` (default: `false`), `sarif-upload` (default: `true`), `sarif-category` (default: `grype`) |
+| Grype SBOM Scan | [`grype`](.github/actions/grype/action.yml) | Matches an SBOM file against the grype vulnerability database; the shared `severity-gate` annotates each affected package and blocks at or above `fail-on-severity`; uploads SARIF. Installs a checksum-verified grype binary (x64 or arm64) | `version` (default: `0.122.1`), `sbom` (default: `sbom/sbom.cyclonedx.json`), `fail-on-severity` (default: `critical`), `only-fixed` (default: `false`), `sarif-upload` (default: `true`), `sarif-category` (default: `grype`), `vex` (default: `""`; merged OpenVEX document whose not-affected matches drop out of the gate) |
+| VEX | [`vex`](.github/actions/vex/action.yml) | Checks OpenVEX statements (status, product, justification for `not_affected`, action statement for `affected`), flags statements whose packages are not in the SBOM, merges them with a checksum-verified vexctl and writes a CycloneDX VEX copy | `statements-dir` (default: `vex`), `sbom` (default: `sbom/sbom.cyclonedx.json`), `output-dir` (default: `vex-out`), `version` (default: `0.4.4`) |
 
 ### GitHub Actionlint
 
@@ -500,7 +502,7 @@ The PR/CI counterpart to SBOM Generate. [grype](https://github.com/anchore/grype
 ```yaml
 # .github/workflows/release.yml (add to the same file as the sbom job)
   sbom-scan:
-    needs: sbom
+    needs: [sbom, vex]   # vex only when vex-artifact is set: the artefact must exist first
     uses: sparkgeo/github-actions/.github/workflows/sbom-scan.yml@<SHA>
     permissions:
       contents: read
@@ -513,11 +515,51 @@ The PR/CI counterpart to SBOM Generate. [grype](https://github.com/anchore/grype
       only-fixed: false                # true ignores matches with no fix yet
       sarif-category: grype            # default; unique per call in one repo
       runs-on: blacksmith-2vcpu-ubuntu-2404   # default; x64 or arm64
+      vex-artifact: vex                # optional; from vex.yml (issue #232)
 ```
 
 `fail-on-severity` takes `critical`, `high`, `medium`, `low` or `none`, as in every gate here ([gate policy](docs/gate-policy.md)): `critical` enforces the 48 h SLA row in CI, `high` adds the 7 d row, and so on. A match scores the highest CVSS base score on it or on its related vulnerabilities (a GHSA often carries its CVE's score there). With no CVSS score, grype's severity label stands in (Critical 9.0, High 7.0, Medium 4.0, Low 0.1), and a `Negligible` or `Unknown` label scores 0: reported for review by hand, never blocking.
 
 To ignore a false positive, add a rule to `.grype.yaml` at the repo root; `sbom-scan.yml` checks out only that file, and grype reads it. The file can switch matches off, so review changes to it like code (a CODEOWNERS entry helps). Each `sbom-scan.yml` call in one repo needs its own `sarif-category`, or later uploads replace earlier ones.
+
+### VEX (OpenVEX statements beside the SBOM)
+
+An SBOM tells a client what is inside. Without VEX, their scanner reports every CVE in it, including the ones already triaged as not reachable or mitigated. A VEX statement records that decision once, in a machine-readable form, and travels with the SBOM (SecOps plan Step 2 Standard).
+
+**Writing a statement.** Write one file per decision under `vex/` with [vexctl](https://github.com/openvex/vexctl):
+
+```sh
+vexctl create \
+  --product pkg:pypi/certifi@2022.12.7 \
+  --vuln CVE-2023-37920 --aliases GHSA-xqr8-7jwr-rhp7 \
+  --status not_affected --justification inline_mitigations_already_exist \
+  --impact-statement "We ship our own CA bundle and never load certifi's." \
+  --author "@alice" --file vex/CVE-2023-37920.json
+```
+
+- `--product` is the package URL exactly as the SBOM lists it. grype applies a statement to an SBOM scan only on that match. A statement naming the application with the package as a subcomponent is ignored.
+- `--vuln` is the CVE, and `--aliases` holds the ID grype reports (`GHSA-...` for language packages). Without the alias, grype does not apply the statement.
+- Statuses: `not_affected` needs a `--justification` (`component_not_present`, `vulnerable_code_not_present`, `vulnerable_code_not_in_execute_path`, `vulnerable_code_cannot_be_controlled_by_adversary`, `inline_mitigations_already_exist`). `affected` needs an `--action-statement`. `fixed` needs `--status-notes` naming the patched build or backport commit. `under_investigation` needs nothing extra. `--product` must carry the exact version: a package URL without one could cover every version.
+
+**Review.** The PR that adds the file is the review record: a security reviewer approves it. This repository cannot enforce that for you: add `/vex/ @sparkgeo/security-team` to the consuming repo's CODEOWNERS and turn on "Require review from Code Owners" in its branch ruleset. Without both, any approver can merge a dependency bump together with the statement that hides its CVE from the gate, and the finding it closes links to the PR (#61, #185). The `vex` job fails on a statement with a missing status, product, justification or action statement. It warns when a statement names a package that is not in the SBOM. The `sbom-scan` job warns when a statement matches no finding grype reports (stale), or when grype did not apply a `not_affected` or `fixed` statement and still counts the match, so both get fixed or removed.
+
+**Reaching the client.** `vex.yml` runs after `sbom-generate.yml` and publishes `vex.openvex.json` (for grype, Trivy and other OpenVEX readers) and `vex.cyclonedx.json` (for Dependency-Track) as release assets beside the SBOM. A client's scanner given both stops flagging what the statements cover. In this repository's own gate, `sbom-scan.yml` with `vex-artifact` lists covered matches as notices ("not_affected per VEX" or "fixed per VEX"); they stay out of the blocking count.
+
+```yaml
+# .github/workflows/release.yml (same file as the sbom and sbom-scan jobs)
+  vex:
+    needs: sbom
+    uses: sparkgeo/github-actions/.github/workflows/vex.yml@<SHA>
+    permissions:
+      contents: write   # release assets; contents: read when attach-to-release is false
+    with:
+      actions-ref: <SHA>
+      statements-dir: vex   # default
+```
+
+**Signed attestation (Advanced, release only).** `vexctl attest` only attests images that appear as products in the statements, which conflicts with the package-URL products grype needs. Instead, attach the merged document to the released image in the release job with the cosign composite (#15): `cosign attest --yes --type openvex --predicate vex.openvex.json <image>@<digest>`. Keyless signing needs the job's `id-token: write` OIDC token and push access to the registry, so this step runs only in a real release; CI does not exercise it.
+
+`tests/vex` holds an SBOM with certifi 2022.12.7 and a `not_affected` statement for CVE-2023-37920 (GHSA-xqr8-7jwr-rhp7). `tests/vex/run.sh` checks the statement checks, the stale checks and the CycloneDX copy. It also checks the shared gate and `vex-report.sh` against grype results recorded with and without the statement: at `fail-on-severity: critical` the gate blocks without the VEX and passes with it. The `vex` CI job runs the composite and live grype with the merged VEX at `fail-on-severity: none`, and asserts 1 suppressed match and 0 stale statements. It does not gate on a threshold, because new advisories for the fixture package would break it.
 
 ## Consuming repo CI setup
 

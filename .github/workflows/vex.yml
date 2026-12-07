@@ -1,0 +1,155 @@
+name: VEX
+
+# Reusable build-stage workflow (SecOps plan Step 2 Standard; issue #232):
+# checks the reviewed OpenVEX statements committed under vex/, merges them
+# into vex.openvex.json, writes a CycloneDX VEX copy for Dependency-Track,
+# uploads both as a workflow artefact and attaches them to the GitHub release
+# beside the SBOM on a `release` event. Feed the artefact to sbom-scan.yml
+# (vex-artifact) so grype drops the matches it covers. Run it after
+# sbom-generate.yml in the same workflow.
+#
+# Deliberately does NOT use step-security/harden-runner: this workflow runs in
+# the caller's context and may be consumed by private repos where third-party
+# CI telemetry is not acceptable. It reaches github.com only (vexctl release).
+
+on:
+  workflow_call:
+    inputs:
+      statements-dir:
+        description: 'Reviewed OpenVEX documents committed in the repo, one per decision'
+        default: 'vex'
+        type: string
+      sbom-artifact:
+        description: 'Workflow artefact holding the SBOM the statements apply to (from sbom-generate.yml)'
+        default: 'sbom'
+        type: string
+      sbom-file:
+        description: 'SBOM file inside that artefact'
+        default: 'sbom.cyclonedx.json'
+        type: string
+      artifact-name:
+        description: >-
+          Name of the uploaded VEX artefact, and the prefix of the release
+          assets (<artifact-name>.openvex.json, <artifact-name>.cyclonedx.json).
+          Give each call in one release its own name, or the later call
+          overwrites the earlier assets.
+        default: 'vex'
+        type: string
+      attach-to-release:
+        description: 'Upload the VEX documents as release assets on a release event (caller must grant contents: write)'
+        default: true
+        type: boolean
+      runs-on:
+        description: >-
+          Runner label. Default: Blacksmith x64. Use ubuntu-latest in repos
+          without the Blacksmith GitHub App (otherwise the job waits for a
+          runner until GitHub cancels it). vexctl runs on x64 and arm64.
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      vexctl-version:
+        description: "vexctl version (no leading 'v')"
+        default: '0.4.4'
+        type: string
+      actions-ref:
+        description: >-
+          Ref or commit SHA of sparkgeo/github-actions to load the vex
+          composite from. Pin this to the SAME SHA you pinned vex.yml to, so
+          the whole workflow is immutable.
+        default: 'main'
+        type: string
+    outputs:
+      artifact-name:
+        description: 'Name of the uploaded VEX artefact'
+        value: ${{ inputs.artifact-name }}
+      stale-count:
+        description: 'Statements whose packages are not in the SBOM'
+        value: ${{ jobs.vex.outputs.stale-count }}
+
+# The vex job lowers its token to contents: read, so the composite loaded from
+# actions-ref never holds write access. Only the attach job inherits the
+# caller's grant: callers grant `contents: write` on release workflows that
+# want assets attached, `contents: read` otherwise. The attach job declares no
+# permissions on purpose: a called job that asks for more than the caller
+# grants fails the whole run at startup.
+jobs:
+  vex:
+    name: VEX
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      stale-count: ${{ steps.vex.outputs.stale-count }}
+    steps:
+      # Only the statements are read from the caller's repository.
+      - name: Checkout repository under test
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+          sparse-checkout: ${{ inputs.statements-dir }}
+
+      # Load the composite action at actions-ref into a fixed path, then invoke
+      # it locally. Immutable only when the caller pins actions-ref to a SHA.
+      - name: Checkout vex composite action
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          persist-credentials: false
+
+      - name: Download SBOM artefact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: ${{ inputs.sbom-artifact }}
+          path: ${{ runner.temp }}/sbom
+
+      - id: vex
+        uses: ./.sparkgeo-github-actions/.github/actions/vex
+        with:
+          statements-dir: ${{ inputs.statements-dir }}
+          sbom: ${{ runner.temp }}/sbom/${{ inputs.sbom-file }}
+          output-dir: ${{ runner.temp }}/vex-out
+          version: ${{ inputs.vexctl-version }}
+
+      - name: Upload VEX artefact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ runner.temp }}/vex-out/
+          if-no-files-found: error
+
+  attach:
+    name: Attach VEX to release
+    needs: vex
+    if: inputs.attach-to-release && github.event_name == 'release'
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 10
+    steps:
+      - name: Download VEX artefact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ runner.temp }}/vex-out
+
+      - name: Upload release assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+          NAME: ${{ inputs.artifact-name }}
+          OUT: ${{ runner.temp }}/vex-out
+          ASSETS: ${{ runner.temp }}/release-assets
+        run: |
+          set -euo pipefail
+          mkdir -p "${ASSETS}"
+          cp "${OUT}/vex.openvex.json" "${ASSETS}/${NAME}.openvex.json"
+          cp "${OUT}/vex.cyclonedx.json" "${ASSETS}/${NAME}.cyclonedx.json"
+          # --clobber makes a retry or a re-run of the same release job replace its assets.
+          for attempt in 1 2 3; do
+            gh release upload "${TAG}" "${ASSETS}"/* --clobber && exit 0
+            echo "::warning title=vex::release upload attempt ${attempt} failed"
+            sleep $((attempt * 10))
+          done
+          exit 1

@@ -577,3 +577,55 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/storage-optimizer
+
+  # VEX (issue #232): vex.py, the shared gate and vex-report.sh against
+  # recorded results, then the vex composite on the fixture statements and a
+  # live grype run on the fixture SBOM with the merged VEX. The live run gates
+  # at none: advisories published after the fixture was chosen would make a
+  # threshold flaky. It must report the one fixture match as not affected.
+  vex:
+    name: VEX
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Checks against recorded results
+        run: bash tests/vex/run.sh
+
+      - id: vex
+        uses: ./.github/actions/vex
+        with:
+          statements-dir: tests/vex/fixtures/vex
+          sbom: tests/vex/fixtures/sbom.cyclonedx.json
+          output-dir: ${{ runner.temp }}/vex-out
+
+      - name: Assert vexctl merge keeps the alias grype matches on
+        env:
+          OPENVEX: ${{ steps.vex.outputs.openvex }}
+        run: jq -e '.statements[0].vulnerability.aliases | index("GHSA-xqr8-7jwr-rhp7")' "${OPENVEX}"
+
+      - id: with
+        uses: ./.github/actions/grype
+        with:
+          sbom: tests/vex/fixtures/sbom.cyclonedx.json
+          fail-on-severity: none
+          sarif-upload: "false"
+          vex: ${{ steps.vex.outputs.openvex }}
+
+      - name: Assert the merged VEX covers the fixture match
+        env:
+          SUPPRESSED: ${{ steps.with.outputs.vex-suppressed-count }}
+          STALE: ${{ steps.with.outputs.vex-stale-count }}
+        run: |
+          [ "${SUPPRESSED}" = "1" ] || { echo "::error title=vex::expected 1 match not affected per VEX, got ${SUPPRESSED}"; exit 1; }
+          [ "${STALE}" = "0" ] || { echo "::error title=vex::expected 0 stale statements, got ${STALE}"; exit 1; }
