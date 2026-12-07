@@ -886,6 +886,28 @@ jobs:
           CONFTEST: ${{ runner.temp }}/conftest
         run: tests/k8s-policy/run.sh
 
+  # Cost gate (#91): gate.py against sample Infracost JSON. The infracost
+  # composite and cost-diff-tofu.yml that run it in consuming repos with
+  # INFRACOST_API_KEY land in #171 (issue #89).
+  cost-gate:
+    name: Cost Gate
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Gate fixtures
+        run: tests/infracost/run.sh
+
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
   # is its exit code, which needs continue-on-error + if:always; those are
