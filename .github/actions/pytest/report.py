@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """Turn JUnit XML and a line-rate coverage XML into a CI gate.
 
-Shared by the pytest and node-test composites: pytest's xunit1 JUnit plus
-coverage.py XML, or vitest/jest JUnit plus cobertura XML. Both coverage
-formats carry `line-rate` on the root element.
+Shared by the pytest, node-test and go-test composites: pytest's xunit1
+JUnit plus coverage.py XML, vitest/jest JUnit plus cobertura XML (both carry
+`line-rate` on the root element), or go-test's converted JUnit plus a
+coverage percentage.
 
 Inputs via env:
   JUNIT_XML           JUnit XML path
   COVERAGE_XML        coverage XML path (optional)
+  COVERAGE_PERCENT    coverage as a plain number, for tools without coverage
+                      XML (go-test: `go tool cover -func`); wins over COVERAGE_XML
   COVERAGE_THRESHOLD  minimum line coverage percent; 0 disables
   PYTEST_RC           pytest's exit code (pytest composite only)
-  TEST_RC             another runner's exit code (node-test composite)
+  TEST_RC             another runner's exit code (node-test, go-test)
   WORKDIR             directory the tests ran in, relative to the repo root
   REPORT_TOOL         annotation title and summary heading; default pytest
 
@@ -96,19 +99,27 @@ def main() -> int:
             failed += 1
             # pytest xunit1 sets file; jest-junit sets file when
             # JEST_JUNIT_ADD_FILE_ATTRIBUTE is on; vitest puts the path in
-            # classname. pytest's `line` is zero-based; the others omit it.
+            # classname. pytest's `line` is zero-based; go test's is one-based;
+            # the others omit it (annotation lands on line 1).
             classname = case.get("classname", "")
             # Only a classname that looks like a script path ("GET /users" is a name).
             file = case.get("file") or (classname if JS_FILE.fullmatch(classname) else None)
             if file:  # relative to where the tests ran; annotations want the repo root
                 file = os.path.normpath(os.path.join(workdir, file))
-            line = int(case.get("line", "0") or 0) + 1
+            # Only go-test's converter writes a one-based line; keep +1 for the rest.
+            line = max(1, int(case.get("line", "0") or 0) + (0 if tool == "go" and case.get("line") else 1))
             annotate("error", f"{tool} {name}", bad.get("message") or (bad.text or "").strip() or "failed", file, line)
         elif case.find("skipped") is not None:
             skipped += 1
 
     coverage = None
-    if cov_path:
+    cov_pct = os.environ.get("COVERAGE_PERCENT", "")
+    if cov_pct:
+        try:
+            coverage = float(cov_pct)
+        except ValueError:
+            annotate("error", "coverage", f"COVERAGE_PERCENT is not a number: {cov_pct!r}")
+    elif cov_path:
         try:
             rate = ET.parse(cov_path).getroot().get("line-rate")
             coverage = float(rate) * 100
