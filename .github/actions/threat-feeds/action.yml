@@ -3,7 +3,8 @@ description: |
   Downloads the normalised threat-intelligence snapshot published by this
   repo's daily mirror (threat-feeds-mirror.yml, issue #109): CISA KEV, FIRST
   EPSS and abuse.ch Feodo Tracker always, abuse.ch ThreatFox and URLhaus when
-  the mirror has an abuse.ch Auth-Key. Each feed is one JSON file with a
+  the mirror has an abuse.ch Auth-Key; also the CISA advisories RSS and the
+  CISA Vulnrichment SSVC values of recent KEV entries (#187). Each feed is one JSON file with a
   common envelope and the IOC expiry policy already applied. Checks each file
   against SHA256SUMS and the envelope schema_version, warns when a feed is
   stale, and caches the set per snapshot, so a consuming workflow talks only
@@ -13,13 +14,13 @@ description: |
   The checksum check proves the files match SHA256SUMS from the same release
   (integrity in transit and in cache). It does not prove who published them.
 
-  Entry schema: {value, type (cve|ip|domain|url), confidence 0-100,
+  Entry schema: {value, type (cve|ip|domain|url|advisory), confidence 0-100,
   first_seen?, last_seen?, expires_at?, meta?}. See README "Threat Feeds".
 
   Required permissions on calling job: contents: read
 inputs:
   feeds:
-    description: "Comma-separated subset of kev, epss, feodo, threatfox, urlhaus. threatfox and urlhaus are published only when the mirror has an abuse.ch Auth-Key."
+    description: "Comma-separated subset of kev, epss, feodo, advisories, vulnrichment, threatfox, urlhaus. threatfox and urlhaus are published only when the mirror has an abuse.ch Auth-Key."
     default: "kev,epss,feodo"
   ref:
     description: "`latest`, a date (YYYY-MM-DD) for that day's snapshot, or a full release tag."
@@ -67,8 +68,8 @@ runs:
         for f in "${raw[@]}"; do
           f="$(echo "${f}" | tr -d ' ')"
           case "${f}" in
-            kev|epss|feodo|threatfox|urlhaus) list+=("${f}") ;;
-            *) echo "::error title=threat-feeds::unknown feed '${f}' (want kev, epss, feodo, threatfox, urlhaus)"; exit 1 ;;
+            kev|epss|feodo|advisories|vulnrichment|threatfox|urlhaus) list+=("${f}") ;;
+            *) echo "::error title=threat-feeds::unknown feed '${f}' (want kev, epss, feodo, advisories, vulnrichment, threatfox, urlhaus)"; exit 1 ;;
           esac
         done
         [ "${#list[@]}" -gt 0 ] || { echo "::error title=threat-feeds::feeds is empty"; exit 1; }

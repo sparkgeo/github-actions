@@ -4,8 +4,9 @@ name: Threat Feeds Mirror
 # (SecOps plan Step 27, issue #109). Fetches CISA KEV, FIRST EPSS and the
 # abuse.ch Feodo Tracker blocklist, plus abuse.ch ThreatFox and URLhaus when
 # the ABUSECH_AUTH_KEY secret is set (abuse.ch requires an Auth-Key for both
-# since 2026-10-21). Normalises each to one JSON envelope with the IOC expiry
-# policy applied, and publishes the set with SHA256SUMS as assets on a dated
+# since 2026-10-21), the CISA advisories RSS, and the Vulnrichment SSVC record
+# of every KEV entry added in the last 30 days (issue #187). Normalises each
+# to one JSON envelope with the IOC expiry policy applied, and publishes the set with SHA256SUMS as assets on a dated
 # release (threat-feeds-YYYY-MM-DD) and on a permanent `threat-feeds-latest`
 # release whose assets are replaced in place. Consuming workflows read the
 # mirror through the `threat-feeds` composite and never talk to the upstream
@@ -51,6 +52,7 @@ jobs:
           # Hosts this job needs, for block mode and docs/egress-allowlist.md
           # when #83 (#139) lands: www.cisa.gov, epss.empiricalsecurity.com,
           # feodotracker.abuse.ch, threatfox-api.abuse.ch, urlhaus-api.abuse.ch,
+          # raw.githubusercontent.com (Vulnrichment records),
           # github.com, api.github.com, uploads.github.com,
           # release-assets.githubusercontent.com (all :443).
 
@@ -81,6 +83,51 @@ jobs:
           fetch kev kev.json https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json
           fetch epss epss.csv.gz https://epss.empiricalsecurity.com/epss_scores-current.csv.gz
           fetch feodo feodo.json https://feodotracker.abuse.ch/downloads/ipblocklist.json
+          fetch advisories advisories.xml https://www.cisa.gov/cybersecurity-advisories/all.xml
+
+          # Vulnrichment: one record per KEV entry added in the last 30 days, from
+          # cisagov/vulnrichment (<year>/<n div 1000>xxx/CVE-<year>-<n>.json). A missing
+          # record is a warning; a broken KEV file or no jq output fails the feed.
+          # Runs inside an `if`, where bash ignores set -e (even in this subshell): every
+          # step that can fail checks itself and exits non-zero.
+          vulnrichment() (
+            VR="${RAW}/vulnrichment"; mkdir -p "${VR}" || exit 1
+            CUTOFF="$(date -u -d '30 days ago' +%F)" \
+              jq -r '.vulnerabilities[] | select(.dateAdded >= env.CUTOFF) | .cveID' "${RAW}/kev.json" > "${VR}.list" || exit 1
+            want=0; got=0; misses=0; deadline=$((SECONDS + 300))
+            while IFS= read -r cve; do
+              [[ "${cve}" =~ ^CVE-([0-9]{4})-([0-9]{4,})$ ]] || { echo "::warning title=threat-feeds vulnrichment::bad id ${cve}"; continue; }
+              want=$((want + 1))
+              # Five minutes or five misses in a row: the host or the repo layout is broken.
+              if [ "${SECONDS}" -ge "${deadline}" ] || [ "${misses}" -ge 5 ]; then
+                echo "::error title=threat-feeds vulnrichment::stopped at ${cve} (deadline or ${misses} misses in a row)"; exit 1
+              fi
+              year="${BASH_REMATCH[1]}"; n="${BASH_REMATCH[2]}"; prefix="$(( 10#${n} / 1000 ))xxx"
+              if curl -sSfL --max-time 20 --retry 1 -o "${VR}/${cve}.json" \
+                "https://raw.githubusercontent.com/cisagov/vulnrichment/develop/${year}/${prefix}/${cve}.json"; then
+                got=$((got + 1)); misses=0
+              else
+                echo "::warning title=threat-feeds vulnrichment::no record for ${cve}"; rm -f "${VR}/${cve}.json"; misses=$((misses + 1))
+              fi
+            done < <(sort -u "${VR}.list")
+            echo "vulnrichment records: ${got} of ${want}"
+            # A new KEV entry can lack a record for a day or two; most missing means the fetch is broken.
+            if [ "${want}" -gt 0 ] && [ $((got * 2)) -lt "${want}" ]; then
+              echo "::error title=threat-feeds vulnrichment::only ${got} of ${want} records fetched"; exit 1
+            fi
+            if [ "${got}" -gt 0 ]; then
+              jq -s '{records: .}' "${VR}"/*.json > "${RAW}/vulnrichment.json" || exit 1
+            else
+              jq -n '{records: []}' > "${RAW}/vulnrichment.json" || exit 1
+            fi
+          )
+          echo "::group::vulnrichment"
+          if [[ " ${ok[*]} " == *" kev "* ]] && vulnrichment; then
+            ok+=(vulnrichment)
+          else
+            echo "::error title=threat-feeds vulnrichment::fetch failed (needs kev)"; failed+=(vulnrichment)
+          fi
+          echo "::endgroup::"
           if [ -n "${ABUSECH_AUTH_KEY}" ]; then
             fetch threatfox threatfox.json -X POST -H "Auth-Key: ${ABUSECH_AUTH_KEY}" \
               -d '{"query":"get_iocs","days":7}' https://threatfox-api.abuse.ch/api/v1/
@@ -125,7 +172,7 @@ jobs:
           set -uo pipefail
           RAW="${RUNNER_TEMP}/raw"; PREV="${RUNNER_TEMP}/prev"; OUT="${RUNNER_TEMP}/feeds"
           mkdir -p "${OUT}"
-          declare -A file=([kev]=kev.json [epss]=epss.csv.gz [feodo]=feodo.json [threatfox]=threatfox.json [urlhaus]=urlhaus.csv)
+          declare -A file=([kev]=kev.json [epss]=epss.csv.gz [feodo]=feodo.json [threatfox]=threatfox.json [urlhaus]=urlhaus.csv [advisories]=advisories.xml [vulnrichment]=vulnrichment.json)
           declare -A status=()
           failed=()
           carry() {  # <feed>: keep yesterday's file so consumers still get it
@@ -151,7 +198,7 @@ jobs:
           {
             echo "| Feed | Status | Entries | Expired (dropped) | Skipped | Fetched |"
             echo "|---|---|---|---|---|---|"
-            for feed in kev epss feodo threatfox urlhaus; do
+            for feed in kev epss feodo advisories vulnrichment threatfox urlhaus; do
               if [ -f "${OUT}/${feed}.json" ]; then
                 STATUS="${status[${feed}]}" jq -r \
                   '"| \(.feed) | \(env.STATUS) | \(.count) | \(.dropped_count) | \(.skipped_count) | \(.fetched_at) |"' "${OUT}/${feed}.json"

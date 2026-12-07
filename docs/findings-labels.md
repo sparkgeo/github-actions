@@ -14,7 +14,7 @@ Labels used to track security findings and exceptions. The SLA rows and the work
 | `sla:low` | `C2E0C6` | Low: 90 days or next scheduled maintenance in production; tracked only in non-production. |
 | `exception-requested` | `D4C5F9` | An exception request, not yet approved. Applied by the exception template. |
 | `exception-approved` | `5319E7` | Approved by a member of `@sparkgeo/security-team` other than the requester; time-boxed to 90 days. Applied by the approver. |
-| `validation:high` | `F9D0C4` | A High-tier validation trigger: the control is validated within 72 hours of the issue opening. Applied at triage from the form's Tier field. See [`docs/validation.md`](validation.md). |
+| `validation:high` | `F9D0C4` | A High-tier validation trigger: the control is validated within 72 hours of the issue opening. Applied at triage from the form's Tier field, or at creation by the KEV trigger (docs/threat-feeds.md "Signals"). See [`docs/validation.md`](validation.md). |
 | `validation:medium` | `E4E669` | A Medium-tier validation trigger: validated within 7 days of the issue opening. Applied at triage from the form's Tier field. |
 | `validation:miss` | `5D0F0F` | A technique the controls neither prevented nor detected in a validation run. Always paired with `security-finding` and `sla:high`. |
 | `outcome:fix` | `0E8A16` | Decision outcome: remediated. A control-change fix carries the re-validation result; a code fix carries the merged PR and the passing re-scan. SSVC *Act*. |
