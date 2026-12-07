@@ -75,6 +75,10 @@ jobs:
     name: IOC Check
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 15
+    # One run per PR at a time, so two runs never both post the comment.
+    concurrency:
+      group: ioc-check-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
     outputs:
       match-count: ${{ steps.ioc.outputs.match-count }}
       blocking-count: ${{ steps.ioc.outputs.blocking-count }}
@@ -83,12 +87,13 @@ jobs:
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
+          fetch-depth: 0  # PR mode diffs against the merge base with the base branch
           # The second checkout below shares the Blacksmith git mirror; keep this one's objects its own.
           dissociate: true
 
       # Load the composite actions at the caller-pinned ref into a fixed path,
-      # then invoke them locally. Keeps the action reference immutable (no
-      # mutable cross-repo @main) while honouring the repo's SHA-pin policy.
+      # then invoke them locally. The reference is immutable only when the
+      # caller passes actions-ref as a SHA; the default 'main' floats (#282).
       - name: Checkout sparkgeo composite actions
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
@@ -127,8 +132,10 @@ jobs:
       # One comment per PR, found by its marker and edited in place. A clean
       # run after a finding rewrites it to "no indicators matched" rather than
       # deleting it, so the history stays visible. Fork PRs get a read-only
-      # token and are skipped.
+      # token and are skipped. A comment error (a caller that did not grant
+      # pull-requests: write) must not fail an advisory run.
       - name: Update PR comment
+        continue-on-error: true
         if: >-
           always() && inputs.comment && github.event_name == 'pull_request'
           && github.event.pull_request.head.repo.full_name == github.repository
@@ -141,8 +148,10 @@ jobs:
           MATCHES: ${{ steps.ioc.outputs.match-count }}
         run: |
           set -euo pipefail
+          # --jq runs once per page: keep the first id of all pages.
           existing="$(gh api --paginate "repos/${REPO}/issues/${PR}/comments" \
-            --jq '[.[] | select(.body | startswith("<!-- ioc-check -->")) | .id] | first // empty')"
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- ioc-check -->"))) | .id')"
+          existing="${existing%%$'\n'*}"
           if [ -z "${existing}" ] && [ "${MATCHES}" = "0" ]; then
             echo "no matches and no earlier comment; nothing to post"
             exit 0

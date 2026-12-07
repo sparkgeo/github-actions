@@ -1132,8 +1132,12 @@ jobs:
       - name: Fixture scan must be clean
         env:
           MATCHES: ${{ steps.fixture-scan.outputs.match-count }}
+          FINDINGS: ${{ runner.temp }}/ioc-fixture/findings.json
         run: |
           [ "${MATCHES}" = "0" ] || { echo "::error title=ioc-check::expected 0 matches, got ${MATCHES}"; exit 1; }
+          # 0 matches from 0 files would prove nothing.
+          scanned="$(jq -r .files_scanned "${FINDINGS}")"
+          [ "${scanned}" -gt 0 ] || { echo "::error title=ioc-check::fixture scan read no files"; exit 1; }
 
       - name: Check for a published snapshot
         id: snapshot

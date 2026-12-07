@@ -20,7 +20,7 @@ inputs:
     description: "Comma-separated globs to skip. Empty uses the built-in set (node_modules, .terraform, vendor, tests)."
     default: ""
   base-sha:
-    description: "When set, only files changed between this commit and HEAD are scanned (PR mode)."
+    description: "When set, only files HEAD changed since it diverged from this commit are scanned (PR mode). Needs the history to the merge base (checkout fetch-depth: 0)."
     default: ""
   block-on:
     description: "Comma-separated categories that fail the step (c2-ip, c2-domain, malware-url). Empty (the default) is advisory: warnings only."
@@ -54,10 +54,16 @@ runs:
           exit 0
         fi
         if [ -n "${BASE_SHA}" ]; then
-          git fetch --no-tags --depth=1 origin "${BASE_SHA}"
-          git diff --name-only --diff-filter=ACMR "${BASE_SHA}" HEAD > "${LIST}"
+          # Three-dot diff: only what HEAD changed since it left the base, not what the base gained since.
+          # It needs the history back to the merge base: check out with fetch-depth: 0 (a fetch here
+          # has no credentials in a private repo when the checkout did not persist them).
+          if ! git merge-base "${BASE_SHA}" HEAD > /dev/null 2>&1; then
+            echo "::error title=ioc-check::no merge base with ${BASE_SHA}; check out with fetch-depth: 0"
+            exit 2
+          fi
+          git diff -z --name-only --diff-filter=ACMR "${BASE_SHA}...HEAD" > "${LIST}"
         else
-          git ls-files > "${LIST}"
+          git ls-files -z > "${LIST}"
         fi
         echo "list=${LIST}" >> "${GITHUB_OUTPUT}"
         echo "$(wc -l < "${LIST}") candidate files"

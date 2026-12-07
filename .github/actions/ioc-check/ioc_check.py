@@ -24,7 +24,9 @@ import json
 import os
 import re
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 FEEDS = ("threatfox", "feodo", "urlhaus")
 CATEGORIES = ("c2-ip", "c2-domain", "malware-url")
@@ -52,17 +54,35 @@ NEVER_MATCH = [ipaddress.ip_network(n) for n in (
     "224.0.0.0/4", "255.255.255.255/32",
 )]
 
-IPV4 = re.compile(r"(?<![\w.])(\d{1,3}(?:\.\d{1,3}){3})(?:/(\d{1,2}))?(?![\w.])")
-URL = re.compile(r"https?://[^\s\"'<>()\[\]`]+")
+# A trailing full stop ends a sentence, not the address. A /NN followed by another / is a URL path.
+IPV4 = re.compile(r"(?<![\w.])(\d{1,3}(?:\.\d{1,3}){3})(?:/(\d{1,2})(?![\w/]|\.\w))?(?!\w|\.\w)")
+URL = re.compile(r"https?://[^\s\"'<>()\[\]`]+", re.I)
+MAX_REPORT_ROWS = 200  # a PR comment body is capped at 65536 characters
+MIN_CODE_PREFIX = 16  # a broader CIDR in code (0.0.0.0/1, an allow-all) is a rule, not an indicator
 HOST = re.compile(r"(?<![\w.-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62})(?![\w-])")
 
 
+def esc(value):
+    """Workflow-command message: file names and tokens come from the PR, so no raw newline may start a command."""
+    return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def esc_prop(value):
+    """Workflow-command property (file=...): also escape the separators."""
+    return esc(value).replace(":", "%3A").replace(",", "%2C")
+
+
+def cell(value):
+    """Markdown table cell: a file name from the PR must not end the code span or the row."""
+    return str(value).replace("`", "'").replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+
+
 def warn(msg):
-    print(f"::warning title=ioc-check::{msg}")
+    print(f"::warning title=ioc-check::{esc(msg)}")
 
 
 def usage_error(msg):
-    print(f"::error title=ioc-check::{msg}")
+    print(f"::error title=ioc-check::{esc(msg)}")
     return 2
 
 
@@ -82,16 +102,27 @@ def parse_net(text):
 
 
 def norm_url(u):
-    return u.rstrip("/").lower() if u.count("/") <= 2 else u.rstrip("/")
+    """Scheme and host are case-insensitive; path and query are not."""
+    try:
+        p = urlsplit(u)
+    except ValueError:
+        return u
+    return urlunsplit((p.scheme.lower(), p.netloc.lower(), p.path.rstrip("/"), p.query, p.fragment))
 
 
 def redact(feed, entry):
-    """Feed URLs with a path never leave this script in clear."""
+    """Feed URLs with more than a host (path, query, fragment) never leave this script in clear."""
     value = entry["value"]
-    if entry["type"] != "url" or value.rstrip("/").count("/") <= 2:
+    if entry["type"] != "url":
+        return value
+    try:
+        p = urlsplit(value)
+    except ValueError:
+        p = None
+    if p and not (p.path.strip("/") or p.query or p.fragment):
         return value
     ioc_id = (entry.get("meta") or {}).get("id")
-    return f"{feed}#{ioc_id}" if ioc_id else f"{feed}#{value.split('/')[2]}/…"
+    return f"{feed}#{ioc_id}" if ioc_id else f"{feed}#{p.netloc if p else '?'}/…"
 
 
 class Index:
@@ -111,24 +142,39 @@ class Index:
             with open(path) as f:
                 data = json.load(f)
             self.snapshot[feed] = data.get("fetched_at")
+            unusable = expired = 0
+            now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")  # normalize.py's iso() format
             for e in data.get("entries", []):
                 if (feed, e["type"]) not in CATEGORY_OF:
+                    continue
+                if e.get("expires_at") and e["expires_at"] < now:  # a carried-over snapshot keeps expired rows
+                    expired += 1
                     continue
                 if e["type"] == "ip":
                     net = parse_net(e["value"])
                     if net:
                         self.ips[net.network_address] = (feed, e)
+                    else:
+                        unusable += 1
                 elif e["type"] == "cidr":
                     net = parse_net(e["value"])
                     if net:
                         self.cidrs.append((net, feed, e))
+                    else:
+                        unusable += 1
                 elif e["type"] == "domain":
                     self.domains[e["value"].lower().rstrip(".")] = (feed, e)
                 else:
                     self.urls[norm_url(e["value"])] = (feed, e)
+            if expired:
+                warn(f"{feed}: {expired} expired entries not checked")
+            if unusable:  # IPv6, invalid, or a never-match range
+                warn(f"{feed}: {unusable} IP or CIDR entries not checked (IPv6, invalid or private)")
 
     def lookup_net(self, net):
         """Feed hits for a code IP or CIDR: contained feed IPs, overlapping feed CIDRs."""
+        if net.prefixlen < MIN_CODE_PREFIX:
+            return
         if net.num_addresses == 1:
             hit = self.ips.get(net.network_address)
             if hit:
@@ -173,14 +219,20 @@ def matches_glob(rel, pattern):
 def select_files(root, paths, exclude, files_from):
     root = Path(root)
     if files_from:
-        with open(files_from) as f:
-            rel = [l.strip() for l in f if l.strip()]
-        found = {r for r in rel if (root / r).is_file()}
+        with open(files_from, encoding="utf-8", errors="replace") as f:
+            data = f.read()
+        # NUL-separated (git -z: names unquoted, any byte) or one path per line.
+        found = {r for r in (data.split("\0") if "\0" in data else data.splitlines()) if r.strip()}
     else:
         found = set()
         for dirpath, _, names in os.walk(root):
             for n in names:
                 found.add((Path(dirpath) / n).relative_to(root).as_posix())
+    # Regular files only: a symlink (broken, or out of the tree) is not scanned.
+    regular = {r for r in found if (root / r).is_file() and not (root / r).is_symlink()}
+    if files_from and len(regular) < len(found):
+        warn(f"{len(found) - len(regular)} listed path(s) not regular files, skipped")
+    found = regular
     includes = [p.strip() for p in paths.split(",") if p.strip()]
     excludes = [x.strip() for x in exclude.split(",") if x.strip()]
     return sorted(f for f in found
@@ -236,9 +288,13 @@ def write_report(path, matches, snapshot, block_on):
         lines.append("")
         lines.append("| Indicator | Matched | Category | Feed | Confidence | First seen | Location | Blocks |")
         lines.append("|---|---|---|---|---|---|---|---|")
-        for m in matches:
+        for m in matches[:MAX_REPORT_ROWS]:
             lines.append(f"| `{m['indicator']}` | `{m['matched']}` | {m['category']} | {m['feed']} | {m['confidence']} "
-                         f"| {m['first_seen'] or ''} | `{m['file']}:{m['line']}` | {'yes' if m['blocking'] else 'no'} |")
+                         f"| {m['first_seen'] or ''} | `{cell(m['file'])}:{m['line']}` | {'yes' if m['blocking'] else 'no'} |")
+        if len(matches) > MAX_REPORT_ROWS:
+            lines.append("")
+            lines.append(f"First {MAX_REPORT_ROWS} of {len(matches)} rows; the full list is in the "
+                         "`ioc-check` artefact (findings.json).")
     lines.append("")
     snap = ", ".join(f"{k} {v}" for k, v in snapshot.items()) or "none"
     lines.append(f"Blocking categories: `{block_on or '(advisory)'}`. Snapshot: {snap}.")
@@ -259,7 +315,7 @@ def main():
     ap.add_argument("--report", required=True)
     ap.add_argument("--paths", default=DEFAULT_PATHS)
     ap.add_argument("--exclude", default=DEFAULT_EXCLUDE)
-    ap.add_argument("--files-from", help="newline-separated paths relative to --root, e.g. git ls-files; --paths still filters them")
+    ap.add_argument("--files-from", help="paths relative to --root, NUL- or newline-separated, e.g. git ls-files -z; --paths still filters them")
     ap.add_argument("--block-on", default="", help="comma-separated categories that fail the check; empty = advisory")
     args = ap.parse_args()
 
@@ -273,7 +329,11 @@ def main():
         return usage_error(f"root {args.root} does not exist")
 
     index = Index()
-    index.load(args.feeds_dir)
+    try:
+        index.load(args.feeds_dir)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        # A broken snapshot is a usage error (2), never a blocking match (1).
+        return usage_error(f"feed snapshot unreadable: {type(e).__name__}: {e}")
 
     matches = []
     files = select_files(args.root, args.paths, args.exclude, args.files_from)
@@ -285,8 +345,8 @@ def main():
 
     for m in matches:
         level = "error" if m["blocking"] else "warning"
-        print(f"::{level} file={m['file']},line={m['line']},title=ioc-check::{m['indicator']} {m['category']} "
-              f"({m['feed']}, confidence {m['confidence']})")
+        print(f"::{level} file={esc_prop(m['file'])},line={m['line']},title=ioc-check::"
+              + esc(f"{m['indicator']} {m['category']} ({m['feed']}, confidence {m['confidence']})"))
 
     blocking = sum(1 for m in matches if m["blocking"])
     with open(args.output, "w") as f:
