@@ -93,6 +93,57 @@ Bind to a specific repo and branch — never the whole org:
    AWS_DEPLOY_ROLE_ARN = arn:aws:iam::123456789012:role/sparkgeo-app-deploy
    ```
 
+### Plan role (read-only, for cost-diff-tofu.yml)
+
+`tofu plan` needs to read every resource it manages and the state backend, and nothing more. One role per account. A `pull_request` run presents the subject `repo:ORG/REPO:pull_request` (no branch), so the trust policy matches that subject exactly:
+
+```json
+"Condition": {
+  "StringEquals": {
+    "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+    "token.actions.githubusercontent.com:sub": "repo:ORG/REPO:pull_request"
+  }
+}
+```
+
+Every same-repo pull request can assume this role, and `tofu plan` runs the pull request's own modules and providers with it. Keep it read-only and deny data-plane reads, so PR code can list resources but not read their contents. Permissions:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadState",
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:ListBucket"],
+      "Resource": ["arn:aws:s3:::STATE_BUCKET", "arn:aws:s3:::STATE_BUCKET/*"]
+    },
+    {
+      "Sid": "ReadLockTable",
+      "Effect": "Allow",
+      "Action": ["dynamodb:GetItem", "dynamodb:DescribeTable"],
+      "Resource": "arn:aws:dynamodb:REGION:ACCOUNT_ID:table/LOCK_TABLE"
+    },
+    {
+      "Sid": "DenyDataPlaneReads",
+      "Effect": "Deny",
+      "Action": [
+        "s3:GetObject", "s3:GetObjectVersion",
+        "secretsmanager:GetSecretValue",
+        "ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath",
+        "kms:Decrypt",
+        "dynamodb:Query", "dynamodb:Scan", "dynamodb:BatchGetItem",
+        "lambda:GetFunction",
+        "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"
+      ],
+      "NotResource": ["arn:aws:s3:::STATE_BUCKET/*", "arn:aws:dynamodb:REGION:ACCOUNT_ID:table/LOCK_TABLE"]
+    }
+  ]
+}
+```
+
+Attach the AWS managed `ReadOnlyAccess` policy alongside it for the provider's `Describe*`, `Get*` and `List*` calls; the explicit deny wins over it. A stack whose plan reads a secret or parameter value through a data source fails to plan under this role: pass the value another way, or allow that one ARN. If the state is encrypted with a customer-managed KMS key, add that key's ARN to `NotResource`. The workflows plan with `-lock=false`, so the role never needs `dynamodb:PutItem`; with S3 native locking (`use_lockfile = true`) the lock-table statement is not needed at all.
+
 ## GitHub environments and environment-scoped secrets
 
 For production deployments, gate the job on a GitHub environment with protection rules:
