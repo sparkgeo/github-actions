@@ -1,0 +1,122 @@
+name: Test (Node)
+
+# Reusable Node.js test gate: vitest or jest under coverage with a minimum
+# line-coverage threshold. Implements the per-runtime test contract defined by
+# test-python.yml (working-directory, runtime-version, coverage-threshold,
+# extra-args, and the tests-* / coverage-percent outputs); test-go.yml (#73)
+# is planned to follow it.
+#
+# Deliberately does NOT use step-security/harden-runner: this workflow runs in
+# the caller's context and may be consumed by private repos where third-party
+# CI telemetry is not acceptable. See docs/approved-actions.md.
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: 'Project directory holding package.json and the lockfile'
+        default: '.'
+        type: string
+      runtime-version:
+        description: 'Node version; empty reads .nvmrc, then .node-version, then 22'
+        default: ''
+        type: string
+      coverage-threshold:
+        description: 'Minimum line coverage percentage; job fails below it (0 disables)'
+        default: 80
+        type: number
+      extra-args:
+        description: 'Extra arguments passed to vitest / jest, split like a shell command line (quotes group words, no expansion)'
+        default: ''
+        type: string
+      install-command:
+        description: 'Override dependency install (runs after setup-node)'
+        default: ''
+        type: string
+      test-command:
+        description: 'Override the test run; must write $JUNIT_XML and $COVERAGE_XML (cobertura)'
+        default: ''
+        type: string
+      pnpm-version:
+        description: 'pnpm version when pnpm-lock.yaml is present and package.json has no packageManager field'
+        default: ''
+        type: string
+      artifact-name:
+        description: 'Name of the uploaded JUnit/coverage artifact; give each call in one run its own'
+        default: 'node-test-results'
+        type: string
+      runs-on:
+        description: >-
+          Runner label. Default: Blacksmith x64. Use ubuntu-latest in repos
+          without the Blacksmith GitHub App (otherwise the job waits for a
+          runner until GitHub cancels it), or blacksmith-2vcpu-ubuntu-2404-arm
+          for arm64.
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      actions-ref:
+        description: >-
+          Ref or commit SHA of sparkgeo/github-actions to load the node-test
+          composite from. Pin this to the SAME SHA you pinned test-node.yml
+          to, so the whole workflow is immutable.
+        default: 'main'
+        type: string
+    outputs:
+      tests-total:
+        description: 'Number of test cases run'
+        value: ${{ jobs.node-test.outputs.tests-total }}
+      tests-failed:
+        description: 'Number of failed or errored test cases'
+        value: ${{ jobs.node-test.outputs.tests-failed }}
+      tests-skipped:
+        description: 'Number of skipped test cases'
+        value: ${{ jobs.node-test.outputs.tests-skipped }}
+      coverage-percent:
+        description: 'Line coverage percentage, one decimal, rounded down'
+        value: ${{ jobs.node-test.outputs.coverage-percent }}
+
+# Read-only: the job runs the project's install scripts and tests.
+permissions:
+  contents: read
+
+jobs:
+  node-test:
+    name: node-test
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      tests-total: ${{ steps.node-test.outputs.tests-total }}
+      tests-failed: ${{ steps.node-test.outputs.tests-failed }}
+      tests-skipped: ${{ steps.node-test.outputs.tests-skipped }}
+      coverage-percent: ${{ steps.node-test.outputs.coverage-percent }}
+    steps:
+      - name: Checkout repository under test
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      # Load the composite action at actions-ref into a fixed path, then invoke
+      # it locally. Immutable only when the caller pins actions-ref to a SHA.
+      # Sparse: this repo's JS test fixtures must not join the caller's vitest
+      # or jest run (both collect from dot folders) or its coverage.
+      - name: Checkout node-test composite action
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: .github/actions
+          persist-credentials: false
+
+      - id: node-test
+        uses: ./.sparkgeo-github-actions/.github/actions/node-test
+        with:
+          working-directory: ${{ inputs.working-directory }}
+          node-version: ${{ inputs.runtime-version }}
+          coverage-threshold: ${{ inputs.coverage-threshold }}
+          extra-args: ${{ inputs.extra-args }}
+          install-command: ${{ inputs.install-command }}
+          test-command: ${{ inputs.test-command }}
+          pnpm-version: ${{ inputs.pnpm-version }}
+          artifact-name: ${{ inputs.artifact-name }}

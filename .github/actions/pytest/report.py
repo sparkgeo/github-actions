@@ -1,18 +1,31 @@
 #!/usr/bin/env python3
-"""Turn pytest JUnit XML and coverage.py XML into a CI gate.
+"""Turn JUnit XML and a line-rate coverage XML into a CI gate.
 
-Inputs via env: JUNIT_XML, COVERAGE_XML, COVERAGE_THRESHOLD (percent; 0
-disables), PYTEST_RC (pytest's exit code) and WORKDIR (the directory pytest
-ran in, relative to the repository root). Writes tests-total / tests-failed / tests-skipped /
+Shared by the pytest and node-test composites: pytest's xunit1 JUnit plus
+coverage.py XML, or vitest/jest JUnit plus cobertura XML. Both coverage
+formats carry `line-rate` on the root element.
+
+Inputs via env:
+  JUNIT_XML           JUnit XML path
+  COVERAGE_XML        coverage XML path (optional)
+  COVERAGE_THRESHOLD  minimum line coverage percent; 0 disables
+  PYTEST_RC           pytest's exit code (pytest composite only)
+  TEST_RC             another runner's exit code (node-test composite)
+  WORKDIR             directory the tests ran in, relative to the repo root
+  REPORT_TOOL         annotation title and summary heading; default pytest
+
+Writes tests-total / tests-failed / tests-skipped /
 coverage-percent to GITHUB_OUTPUT, a table to GITHUB_STEP_SUMMARY, one
 ::error annotation per failed or errored test case, and exits 1 when any
-test failed, pytest collected no tests or stopped early (exit code 2 to 5),
-or coverage is below the threshold.
+test failed, no test ran, pytest stopped early (exit code 2 to 5), another
+runner exited non-zero without a failed test, or coverage is below the
+threshold.
 
 Stdlib only: this runs inside the project's Python, which may have nothing
 else installed. Invoked with -I so the project tree cannot shadow imports.
 """
 import os
+import re
 import sys
 import xml.etree.ElementTree as ET
 
@@ -44,6 +57,9 @@ def annotate(kind, title, message, file=None, line=None):
     print(f"::{kind} {','.join(props)}::{esc(message)}")
 
 
+# A vitest classname is the test file path; jest names can hold "/" too.
+JS_FILE = re.compile(r"(?:\S+/)?[^\s/]+\.[cm]?[jt]sx?")
+
 # pytest exit codes other than 0 (passed) and 1 (tests failed).
 PYTEST_EXIT = {
     2: "pytest was interrupted (collection error or KeyboardInterrupt)",
@@ -58,13 +74,15 @@ def main() -> int:
     cov_path = os.environ.get("COVERAGE_XML", "")
     threshold = float(os.environ.get("COVERAGE_THRESHOLD", "0") or 0)
     pytest_rc = int(os.environ.get("PYTEST_RC", "0") or 0)
+    test_rc = int(os.environ.get("TEST_RC", "0") or 0)
     workdir = os.environ.get("WORKDIR", ".") or "."
+    tool = os.environ.get("REPORT_TOOL", "pytest") or "pytest"
 
     try:
         root = ET.parse(junit_path).getroot()
     except (OSError, ET.ParseError) as exc:
-        reason = PYTEST_EXIT.get(pytest_rc, f"pytest exited {pytest_rc}")
-        annotate("error", "pytest", f"cannot read JUnit XML {junit_path} ({reason}): {exc}")
+        reason = PYTEST_EXIT.get(pytest_rc, f"pytest exited {pytest_rc}") if pytest_rc else f"{tool} exited {test_rc}"
+        annotate("error", tool, f"cannot read JUnit XML {junit_path} ({reason}): {exc}")
         return 1
 
     total = failed = skipped = 0
@@ -76,12 +94,16 @@ def main() -> int:
             bad = case.find("error")
         if bad is not None:
             failed += 1
-            file = case.get("file")
-            if file:  # relative to where pytest ran; annotations want the repo root
+            # pytest xunit1 sets file; jest-junit sets file when
+            # JEST_JUNIT_ADD_FILE_ATTRIBUTE is on; vitest puts the path in
+            # classname. pytest's `line` is zero-based; the others omit it.
+            classname = case.get("classname", "")
+            # Only a classname that looks like a script path ("GET /users" is a name).
+            file = case.get("file") or (classname if JS_FILE.fullmatch(classname) else None)
+            if file:  # relative to where the tests ran; annotations want the repo root
                 file = os.path.normpath(os.path.join(workdir, file))
-            # pytest's xunit1 `line` is zero-based.
             line = int(case.get("line", "0") or 0) + 1
-            annotate("error", f"pytest {name}", bad.get("message") or (bad.text or "").strip() or "failed", file, line)
+            annotate("error", f"{tool} {name}", bad.get("message") or (bad.text or "").strip() or "failed", file, line)
         elif case.find("skipped") is not None:
             skipped += 1
 
@@ -98,10 +120,16 @@ def main() -> int:
     cov_text = f"{cov_shown}%" if coverage is not None else "n/a"
     rc = 0
     if pytest_rc in PYTEST_EXIT:
-        annotate("error", "pytest", f"{PYTEST_EXIT[pytest_rc]} (exit code {pytest_rc})")
+        annotate("error", tool, f"{PYTEST_EXIT[pytest_rc]} (exit code {pytest_rc})")
         rc = 1
     if failed:
-        annotate("error", "pytest", f"{failed} of {total} tests failed")
+        annotate("error", tool, f"{failed} of {total} tests failed")
+        rc = 1
+    elif test_rc:
+        annotate("error", tool, f"{tool} exited {test_rc} without a failed test (startup error, bad arguments or no test files)")
+        rc = 1
+    if total == 0 and pytest_rc not in PYTEST_EXIT:
+        annotate("error", tool, "no tests ran")
         rc = 1
     if threshold > 0:
         if coverage is None:
@@ -112,7 +140,7 @@ def main() -> int:
             rc = 1
 
     out("GITHUB_STEP_SUMMARY", "\n".join([
-        "## pytest", "",
+        f"## {tool}", "",
         "| Tests | Failed | Skipped | Line coverage | Threshold |",
         "|---|---|---|---|---|",
         f"| {total} | {failed} | {skipped} | {cov_text} | {threshold:g}% |", "", "",
@@ -121,7 +149,7 @@ def main() -> int:
         f"tests-total={total}\n", f"tests-failed={failed}\n", f"tests-skipped={skipped}\n",
         f"coverage-percent={'' if coverage is None else cov_shown}\n",
     ]))
-    print(f"pytest: {total} tests, {failed} failed, {skipped} skipped; coverage {cov_text} (threshold {threshold:g}%)")
+    print(f"{tool}: {total} tests, {failed} failed, {skipped} skipped; coverage {cov_text} (threshold {threshold:g}%)")
     return rc
 
 
