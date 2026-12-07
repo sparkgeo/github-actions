@@ -4,7 +4,8 @@
 # For each stack: tofu init, tofu plan -lock=false, tofu show -json. A stack
 # missing from the checkout (new on the head ref, or deleted by the PR when
 # ROOT is the head) is skipped with a notice. Stacks must plan without -var
-# flags: set inputs with Terramate globals, tfvars files or TF_VAR_* env.
+# flags (a caller's env does not reach a reusable workflow): set inputs with
+# Terramate globals or committed terraform.tfvars / *.auto.tfvars files.
 set -euo pipefail
 
 ROOT="${1:?checkout root}"; STACKS="${2:?stack list}"; PLANS="${3:?plans dir}"
