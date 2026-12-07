@@ -58,6 +58,7 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | Trivy Package Scan | [`trivy`](.github/actions/trivy/action.yml) | Scans a directory of unpacked packages (Lambda deployment packages and layers) with `trivy rootfs`, which reads installed packages (`*.dist-info`, `node_modules`, jars); the shared `severity-gate` annotates each affected package and blocks at or above `fail-on-severity`; uploads SARIF. Installs the pinned trivy release verified against a recorded sha256 (x64 only) | `target` (required), `version` (default: `0.75.0`), `version-sha256`, `fail-on-severity` (default: `critical`), `sarif-upload` (default: `true`), `sarif-category` (default: `trivy`) |
 | VEX | [`vex`](.github/actions/vex/action.yml) | Checks OpenVEX statements (status, product, justification for `not_affected`, action statement for `affected`), flags statements whose packages are not in the SBOM, merges them with a checksum-verified vexctl and writes a CycloneDX VEX copy | `statements-dir` (default: `vex`), `sbom` (default: `sbom/sbom.cyclonedx.json`), `output-dir` (default: `vex-out`), `version` (default: `0.4.4`) |
 | Pytest Coverage Gate | [`pytest`](.github/actions/pytest/action.yml) | Runs pytest under coverage.py; fails on test failures or line coverage below the threshold. Inline annotations for failed tests, counts and coverage in the step summary, JUnit + coverage XML kept as an artifact. Detects uv.lock (checksum-verified uv, x64 or arm64), poetry.lock (poetry) or requirements*.txt (pip). Outputs `tests-total`, `tests-failed`, `tests-skipped`, `coverage-percent` | `working-directory` (default: `.`), `python-version` (default: `""` — `.python-version`, then `requires-python`, then `3.12`), `coverage-threshold` (default: `80`; `0` disables), `coverage-source` (default: `""`), `extra-args` (default: `""`), `install-command` (default: `""`), `artifact-name` (default: `pytest-results`), `uv-version` (default: `0.12.23`), `uv-sha256` / `uv-sha256-arm64` (defaults match `uv-version`), `poetry-version` (default: `2.5.1`) |
+| Node Test Coverage Gate | [`node-test`](.github/actions/node-test/action.yml) | Runs vitest or jest (auto-detected from package.json) under coverage; fails on test failures or line coverage below the threshold. Inline annotations for failed tests, counts and coverage in the step summary, JUnit + cobertura XML kept as an artifact. Detects pnpm / yarn / npm from the lockfile and caches on it. Outputs `tests-total`, `tests-failed`, `tests-skipped`, `coverage-percent` | `working-directory` (default: `.`), `node-version` (default: `""` — `.nvmrc`, then `.node-version`, then `22`), `coverage-threshold` (default: `80`; `0` disables), `extra-args` (default: `""`), `install-command` (default: `""`), `test-command` (default: `""`), `pnpm-version` (default: `""`), `artifact-name` (default: `node-test-results`) |
 
 ### GitHub Actionlint
 
@@ -660,7 +661,7 @@ gh attestation verify oci://ghcr.io/sparkgeo/app@sha256:... --repo sparkgeo/app 
 
 ### Test (Python)
 
-The PR-stage test gate for Python repositories: `pytest` under `coverage.py`, blocking on any failed or errored test, on pytest stopping early (collection error, bad arguments, no tests collected), and on line coverage below `coverage-threshold`. It defines the per-runtime test contract (`working-directory`, `runtime-version`, `coverage-threshold`, `extra-args`, and the outputs below) that the planned Node (#72) and Go (#73) test workflows are to share.
+The PR-stage test gate for Python repositories: `pytest` under `coverage.py`, blocking on any failed or errored test, on pytest stopping early (collection error, bad arguments, no tests collected), and on line coverage below `coverage-threshold`. It defines the per-runtime test contract (`working-directory`, `runtime-version`, `coverage-threshold`, `extra-args`, and the outputs below) that the Node workflow (#72) shares and the planned Go workflow (#73) is to share.
 
 ```yaml
 # .github/workflows/test.yml
@@ -699,6 +700,35 @@ jobs:
       - uses: codecov/codecov-action@<SHA>
         with: { files: coverage.xml, use_oidc: true }
 ```
+
+### Test (Node)
+
+The PR-stage test gate for Node.js repositories: `vitest` or `jest` (auto-detected from `package.json`) under coverage, blocking on any failed or errored test, on no test running, on the runner exiting non-zero without a failed test (startup error, bad arguments), and on line coverage below `coverage-threshold`. Same contract as [Test (Python)](#test-python): the shared inputs and the four outputs match, so a caller swaps the workflow path; `install-command` and `test-command` are runtime-specific.
+
+```yaml
+# .github/workflows/test.yml
+name: Test
+on: [pull_request]
+permissions:
+  contents: read
+jobs:
+  node:
+    uses: sparkgeo/github-actions/.github/workflows/test-node.yml@<SHA>
+    with:
+      actions-ref: <SHA>          # pin to the SAME SHA so the composite is immutable too
+      coverage-threshold: 80      # default
+      # working-directory: apps/web
+      # runtime-version: '22'     # default: .nvmrc, then .node-version, then 22
+      # extra-args: '--project unit'  # split like a shell line; quotes group words
+      # artifact-name: node-test-results   # give each call in one run its own name
+      # runs-on: ubuntu-latest      # default: blacksmith-2vcpu-ubuntu-2404
+```
+
+**Project requirements.** vitest needs `@vitest/coverage-v8` (or `-istanbul`) in `devDependencies`; jest needs `jest-junit`. The composite fails early with a message naming the missing package. Coverage scope follows the project's own vitest/jest config (`coverage.include`, `collectCoverageFrom`).
+
+**Install detection.** `pnpm-lock.yaml` → `pnpm install --frozen-lockfile` (pnpm from `packageManager` in `package.json`, or the `pnpm-version` input); `yarn.lock` → `yarn install --frozen-lockfile` (v1) or `--immutable` (berry via corepack); `package-lock.json` / `npm-shrinkwrap.json` → `npm ci`. `setup-node` caches the package-manager store on the lockfile hash. Anything else: `install-command`, and `test-command` for a custom runner (it must write JUnit to `$JUNIT_XML` and cobertura XML to `$COVERAGE_XML`).
+
+**Outputs.** Failed tests appear as inline PR annotations on the test file (line 1: neither runner reports line numbers in JUnit). The step summary shows total/failed/skipped and the coverage percentage; `junit.xml` and `coverage.xml` are uploaded as the `artifact-name` artifact (default `node-test-results`) for 14 days. The workflow outputs `tests-total`, `tests-failed`, `tests-skipped` and `coverage-percent` (one decimal, rounded down) for later jobs.
 
 ## Consuming repo CI setup
 

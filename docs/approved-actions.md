@@ -18,7 +18,7 @@ This is enforced at: **Org Settings → Actions → General → Allow selected a
 |---|---|---|---|---|---|
 | `useblacksmith/checkout` | Blacksmith | `75c49b6e` (v1.8.3) | every workflow (replaces `actions/checkout`) | Fork of `actions/checkout` that reuses a git mirror on a Blacksmith sticky disk. Receives `github.token` (checkout default) and keeps a copy of the repository on Blacksmith storage, evicted after 7 days unused. `lint-app.yml` sets `dissociate: true` so the MegaLinter container does not depend on the mirror | 2026-10-27 |
 | `actions/download-artifact` | GitHub (org-owned) | `9000827c` (v8.0.2) | `sbom-generate.yml`, `sbom-scan.yml`, `vex.yml`, `build-provenance.yml`, `ci.yml` | Fetch the SBOM, VEX and release-file artefacts (release-attach jobs, grype scan, VEX, provenance) | 2026-12-06 |
-| `actions/upload-artifact` | GitHub (org-owned) | `cf430e03` (v7.0.2) | `scorecard`, `sbom-generate.yml`, `vex.yml`, `dr-check-tofu.yml`, `pytest`, `ci.yml` | Upload SARIF, SBOM, VEX, DR check and test result files as retained artifacts | 2026-12-07 |
+| `actions/upload-artifact` | GitHub (org-owned) | `cf430e03` (v7.0.2) | `scorecard`, `sbom-generate.yml`, `vex.yml`, `dr-check-tofu.yml`, `pytest`, `node-test`, `ci.yml` | Upload SARIF, SBOM, VEX, DR check and test result files as retained artifacts | 2026-12-07 |
 | `actions/dependency-review-action` | GitHub (org-owned) | `a1d282b3` (v5.0.0) | `dependency-review` | Block PRs with vulnerable/denied-license deps | 2026-05-21 |
 | `github/codeql-action/upload-sarif` | GitHub (org-owned) | `915412ff` (v4.39.5); `6f2ac81f` (v4.39.0) in `osv-scanner`, `checkov` | `scorecard`, `zizmor`, `trufflehog`, `osv-scanner`, `checkov`, `grype`, `lint-app.yml`, `serverless-scan.yml` | Upload SARIF to GitHub Security tab | 2026-05-21 |
 | `ossf/scorecard-action` | OpenSSF | `4eaacf05` (v2.4.3) | `scorecard` | OpenSSF Scorecard supply-chain checks | 2026-05-21 |
@@ -30,6 +30,8 @@ This is enforced at: **Org Settings → Actions → General → Allow selected a
 | `actions/attest` | GitHub (org-owned) | `1e69f48a` (v4.2.2) | `build-provenance.yml` | SLSA Build L3 provenance and SBOM attestations for files or image digests, signed keylessly via Sigstore. Replaces `attest-build-provenance` and the deprecated `attest-sbom`. No storage records (`create-storage-record: false`) | 2026-12-06 |
 | `actions/setup-python` | GitHub (org-owned) | `5fda3b95` (v7.0.0) | `pytest` | Python toolchain for the test gate | 2026-12-07 |
 | `actions/cache` | GitHub (org-owned) | `55cc8345` (v6.1.0) | `lint-iac.yml`, `pytest` | Cache tflint plugins and Python package downloads, keyed on config or lockfile hash | 2026-12-07 |
+| `actions/setup-node` | GitHub (org-owned) | `82076278` (v7.0.0) | `node-test` | Node toolchain and package-manager cache for the test gate | 2026-12-07 |
+| `pnpm/action-setup` | pnpm | `ea17c68d` (v6.1.0) | `node-test` (only when `pnpm-lock.yaml` is present) | Install pnpm so `setup-node` can cache its store | 2026-12-07 |
 | `ghcr.io/oxsecurity/megalinter[-<flavor>]` (Docker image, not an action) | OX Security | tag `v9.6.0` (`MEGALINTER_VERSION` in `lint-app.yml`) | `lint-app.yml` | All-language lint/format gate; auto-detects languages, emits SARIF. Run with `docker run` so the `flavor` input selects the image and only one image is pulled; not in the dependency graph, so no licence exemption needed (AGPL-3.0, run in CI only, never redistributed) | 2026-06-10 |
 
 ## Data handling and third-party telemetry

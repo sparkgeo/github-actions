@@ -3,8 +3,8 @@ name: Test (Python)
 # Reusable Python test gate: pytest under coverage.py with a minimum
 # line-coverage threshold. Defines the per-runtime test contract
 # (working-directory, runtime-version, coverage-threshold, extra-args, and the
-# tests-* / coverage-percent outputs) that the planned test-node.yml (#72)
-# and test-go.yml (#73) are to share, so a caller can swap runtimes.
+# tests-* / coverage-percent outputs) that test-node.yml (#72) shares and the
+# planned test-go.yml (#73) is to share, so a caller can swap runtimes.
 #
 # Deliberately does NOT use step-security/harden-runner: this workflow runs in
 # the caller's context and may be consumed by private repos where third-party
