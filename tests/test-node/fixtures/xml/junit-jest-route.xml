@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="1" failures="1" errors="0" time="0.1">
+  <testsuite name="api" errors="0" failures="1" skipped="0" timestamp="2026-12-07T00:00:00" time="0.1" tests="1">
+    <testcase classname="GET /users returns 200" name="GET /users returns 200" time="0.01">
+      <failure message="expected 200, got 500">Error: expected 200, got 500</failure>
+    </testcase>
+  </testsuite>
+</testsuites>

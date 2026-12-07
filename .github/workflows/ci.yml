@@ -557,6 +557,92 @@ jobs:
         run: |
           [ "${TOTAL}/${FAILED}/${SKIPPED}/${COV}" = "3/0/0/100.0" ] || { echo "::error title=test-python::outputs '${TOTAL}/${FAILED}/${SKIPPED}/${COV}' (want 3/0/0/100.0)"; exit 1; }
 
+  # Node test gate: unit-test the shared report script on recorded vitest XML,
+  # then run the composite end to end on the fixture project (npm, vitest).
+  node-test:
+    name: Node Test
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Report script fixtures
+        shell: bash
+        run: bash tests/test-node/run.sh
+
+      # A quoted name filter stays one argument; all three tests still run.
+      - id: pass
+        uses: ./.github/actions/node-test
+        with:
+          working-directory: tests/test-node/fixtures/project
+          coverage-threshold: 100
+          extra-args: -t "d"
+          artifact-name: node-test-results-ci
+
+      # A second call in the same job: no matching test file (vitest exits 1) must fail the gate.
+      - id: none-run
+        uses: ./.github/actions/node-test
+        continue-on-error: true
+        with:
+          working-directory: tests/test-node/fixtures/project
+          coverage-threshold: 0
+          extra-args: no-such-test-file
+          artifact-name: node-test-none-run
+
+      - name: Outputs and negative case
+        shell: bash
+        env:
+          TOTAL: ${{ steps.pass.outputs.tests-total }}
+          FAILED: ${{ steps.pass.outputs.tests-failed }}
+          SKIPPED: ${{ steps.pass.outputs.tests-skipped }}
+          COV: ${{ steps.pass.outputs.coverage-percent }}
+          NONE_OUTCOME: ${{ steps.none-run.outcome }}
+        run: |
+          [ "${TOTAL}/${FAILED}/${SKIPPED}/${COV}" = "3/0/0/100.0" ] || { echo "::error title=node-test::outputs '${TOTAL}/${FAILED}/${SKIPPED}/${COV}' (want 3/0/0/100.0)"; exit 1; }
+          [ "${NONE_OUTCOME}" = "failure" ] || { echo "::error title=node-test::no-match call ended '${NONE_OUTCOME}' (want failure)"; exit 1; }
+
+  # Dogfood the reusable workflow and check its outputs.
+  test-node-workflow:
+    name: Test Node (workflow)
+    uses: ./.github/workflows/test-node.yml
+    permissions:
+      contents: read
+    with:
+      working-directory: tests/test-node/fixtures/project
+      coverage-threshold: 100
+      artifact-name: node-test-results-workflow
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  test-node-workflow-verify:
+    name: Test Node (workflow outputs)
+    needs: test-node-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Workflow outputs match the fixture
+        env:
+          TOTAL: ${{ needs.test-node-workflow.outputs.tests-total }}
+          FAILED: ${{ needs.test-node-workflow.outputs.tests-failed }}
+          SKIPPED: ${{ needs.test-node-workflow.outputs.tests-skipped }}
+          COV: ${{ needs.test-node-workflow.outputs.coverage-percent }}
+        run: |
+          [ "${TOTAL}/${FAILED}/${SKIPPED}/${COV}" = "3/0/0/100.0" ] || { echo "::error title=test-node::outputs '${TOTAL}/${FAILED}/${SKIPPED}/${COV}' (want 3/0/0/100.0)"; exit 1; }
+
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
   # is its exit code, which needs continue-on-error + if:always; those are
