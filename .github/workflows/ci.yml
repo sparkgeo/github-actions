@@ -463,6 +463,100 @@ jobs:
           [ "${POLICY}" = "0" ] || { echo "::error title=serverless-scan::pass fixture had '${POLICY}' policy findings"; exit 1; }
           [ "${SHARED}" = "0" ] || { echo "::error title=serverless-scan::pass fixture had '${SHARED}' shared roles"; exit 1; }
 
+  # Python test gate: unit-test the report script on recorded XML, then run
+  # the composite end to end on the fixture project (uv.lock, 100% coverage).
+  pytest:
+    name: Pytest (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: blacksmith-2vcpu-ubuntu-2404
+          - arch: arm64
+            runner: blacksmith-2vcpu-ubuntu-2404-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Report script fixtures
+        shell: bash
+        run: bash tests/test-python/run.sh
+
+      # Quoted extra-args stay one argument; all three tests still run.
+      - id: pass
+        uses: ./.github/actions/pytest
+        with:
+          working-directory: tests/test-python/fixtures/project
+          coverage-threshold: 100
+          extra-args: -k "add or divide"
+          artifact-name: pytest-results-${{ matrix.arch }}
+
+      # A second call in the same job: no tests selected (pytest exit 5) must fail the gate.
+      - id: none-collected
+        uses: ./.github/actions/pytest
+        continue-on-error: true
+        with:
+          working-directory: tests/test-python/fixtures/project
+          coverage-threshold: 0
+          extra-args: -k nonexistent
+          artifact-name: pytest-none-collected-${{ matrix.arch }}
+
+      - name: Outputs and negative case
+        shell: bash
+        env:
+          TOTAL: ${{ steps.pass.outputs.tests-total }}
+          FAILED: ${{ steps.pass.outputs.tests-failed }}
+          SKIPPED: ${{ steps.pass.outputs.tests-skipped }}
+          COV: ${{ steps.pass.outputs.coverage-percent }}
+          NONE_OUTCOME: ${{ steps.none-collected.outcome }}
+        run: |
+          [ "${TOTAL}/${FAILED}/${SKIPPED}/${COV}" = "3/0/0/100.0" ] || { echo "::error title=pytest::outputs '${TOTAL}/${FAILED}/${SKIPPED}/${COV}' (want 3/0/0/100.0)"; exit 1; }
+          [ "${NONE_OUTCOME}" = "failure" ] || { echo "::error title=pytest::no-tests call ended '${NONE_OUTCOME}' (want failure)"; exit 1; }
+
+  # Dogfood the reusable workflow and check its outputs.
+  test-python-workflow:
+    name: Test Python (workflow)
+    uses: ./.github/workflows/test-python.yml
+    permissions:
+      contents: read
+    with:
+      working-directory: tests/test-python/fixtures/project
+      coverage-threshold: 100
+      artifact-name: pytest-results-workflow
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  test-python-workflow-verify:
+    name: Test Python (workflow outputs)
+    needs: test-python-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Workflow outputs match the fixture
+        env:
+          TOTAL: ${{ needs.test-python-workflow.outputs.tests-total }}
+          FAILED: ${{ needs.test-python-workflow.outputs.tests-failed }}
+          SKIPPED: ${{ needs.test-python-workflow.outputs.tests-skipped }}
+          COV: ${{ needs.test-python-workflow.outputs.coverage-percent }}
+        run: |
+          [ "${TOTAL}/${FAILED}/${SKIPPED}/${COV}" = "3/0/0/100.0" ] || { echo "::error title=test-python::outputs '${TOTAL}/${FAILED}/${SKIPPED}/${COV}' (want 3/0/0/100.0)"; exit 1; }
+
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
   # is its exit code, which needs continue-on-error + if:always; those are

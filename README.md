@@ -57,6 +57,7 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | Grype SBOM Scan | [`grype`](.github/actions/grype/action.yml) | Matches an SBOM file against the grype vulnerability database; the shared `severity-gate` annotates each affected package and blocks at or above `fail-on-severity`; uploads SARIF. Installs a checksum-verified grype binary (x64 or arm64) | `version` (default: `0.122.1`), `sbom` (default: `sbom/sbom.cyclonedx.json`), `fail-on-severity` (default: `critical`), `only-fixed` (default: `false`), `sarif-upload` (default: `true`), `sarif-category` (default: `grype`), `vex` (default: `""`; merged OpenVEX document whose not-affected matches drop out of the gate) |
 | Trivy Package Scan | [`trivy`](.github/actions/trivy/action.yml) | Scans a directory of unpacked packages (Lambda deployment packages and layers) with `trivy rootfs`, which reads installed packages (`*.dist-info`, `node_modules`, jars); the shared `severity-gate` annotates each affected package and blocks at or above `fail-on-severity`; uploads SARIF. Installs the pinned trivy release verified against a recorded sha256 (x64 only) | `target` (required), `version` (default: `0.75.0`), `version-sha256`, `fail-on-severity` (default: `critical`), `sarif-upload` (default: `true`), `sarif-category` (default: `trivy`) |
 | VEX | [`vex`](.github/actions/vex/action.yml) | Checks OpenVEX statements (status, product, justification for `not_affected`, action statement for `affected`), flags statements whose packages are not in the SBOM, merges them with a checksum-verified vexctl and writes a CycloneDX VEX copy | `statements-dir` (default: `vex`), `sbom` (default: `sbom/sbom.cyclonedx.json`), `output-dir` (default: `vex-out`), `version` (default: `0.4.4`) |
+| Pytest Coverage Gate | [`pytest`](.github/actions/pytest/action.yml) | Runs pytest under coverage.py; fails on test failures or line coverage below the threshold. Inline annotations for failed tests, counts and coverage in the step summary, JUnit + coverage XML kept as an artifact. Detects uv.lock (checksum-verified uv, x64 or arm64), poetry.lock (poetry) or requirements*.txt (pip). Outputs `tests-total`, `tests-failed`, `tests-skipped`, `coverage-percent` | `working-directory` (default: `.`), `python-version` (default: `""` — `.python-version`, then `requires-python`, then `3.12`), `coverage-threshold` (default: `80`; `0` disables), `coverage-source` (default: `""`), `extra-args` (default: `""`), `install-command` (default: `""`), `artifact-name` (default: `pytest-results`), `uv-version` (default: `0.12.23`), `uv-sha256` / `uv-sha256-arm64` (defaults match `uv-version`), `poetry-version` (default: `2.5.1`) |
 
 ### GitHub Actionlint
 
@@ -656,6 +657,48 @@ gh attestation verify oci://ghcr.io/sparkgeo/app@sha256:... --repo sparkgeo/app 
 ```
 
 `gh attestation verify` fails when no attestation matches, so it is a gate on its own: put it in the deploy job before the rollout step. For another registry with long-lived credentials (Docker Hub with an access token) pass `registry-username` and `registry-password` as workflow secrets. ECR tokens expire after 12 hours and cannot pass between jobs, so ECR is not supported until the workflow takes cloud credentials.
+
+### Test (Python)
+
+The PR-stage test gate for Python repositories: `pytest` under `coverage.py`, blocking on any failed or errored test, on pytest stopping early (collection error, bad arguments, no tests collected), and on line coverage below `coverage-threshold`. It defines the per-runtime test contract (`working-directory`, `runtime-version`, `coverage-threshold`, `extra-args`, and the outputs below) that the planned Node (#72) and Go (#73) test workflows are to share.
+
+```yaml
+# .github/workflows/test.yml
+name: Test
+on: [pull_request]
+permissions:
+  contents: read
+jobs:
+  python:
+    uses: sparkgeo/github-actions/.github/workflows/test-python.yml@<SHA>
+    with:
+      actions-ref: <SHA>          # pin to the SAME SHA so the composite is immutable too
+      coverage-threshold: 80      # default
+      # working-directory: services/api
+      # runtime-version: '3.12'   # default: .python-version, then requires-python, then 3.12
+      # extra-args: '-m "not slow" --maxfail=5'   # split like a shell line; quotes group words
+      # coverage-source: src/mypkg  # default: the project's [tool.coverage.run] config
+      # artifact-name: pytest-results   # give each call in one run its own name
+      # runs-on: ubuntu-latest      # default: blacksmith-2vcpu-ubuntu-2404
+```
+
+**Install detection.** `uv.lock` → `uv sync --frozen` (uv from a checksum-verified release tarball); `poetry.lock` → `poetry install`; otherwise every `requirements*.txt` into a fresh venv, plus `pip install -e .` when there is a `setup.py` or a `pyproject.toml` with a `[project]` or `[build-system]` table. `pytest` and `coverage` are added when the project does not declare them. Anything else: set `install-command` (runs inside a fresh venv already on `PATH`). Download caches are keyed on the exact lockfile hash. poetry and the fallback `pytest`/`coverage` come from PyPI by version, without hashes; use `uv.lock` or `install-command` where every install must be hash-checked. Dependabot does not bump the `uv-version`/`uv-sha256*`/`poetry-version` defaults: they are updated by hand (see [docs/approved-actions.md](docs/approved-actions.md)).
+
+**Outputs.** Failed tests appear as inline PR annotations (`junit_family=xunit1` keeps file and line). The step summary shows total/failed/skipped and the coverage percentage; `junit.xml` and `coverage.xml` are uploaded as the `artifact-name` artifact (default `pytest-results`) for 14 days. Coverage measurement follows the project's `[tool.coverage.run]` config; set `coverage-source` to override. When pytest-cov is installed the gate passes `--no-cov`, so `--cov` in `addopts` does not take the measurement away from `coverage run`. The workflow outputs `tests-total`, `tests-failed`, `tests-skipped` and `coverage-percent` (one decimal, rounded down) for later jobs.
+
+**Codecov (optional).** Not built in: `codecov/codecov-action` is not on the org allowlist, and GitHub resolves every `uses:` in a composite before `if:` runs, so even a disabled step would fail. Upload from a follow-on job in the caller using the artifact once `codecov/*` is allowlisted:
+
+```yaml
+  codecov:
+    needs: python
+    runs-on: ubuntu-latest
+    permissions: { contents: read, id-token: write }
+    steps:
+      - uses: actions/download-artifact@<SHA>
+        with: { name: pytest-results }
+      - uses: codecov/codecov-action@<SHA>
+        with: { files: coverage.xml, use_oidc: true }
+```
 
 ## Consuming repo CI setup
 
