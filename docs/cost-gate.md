@@ -1,6 +1,6 @@
 # Cost gate
 
-Infracost turns every infrastructure pull request into a priced diff (SecOps plan Step 18, issue #91). The gate decides whether that diff may merge; the comment decides whether anyone notices. Both read the same Infracost JSON through [`gate.py`](../.github/actions/infracost/gate.py). The `infracost` composite and `cost-diff-tofu.yml` that call it land in #171 (issue #89); the CDK counterpart is #90. Until then, `gate.py` runs on its own:
+Infracost turns every infrastructure pull request into a priced diff (SecOps plan Step 18, issue #91). The gate decides whether that diff may merge; the comment decides whether anyone notices. Both read the same Infracost JSON through [`gate.py`](../.github/actions/infracost/gate.py). The `infracost` composite and the reusable [`cost-diff-tofu.yml`](../.github/workflows/cost-diff-tofu.yml) call it for OpenTofu (issue #89); the CDK counterpart is #90. `gate.py` also runs on its own:
 
 ```bash
 python3 -I .github/actions/infracost/gate.py --json infracost-diff.json \
@@ -42,7 +42,7 @@ A change that must exceed the threshold (a migration, a planned capacity step, a
 
 Usage-based resources (S3 storage and requests, data transfer, Lambda invocations, DynamoDB on-demand, CloudWatch logs, NAT gateway traffic) cost $0 in an estimate until usage is declared. The rules:
 
-1. Every IaC repository that declares any of those resources carries an `infracost-usage.yml` at the repository root; `cost-diff-tofu.yml` (#171) reads it from the `usage-file` input (default `infracost-usage.yml`).
+1. Every IaC repository that declares any of those resources carries an `infracost-usage.yml` at the repository root; `cost-diff-tofu.yml` reads it from the `usage-file` input (default `infracost-usage.yml`).
 2. The values are reviewed like code. Add the file to the consuming repository's `CODEOWNERS`, owned by the same team that owns the IaC, so a usage change cannot merge without them.
 3. Start from [`examples/infracost-usage.yml`](examples/infracost-usage.yml) and keep the comments: the next reader needs to know where a number came from.
 4. When usage-based resources exist and the file is missing, the gate adds a warning to the PR comment and the step summary (`usage-based resources have no usage estimates`). The warning does not fail the job; a missing file in a repo that needs one is a review comment.

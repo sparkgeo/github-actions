@@ -155,4 +155,85 @@ grep -qF 'usage file `x\n::error::injected%25` not found' "${TMP}/escape/log" ||
 run escape-json $'nope\n::error::injected'
 { [ "${rc}" -eq 2 ] && [ "$(grep -c '^::' "${TMP}/escape-json/log")" -eq 1 ]; } || fail "escape-json: $(cat "${TMP}/escape-json/log")"
 
+echo "== mkconfig.sh: plan list to infracost.yml"
+MKCONFIG="${HERE}/../../.github/actions/infracost/mkconfig.sh"
+mkdir -p "${TMP}/plans/stacks/prod" "${TMP}/plans/stacks/dev"
+echo '{}' > "${TMP}/plans/stacks/prod/plan.json"
+echo '{}' > "${TMP}/plans/stacks/dev/plan.json"
+printf 'stacks/prod\nstacks/dev\n' > "${TMP}/stacks.txt"
+bash "${MKCONFIG}" "${TMP}/stacks.txt" "${TMP}/plans" "${FIX}/infracost-usage.yml" > "${TMP}/infracost.yml"
+diff -u - "${TMP}/infracost.yml" <<CFG || fail "mkconfig output differs"
+version: "0.1"
+projects:
+  - path: "${TMP}/plans/stacks/prod/plan.json"
+    name: "stacks/prod"
+    usage_file: "${FIX}/infracost-usage.yml"
+  - path: "${TMP}/plans/stacks/dev/plan.json"
+    name: "stacks/dev"
+    usage_file: "${FIX}/infracost-usage.yml"
+CFG
+printf 'stacks/prod\nstacks/gone\n' > "${TMP}/stacks2.txt"
+bash "${MKCONFIG}" "${TMP}/stacks2.txt" "${TMP}/plans" "" > "${TMP}/infracost2.yml" 2> "${TMP}/mk.log"
+grep -q 'name: "stacks/prod"' "${TMP}/infracost2.yml" || fail "mkconfig kept prod"
+! grep -q 'stacks/gone' "${TMP}/infracost2.yml" || fail "mkconfig must skip stacks without a plan"
+! grep -q 'usage_file' "${TMP}/infracost2.yml" || fail "mkconfig must omit usage_file when empty"
+grep -q '^::notice title=infracost::stacks/gone has no plan' "${TMP}/mk.log" || fail "mkconfig notice: $(cat "${TMP}/mk.log")"
+set +e
+bash "${MKCONFIG}" "${TMP}/stacks2.txt" "${TMP}/nowhere" "" > /dev/null 2> "${TMP}/mk2.log"
+rc=$?
+set -e
+[ "${rc}" -eq 1 ] || fail "mkconfig with no plans at all must exit 1, got ${rc}"
+
+# A name YAML would split (': ', ' #') or read as another type stays one quoted scalar.
+odd='stacks/a: b #c'
+mkdir -p "${TMP}/plans/${odd}"; echo '{}' > "${TMP}/plans/${odd}/plan.json"
+printf '%s\n' "${odd}" > "${TMP}/stacks3.txt"
+bash "${MKCONFIG}" "${TMP}/stacks3.txt" "${TMP}/plans" "" > "${TMP}/infracost3.yml"
+grep -qxF '    name: "stacks/a: b #c"' "${TMP}/infracost3.yml" || fail "mkconfig quoting: $(cat "${TMP}/infracost3.yml")"
+: > "${TMP}/empty.txt"
+set +e
+bash "${MKCONFIG}" "${TMP}/empty.txt" "${TMP}/plans" "" > /dev/null 2>&1
+rc=$?
+set -e
+[ "${rc}" -eq 1 ] || fail "mkconfig with an empty stack list must exit 1, got ${rc}"
+
+echo "== plan.sh: stub tofu"
+PLAN="${HERE}/../../.github/actions/infracost/plan.sh"
+mkdir -p "${TMP}/bin" "${TMP}/root/stacks/prod" "${TMP}/root/stacks/bad"
+cat > "${TMP}/bin/tofu" <<'STUB'
+#!/usr/bin/env bash
+# init/plan/show stub: plan writes the -out file, show prints JSON; a stack
+# with a FAIL file fails its plan after writing the binary.
+case "$1" in
+  init) exit 0 ;;
+  plan) for a in "$@"; do case "$a" in -out=*) echo bin > "${a#-out=}" ;; esac; done
+        [ ! -f FAIL ] || exit 1 ;;
+  show) echo '{"planned": true}' ;;
+esac
+STUB
+chmod +x "${TMP}/bin/tofu"
+printf 'stacks/prod\nstacks/new\n' > "${TMP}/plan-stacks.txt"
+TOFU="${TMP}/bin/tofu" RUNNER_TEMP="${TMP}" bash "${PLAN}" "${TMP}/root" "${TMP}/plan-stacks.txt" "${TMP}/out" > "${TMP}/plan.log"
+[ "$(cat "${TMP}/out/stacks/prod/plan.json")" = '{"planned": true}' ] || fail "plan.sh: no plan JSON"
+[ ! -e "${TMP}/out/stacks/prod/plan.bin" ] || fail "plan.sh must remove plan.bin"
+[ ! -e "${TMP}/out/stacks/new" ] || fail "plan.sh must skip a stack missing from the checkout"
+grep -q '^::notice title=infracost::stacks/new does not exist' "${TMP}/plan.log" || fail "plan.sh notice: $(cat "${TMP}/plan.log")"
+[ -d "${TMP}/tofu-plugin-cache" ] || fail "plan.sh must create the plugin cache under RUNNER_TEMP"
+touch "${TMP}/root/stacks/bad/FAIL"
+echo stacks/bad > "${TMP}/bad-stacks.txt"
+set +e
+TOFU="${TMP}/bin/tofu" RUNNER_TEMP="${TMP}" bash "${PLAN}" "${TMP}/root" "${TMP}/bad-stacks.txt" "${TMP}/out" > /dev/null 2>&1
+rc=$?
+set -e
+[ "${rc}" -ne 0 ] || fail "plan.sh must fail when a plan fails"
+[ ! -e "${TMP}/out/stacks/bad/plan.bin" ] || fail "plan.sh must remove plan.bin after a failed plan"
+for hostile in '../escape' '/abs' 'a/../../b'; do
+  echo "${hostile}" > "${TMP}/hostile.txt"
+  set +e
+  TOFU="${TMP}/bin/tofu" RUNNER_TEMP="${TMP}" bash "${PLAN}" "${TMP}/root" "${TMP}/hostile.txt" "${TMP}/out" > "${TMP}/hostile.log" 2>&1
+  rc=$?
+  set -e
+  { [ "${rc}" -eq 2 ] && grep -q '^::error title=infracost::stack path must be relative' "${TMP}/hostile.log"; } || fail "plan.sh must reject '${hostile}' (rc ${rc})"
+done
+
 echo "all infracost gate checks passed"
