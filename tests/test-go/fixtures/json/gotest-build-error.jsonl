@@ -1,0 +1,14 @@
+{"ImportPath":"example.com/calc/calc [example.com/calc/calc.test]","Action":"build-output","Output":"# example.com/calc/calc [example.com/calc/calc.test]\n"}
+{"ImportPath":"example.com/calc/calc [example.com/calc/calc.test]","Action":"build-output","Output":"calc/calc.go:3:41: undefined: undefinedName\n"}
+{"ImportPath":"example.com/calc/calc [example.com/calc/calc.test]","Action":"build-fail"}
+{"Time":"2026-12-07T10:41:27.669202122-07:00","Action":"start","Package":"example.com/calc/calc"}
+{"Time":"2026-12-07T10:41:27.669264162-07:00","Action":"output","Package":"example.com/calc/calc","Output":"FAIL\texample.com/calc/calc [build failed]\n","OutputType":"frame"}
+{"Time":"2026-12-07T10:41:27.669275977-07:00","Action":"fail","Package":"example.com/calc/calc","Elapsed":0,"FailedBuild":"example.com/calc/calc [example.com/calc/calc.test]"}
+{"Time":"2026-12-07T10:41:27.756864206-07:00","Action":"start","Package":"example.com/calc/ok"}
+{"Time":"2026-12-07T10:41:27.758913302-07:00","Action":"run","Package":"example.com/calc/ok","Test":"TestOK"}
+{"Time":"2026-12-07T10:41:27.758967185-07:00","Action":"output","Package":"example.com/calc/ok","Test":"TestOK","Output":"=== RUN   TestOK\n","OutputType":"frame"}
+{"Time":"2026-12-07T10:41:27.758985123-07:00","Action":"output","Package":"example.com/calc/ok","Test":"TestOK","Output":"--- PASS: TestOK (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-07T10:41:27.758994157-07:00","Action":"pass","Package":"example.com/calc/ok","Test":"TestOK","Elapsed":0}
+{"Time":"2026-12-07T10:41:27.759004198-07:00","Action":"output","Package":"example.com/calc/ok","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-07T10:41:27.759421747-07:00","Action":"output","Package":"example.com/calc/ok","Output":"ok  \texample.com/calc/ok\t0.002s\n"}
+{"Time":"2026-12-07T10:41:27.763153876-07:00","Action":"pass","Package":"example.com/calc/ok","Elapsed":0.006}

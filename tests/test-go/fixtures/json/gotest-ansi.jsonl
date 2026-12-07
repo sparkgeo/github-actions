@@ -1,0 +1,3 @@
+{"Action":"run","Package":"example.com/calc/calc","Test":"TestX"}
+{"Action":"output","Package":"example.com/calc/calc","Test":"TestX","Output":"    calc_test.go:9: \u001b[31mred\u001b[0m\n"}
+{"Action":"fail","Package":"example.com/calc/calc","Test":"TestX"}

@@ -3,8 +3,8 @@ name: Test (Node)
 # Reusable Node.js test gate: vitest or jest under coverage with a minimum
 # line-coverage threshold. Implements the per-runtime test contract defined by
 # test-python.yml (working-directory, runtime-version, coverage-threshold,
-# extra-args, and the tests-* / coverage-percent outputs); test-go.yml (#73)
-# is planned to follow it.
+# extra-args, and the tests-* / coverage-percent outputs), as test-go.yml
+# (#73) does.
 #
 # Deliberately does NOT use step-security/harden-runner: this workflow runs in
 # the caller's context and may be consumed by private repos where third-party

@@ -26,6 +26,9 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | SBOM Scan | [`sbom-scan.yml`](.github/workflows/sbom-scan.yml) | `workflow_call` | Reusable grype gate — downloads the SBOM artefact, matches it against the vulnerability database, blocks at or above `fail-on-severity` via the shared severity gate, uploads SARIF to the Security tab; `runs-on` defaults to Blacksmith x64 (#63) |
 | VEX | [`vex.yml`](.github/workflows/vex.yml) | `workflow_call` | Reusable VEX publisher: checks the reviewed OpenVEX statements under `vex/`, merges them into `vex.openvex.json`, writes a CycloneDX VEX copy for Dependency-Track, uploads both as an artefact and attaches them to the release beside the SBOM; `sbom-scan.yml` takes the artefact as `vex-artifact` (#232) |
 | Build Provenance | [`build-provenance.yml`](.github/workflows/build-provenance.yml) | `workflow_call` | Reusable release step (#64) — signed SLSA build provenance (Build L2) for release files or an image digest via GitHub artifact attestations, plus an optional SBOM attestation; verified at deploy with `gh attestation verify` |
+| Test (Python) | [`test-python.yml`](.github/workflows/test-python.yml) | `workflow_call` | Reusable pytest gate — fails on failed tests or line coverage below the threshold; defines the per-runtime test contract. See [Test (Python)](#test-python) |
+| Test (Node) | [`test-node.yml`](.github/workflows/test-node.yml) | `workflow_call` | Reusable vitest / jest gate with the same contract. See [Test (Node)](#test-node) |
+| Test (Go) | [`test-go.yml`](.github/workflows/test-go.yml) | `workflow_call` | Reusable `go test -race` gate with the same contract. See [Test (Go)](#test-go) |
 
 ## Composite Actions
 
@@ -59,6 +62,7 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | VEX | [`vex`](.github/actions/vex/action.yml) | Checks OpenVEX statements (status, product, justification for `not_affected`, action statement for `affected`), flags statements whose packages are not in the SBOM, merges them with a checksum-verified vexctl and writes a CycloneDX VEX copy | `statements-dir` (default: `vex`), `sbom` (default: `sbom/sbom.cyclonedx.json`), `output-dir` (default: `vex-out`), `version` (default: `0.4.4`) |
 | Pytest Coverage Gate | [`pytest`](.github/actions/pytest/action.yml) | Runs pytest under coverage.py; fails on test failures or line coverage below the threshold. Inline annotations for failed tests, counts and coverage in the step summary, JUnit + coverage XML kept as an artifact. Detects uv.lock (checksum-verified uv, x64 or arm64), poetry.lock (poetry) or requirements*.txt (pip). Outputs `tests-total`, `tests-failed`, `tests-skipped`, `coverage-percent` | `working-directory` (default: `.`), `python-version` (default: `""` — `.python-version`, then `requires-python`, then `3.12`), `coverage-threshold` (default: `80`; `0` disables), `coverage-source` (default: `""`), `extra-args` (default: `""`), `install-command` (default: `""`), `artifact-name` (default: `pytest-results`), `uv-version` (default: `0.12.23`), `uv-sha256` / `uv-sha256-arm64` (defaults match `uv-version`), `poetry-version` (default: `2.5.1`) |
 | Node Test Coverage Gate | [`node-test`](.github/actions/node-test/action.yml) | Runs vitest or jest (auto-detected from package.json) under coverage; fails on test failures or line coverage below the threshold. Inline annotations for failed tests, counts and coverage in the step summary, JUnit + cobertura XML kept as an artifact. Detects pnpm / yarn / npm from the lockfile and caches on it. Outputs `tests-total`, `tests-failed`, `tests-skipped`, `coverage-percent` | `working-directory` (default: `.`), `node-version` (default: `""` — `.nvmrc`, then `.node-version`, then `22`), `coverage-threshold` (default: `80`; `0` disables), `extra-args` (default: `""`), `install-command` (default: `""`), `test-command` (default: `""`), `pnpm-version` (default: `""`), `artifact-name` (default: `node-test-results`) |
+| Go Test Coverage Gate | [`go-test`](.github/actions/go-test/action.yml) | Runs `go test -race -json -covermode=atomic -coverprofile`; fails on test failures or statement coverage below the threshold. Inline annotations at the failing `_test.go:N` line, counts and coverage in the step summary, JUnit (converted from the JSON stream) + coverprofile kept as an artifact. Module/build cache keyed on `go.sum` | `working-directory` (default: `.`), `go-version` (default: `""` — `go.mod`), `coverage-threshold` (default: `80`; `0` disables), `packages` (default: `./...`), `extra-args` (default: `""`), `race` (default: `true`), `artifact-name` (default: `go-test-results`) |
 
 ### GitHub Actionlint
 
@@ -661,7 +665,7 @@ gh attestation verify oci://ghcr.io/sparkgeo/app@sha256:... --repo sparkgeo/app 
 
 ### Test (Python)
 
-The PR-stage test gate for Python repositories: `pytest` under `coverage.py`, blocking on any failed or errored test, on pytest stopping early (collection error, bad arguments, no tests collected), and on line coverage below `coverage-threshold`. It defines the per-runtime test contract (`working-directory`, `runtime-version`, `coverage-threshold`, `extra-args`, and the outputs below) that the Node workflow (#72) shares and the planned Go workflow (#73) is to share.
+The PR-stage test gate for Python repositories: `pytest` under `coverage.py`, blocking on any failed or errored test, on pytest stopping early (collection error, bad arguments, no tests collected), and on line coverage below `coverage-threshold`. It defines the per-runtime test contract (`working-directory`, `runtime-version`, `coverage-threshold`, `extra-args`, and the outputs below) that the Node (#72) and Go (#73) workflows share.
 
 ```yaml
 # .github/workflows/test.yml
@@ -729,6 +733,35 @@ jobs:
 **Install detection.** `pnpm-lock.yaml` → `pnpm install --frozen-lockfile` (pnpm from `packageManager` in `package.json`, or the `pnpm-version` input); `yarn.lock` → `yarn install --frozen-lockfile` (v1) or `--immutable` (berry via corepack); `package-lock.json` / `npm-shrinkwrap.json` → `npm ci`. `setup-node` caches the package-manager store on the lockfile hash. Anything else: `install-command`, and `test-command` for a custom runner (it must write JUnit to `$JUNIT_XML` and cobertura XML to `$COVERAGE_XML`).
 
 **Outputs.** Failed tests appear as inline PR annotations on the test file (line 1: neither runner reports line numbers in JUnit). The step summary shows total/failed/skipped and the coverage percentage; `junit.xml` and `coverage.xml` are uploaded as the `artifact-name` artifact (default `node-test-results`) for 14 days. The workflow outputs `tests-total`, `tests-failed`, `tests-skipped` and `coverage-percent` (one decimal, rounded down) for later jobs.
+
+### Test (Go)
+
+The PR-stage test gate for Go modules: `go test -race` with `-covermode=atomic -coverprofile`, blocking on any failed test, on `go test` exiting non-zero without a failed test, on no tests run, and on statement coverage below `coverage-threshold`. Same contract as [Test (Python)](#test-python) and [Test (Node)](#test-node); `packages` and `race` are Go-specific.
+
+```yaml
+# .github/workflows/test.yml
+name: Test
+on: [pull_request]
+permissions:
+  contents: read
+jobs:
+  go:
+    uses: sparkgeo/github-actions/.github/workflows/test-go.yml@<SHA>
+    with:
+      actions-ref: <SHA>          # pin to the SAME SHA so the composite is immutable too
+      coverage-threshold: 80      # default
+      # working-directory: services/api
+      # runtime-version: '1.24'   # default: the go directive in go.mod
+      # packages: './internal/...'
+      # extra-args: '-tags integration -run "TestA|TestB"'   # split like a shell command line
+      # race: false               # e.g. CGO unavailable
+      # artifact-name: go-test-results   # give each call in one run its own
+      # runs-on: ubuntu-latest    # default is Blacksmith x64; use this without the Blacksmith app
+```
+
+**No third-party tooling.** `go test -json` is converted to JUnit by a stdlib Python script next to the composite; coverage is the exact statement percentage from the coverprofile (`go tool cover -func` rounds to one decimal, which would let 79.96% pass an 80% gate). `setup-go` caches the module and build caches on `go.sum` (`go.mod` when there is none). A build failure or a panic outside any test becomes a synthetic failing `(package)` case so it is never silently dropped; a parent test that failed only because a subtest did is not counted again.
+
+**Outputs.** Failed tests appear as inline PR annotations at the first `file_test.go:N:` line of the test's output (job-level when there is none, e.g. a panic). The step summary shows total/failed/skipped and the coverage percentage; `junit.xml`, `gotest.json` and `coverage.out` are uploaded as the `artifact-name` artifact (default `go-test-results`) for 14 days. The workflow outputs `tests-total`, `tests-failed`, `tests-skipped` and `coverage-percent` (one decimal, rounded down) for later jobs.
 
 ## Consuming repo CI setup
 

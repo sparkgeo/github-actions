@@ -643,6 +643,93 @@ jobs:
         run: |
           [ "${TOTAL}/${FAILED}/${SKIPPED}/${COV}" = "3/0/0/100.0" ] || { echo "::error title=test-node::outputs '${TOTAL}/${FAILED}/${SKIPPED}/${COV}' (want 3/0/0/100.0)"; exit 1; }
 
+  # Go test gate: unit-test the converter and shared report script on recorded
+  # go test JSON, then run the composite end to end on the fixture module.
+  go-test:
+    name: Go Test
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Converter and report script fixtures
+        shell: bash
+        run: bash tests/test-go/run.sh
+
+      # A quoted -run pattern stays one argument; all three tests still run.
+      - id: pass
+        uses: ./.github/actions/go-test
+        with:
+          working-directory: tests/test-go/fixtures/project
+          coverage-threshold: 100
+          extra-args: -run "Test.*"
+          artifact-name: go-test-results-ci
+
+      # A second call in the same job: a bad flag fails go test's setup
+      # ("[setup failed]", a synthetic failing case), which must fail the gate.
+      - id: bad-flag
+        uses: ./.github/actions/go-test
+        continue-on-error: true
+        with:
+          working-directory: tests/test-go/fixtures/project
+          coverage-threshold: 0
+          extra-args: -no-such-flag
+          artifact-name: go-test-bad-flag
+
+      - name: Outputs and negative case
+        shell: bash
+        env:
+          TOTAL: ${{ steps.pass.outputs.tests-total }}
+          FAILED: ${{ steps.pass.outputs.tests-failed }}
+          SKIPPED: ${{ steps.pass.outputs.tests-skipped }}
+          COV: ${{ steps.pass.outputs.coverage-percent }}
+          BAD_OUTCOME: ${{ steps.bad-flag.outcome }}
+        run: |
+          [ "${TOTAL}/${FAILED}/${SKIPPED}/${COV}" = "3/0/0/100.0" ] || { echo "::error title=go-test::outputs '${TOTAL}/${FAILED}/${SKIPPED}/${COV}' (want 3/0/0/100.0)"; exit 1; }
+          [ "${BAD_OUTCOME}" = "failure" ] || { echo "::error title=go-test::bad-flag call ended '${BAD_OUTCOME}' (want failure)"; exit 1; }
+
+  # Dogfood the reusable workflow and check its outputs.
+  test-go-workflow:
+    name: Test Go (workflow)
+    uses: ./.github/workflows/test-go.yml
+    permissions:
+      contents: read
+    with:
+      working-directory: tests/test-go/fixtures/project
+      coverage-threshold: 100
+      artifact-name: go-test-results-workflow
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  test-go-workflow-verify:
+    name: Test Go (workflow outputs)
+    needs: test-go-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Workflow outputs match the fixture
+        env:
+          TOTAL: ${{ needs.test-go-workflow.outputs.tests-total }}
+          FAILED: ${{ needs.test-go-workflow.outputs.tests-failed }}
+          SKIPPED: ${{ needs.test-go-workflow.outputs.tests-skipped }}
+          COV: ${{ needs.test-go-workflow.outputs.coverage-percent }}
+        run: |
+          [ "${TOTAL}/${FAILED}/${SKIPPED}/${COV}" = "3/0/0/100.0" ] || { echo "::error title=test-go::outputs '${TOTAL}/${FAILED}/${SKIPPED}/${COV}' (want 3/0/0/100.0)"; exit 1; }
+
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
   # is its exit code, which needs continue-on-error + if:always; those are
