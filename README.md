@@ -17,7 +17,7 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | Lint App | [`lint-app.yml`](.github/workflows/lint-app.yml) | `workflow_call` | Reusable MegaLinter gate — auto-detects all languages, blocks on any linter error, uploads SARIF to the Security tab |
 | Lint IaC | [`lint-iac.yml`](.github/workflows/lint-iac.yml) | `workflow_call` | Reusable tflint gate — recursive Terraform/OpenTofu lint, provider-agnostic via `.tflint.hcl`, inline PR annotations, plugin caching |
 | License Scan | [`license-scan.yml`](.github/workflows/license-scan.yml) | `workflow_call` | Reusable licence gate — dependency review with the allowlist from [`docs/license-policy.md`](docs/license-policy.md); `allow-with-notice` adds the weak-copyleft class; blocks on vulnerable additions by `fail-on-severity`; `runs-on` defaults to Blacksmith x64 (#69) |
-| IaC Scan | [`iac-scan.yml`](.github/workflows/iac-scan.yml) | `workflow_call` | Reusable checkov gate — Terraform/OpenTofu/CloudFormation misconfiguration scan, cloud-agnostic, PR annotations, SARIF to Security tab; blocks on `fail-on-severity`; `runs-on` defaults to Blacksmith x64 (x64 only) (#6) |
+| IaC Scan | [`iac-scan.yml`](.github/workflows/iac-scan.yml) | `workflow_call` | Reusable checkov gate — Terraform/OpenTofu/CloudFormation misconfiguration scan, cloud-agnostic, PR annotations, SARIF to Security tab; blocks on `fail-on-severity`; `runs-on` defaults to Blacksmith x64 (x64 only); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#6) |
 | Lint Helm | [`lint-helm.yml`](.github/workflows/lint-helm.yml) | `workflow_call` | Reusable kubeconform gate — renders Helm charts / Kustomize overlays and validates against Kubernetes API schemas; blocks on schema errors |
 | Dependency Scan (App) | [`dep-scan-app.yml`](.github/workflows/dep-scan-app.yml) | `workflow_call` | Reusable osv-scanner gate — scans all lockfiles against the OSV database; blocks on `fail-on-severity` and, with `fail-on-malicious` (default `true`), on any `MAL-*` advisory; SARIF to Security tab; `runs-on` defaults to Blacksmith x64 (#5) |
 
@@ -391,7 +391,9 @@ jobs:
       # runs-on: ubuntu-latest    # default is Blacksmith x64; use this without the Blacksmith app
 ```
 
-checkov publishes x86_64 binaries only, so the job must run on an x64 runner; the composite fails with a clear error on arm64.
+checkov publishes Linux x86_64 binaries only, so the job must run on a Linux x64 runner; the composite fails with a clear error on anything else.
+
+**What fails the job besides findings.** A `directory` that does not exist; a `.checkov.yaml` / `.checkov.yml` in `directory` or the repo root (it could switch checks off, so the composite refuses it); checkov writing no report. Files checkov cannot parse are not scanned, so they block like a finding (warning only at `critical` / `none`). A directory with no files of the selected `frameworks` passes with a warning.
 
 **Severity.** The community checkov CLI attaches no severity to findings (that needs a Prisma Cloud API key), so every failed check counts as `high`: `high`, `medium`, and `low` block on any finding, `critical` and `none` never block (see [gate policy](docs/gate-policy.md)). Use `none` for an advisory rollout on a repo with existing findings, then switch to `high`.
 

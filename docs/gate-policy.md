@@ -82,7 +82,7 @@ findings file the gate cannot read fails the job rather than passing it.
 | Workflow / composite | Native gate | How the vocabulary is applied |
 |---|---|---|
 | `dep-scan-app.yml` / `osv-scanner` | no | `severity-gate`, format `osv-json` |
-| `iac-scan.yml` / `checkov` | no severities without a Prisma Cloud API key | every finding counts as `high`: `high`, `medium`, `low` block on any finding; `critical` and `none` never block |
+| `iac-scan.yml` / `checkov` | no severities without a Prisma Cloud API key | every finding counts as `high`: `high`, `medium`, `low` block on any finding; `critical` and `none` never block. Unparsable files block like a finding |
 | `lint-iac.yml` / `tflint` | `--minimum-failure-severity` | mapped in the composite; `minimum-failure-severity` input kept as a deprecated alias |
 | `dependency-review` | `fail-on-severity` + `vulnerability-check` | `medium` → `moderate`; `none` → `vulnerability-check: false`, which turns vulnerability reporting off (upstream has no report-only mode that keeps the licence gate blocking); the licence check still runs |
 | `secrets-precommit.yml`, `secrets-scan.yml` | n/a | not configurable, see above |

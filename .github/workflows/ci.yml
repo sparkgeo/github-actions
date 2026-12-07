@@ -161,9 +161,49 @@ jobs:
         shell: bash
         run: bash tests/iac-scan/run.sh
 
-      - uses: ./.github/actions/checkov
+      - name: Scan clean fixture
+        id: clean
+        uses: ./.github/actions/checkov
         with:
           directory: tests/iac-scan/fixtures/clean
+
+      # Real checkov output must reach the gate: the insecure fixture has to
+      # produce findings (reported, not blocking, at none).
+      - name: Scan insecure fixture
+        id: insecure
+        uses: ./.github/actions/checkov
+        with:
+          directory: tests/iac-scan/fixtures/insecure
+          fail-on-severity: none
+          sarif-upload: 'false'
+
+      - name: Check scan outputs
+        shell: bash
+        env:
+          CLEAN_SKIPPED: ${{ steps.clean.outputs.skipped-count }}
+          INSECURE_FAILED: ${{ steps.insecure.outputs.failed-count }}
+          INSECURE_PASSED: ${{ steps.insecure.outputs.passed-count }}
+        run: |
+          set -euo pipefail
+          echo "clean skipped=${CLEAN_SKIPPED}; insecure failed=${INSECURE_FAILED} passed=${INSECURE_PASSED}"
+          # The clean fixture's inline skip proves its resource was parsed.
+          if [ "${CLEAN_SKIPPED:-0}" -lt 1 ] || [ "${INSECURE_FAILED:-0}" -lt 1 ] || [ "${INSECURE_PASSED:-0}" -lt 1 ]; then
+            echo "::error title=checkov::composite outputs show checkov scanned nothing"
+            exit 1
+          fi
+
+  # The reusable workflow as consumers call it: nested checkout of this repo
+  # at the PR head, local composite path, input pass-through.
+  iac-scan:
+    name: IaC Scan
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/iac-scan.yml
+    with:
+      actions-ref: ${{ github.event.pull_request.head.sha }}
+      directory: tests/iac-scan/fixtures/clean
+      sarif-upload: false
 
   # Validate Helm/Kustomize with kubeconform against a one-template fixture
   # chart and overlay, so kubeconform, helm and kustomize all run on each
