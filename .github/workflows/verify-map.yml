@@ -82,6 +82,10 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0  # the base must be reachable for the changed-files diff
+          # Own copy of the objects: the composite checkout below may share the
+          # Blacksmith git mirror (same repository when dogfooded) and leave this
+          # history unreadable ("Could not read <sha>") once it finishes.
+          dissociate: true
 
       # Load the composite action at the caller-pinned ref into a fixed path,
       # then invoke it locally. Immutable only when the caller pins
