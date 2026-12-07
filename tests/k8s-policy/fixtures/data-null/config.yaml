@@ -1,0 +1,3 @@
+# Malformed override: an empty key reads as null and must deny, not disable the rule.
+k8s_policy:
+  allowed_registries:

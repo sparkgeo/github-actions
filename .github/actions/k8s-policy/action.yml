@@ -1,0 +1,165 @@
+name: "Helm/Kustomize Policy Gate (conftest)"
+description: |
+  Renders Helm charts and Kustomize overlays and evaluates the rendered
+  manifests against Sparkgeo's org policies with conftest (OPA/Rego). The
+  bundled policy set (policies/ next to this action) denies images from
+  non-approved registries, unpinned or `latest` images, containers without
+  resource requests/limits, containers not running as non-root, privileged
+  containers, and host namespaces, hostPath volumes or added capabilities. Consumers can add their own Rego under `policy-path`
+  and override the allowed registries through a `data-path` file.
+
+  Installs a pinned, checksum-verified conftest binary directly. helm and
+  kustomize are preinstalled on GitHub-hosted and Blacksmith runners (x64
+  and arm64). Every `deny` is an
+  error annotation and a job-summary row; the step fails on any deny at the
+  default `fail-on-severity: high` (and on `warn` results at `medium`). Rendered output has no source
+  line mapping, so annotations are job-level.
+
+  Required permissions on calling job: contents: read
+inputs:
+  version:
+    description: "conftest version to install (no leading 'v')."
+    default: "0.71.1"
+  charts-dir:
+    description: "Directory containing Helm charts (each chart = a dir with Chart.yaml). Empty to skip."
+    default: "charts"
+  kustomize-dir:
+    description: "Directory containing Kustomize overlays (each = a dir with kustomization.yaml). Empty to skip."
+    default: ""
+  policy-path:
+    description: "Extra directory of Rego policies in the consuming repo, evaluated alongside the bundled set. Empty for bundled only."
+    default: ""
+  data-path:
+    description: "Directory of YAML/JSON data files loaded into `data` (e.g. k8s_policy.allowed_registries). Empty for defaults."
+    default: ""
+  fail-on-severity:
+    description: "Lowest severity that fails the step: critical, high, medium, low or none (docs/gate-policy.md). A deny is high and a warn is medium, so high blocks on denies and medium on warnings too; none reports only. A render failure or no targets always fails."
+    default: "high"
+outputs:
+  deny-count:
+    description: "Number of policy denies across all rendered targets."
+    value: ${{ steps.gate.outputs.deny-count }}
+  warn-count:
+    description: "Number of policy warnings across all rendered targets."
+    value: ${{ steps.gate.outputs.warn-count }}
+runs:
+  using: "composite"
+  steps:
+    - name: Install conftest
+      shell: bash
+      env:
+        CONFTEST_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        TMP="$(mktemp -d)"
+        BASE="https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}"
+        # RUNNER_ARCH is set by the runner (X64, ARM64); asset names differ per tool.
+        case "${RUNNER_ARCH}" in X64) ARCH=x86_64 ;; ARM64) ARCH=arm64 ;; *) echo "::error::unsupported runner architecture ${RUNNER_ARCH}"; exit 1 ;; esac
+        ASSET="conftest_${CONFTEST_VERSION}_Linux_${ARCH}.tar.gz"
+        curl -sSfL --retry 3 --max-time 120 -o "${TMP}/${ASSET}" "${BASE}/${ASSET}"
+        curl -sSfL --retry 3 --max-time 120 -o "${TMP}/checksums.txt" "${BASE}/checksums.txt"
+        # Verify the downloaded archive against the published checksum before use.
+        ( cd "${TMP}" && grep " ${ASSET}\$" checksums.txt | sha256sum -c - )
+        tar -xzf "${TMP}/${ASSET}" -C "${TMP}" conftest
+        # Installed to RUNNER_TEMP and invoked by absolute path; avoids GITHUB_PATH.
+        install "${TMP}/conftest" "${RUNNER_TEMP}/conftest"
+
+    - name: Render charts and overlays
+      id: render
+      shell: bash
+      env:
+        CHARTS_DIR: ${{ inputs.charts-dir }}
+        KUSTOMIZE_DIR: ${{ inputs.kustomize-dir }}
+      run: |
+        set -euo pipefail
+        RENDER_DIR="${RUNNER_TEMP}/k8s-policy/rendered"
+        # Start clean: a second call in the same job must not re-check old targets.
+        rm -rf "${RUNNER_TEMP}/k8s-policy"
+        mkdir -p "${RENDER_DIR}"
+        failed=0
+
+        # Each target renders to <RENDER_DIR>/<source path>/{helm,kustomize}.yaml
+        # so gate.sh can recover the chart/overlay path from the conftest filename.
+        # A target that fails to render is reported and skipped; the others are
+        # still evaluated and the gate step fails at the end (render-failed).
+        # Discovery mirrors .github/actions/kubeconform/action.yml: keep both in step.
+        if [ -n "${CHARTS_DIR}" ] && [ -d "${CHARTS_DIR}" ]; then
+          while IFS= read -r chart; do
+            dir="$(dirname "${chart}")"
+            # Skip vendored subcharts (<chart>/charts/<sub>): the parent renders them.
+            parent="$(dirname "${dir}")"
+            if [ "$(basename "${parent}")" = charts ] && [ -f "$(dirname "${parent}")/Chart.yaml" ]; then
+              continue
+            fi
+            echo "::group::helm chart ${dir}"
+            if grep -qE '^[[:space:]]*dependencies:' "${chart}" && ! helm dependency build "${dir}"; then
+              echo "::error title=helm dependency build::helm dependency build failed for chart ${dir}"
+              failed=1
+            else
+              mkdir -p "${RENDER_DIR}/${dir}"
+              if helm template release "${dir}" > "${RENDER_DIR}/${dir}/helm.yaml"; then
+                echo "${dir}: rendered"
+              else
+                echo "::error title=helm template::helm template failed for chart ${dir}"
+                rm -f "${RENDER_DIR}/${dir}/helm.yaml"
+                failed=1
+              fi
+            fi
+            echo "::endgroup::"
+          done < <(find "${CHARTS_DIR}" -name Chart.yaml -print)
+        fi
+
+        if [ -n "${KUSTOMIZE_DIR}" ] && [ -d "${KUSTOMIZE_DIR}" ]; then
+          while IFS= read -r kfile; do
+            dir="$(dirname "${kfile}")"
+            # A Component is only valid inside another kustomization.
+            if grep -qE '^kind:[[:space:]]*Component' "${kfile}"; then
+              continue
+            fi
+            echo "::group::kustomize overlay ${dir}"
+            mkdir -p "${RENDER_DIR}/${dir}"
+            if kustomize build "${dir}" > "${RENDER_DIR}/${dir}/kustomize.yaml"; then
+              echo "${dir}: rendered"
+            else
+              echo "::error title=kustomize build::kustomize build failed for overlay ${dir}"
+              rm -f "${RENDER_DIR}/${dir}/kustomize.yaml"
+              failed=1
+            fi
+            echo "::endgroup::"
+          done < <(find "${KUSTOMIZE_DIR}" \( -name kustomization.yaml -o -name kustomization.yml -o -name Kustomization \) -print)
+        fi
+
+        echo "render-dir=${RENDER_DIR}" >> "${GITHUB_OUTPUT}"
+        echo "render-failed=${failed}" >> "${GITHUB_OUTPUT}"
+
+    - name: Evaluate policies
+      shell: bash
+      env:
+        RENDER_DIR: ${{ steps.render.outputs.render-dir }}
+        BUNDLED_POLICIES: ${{ github.action_path }}/policies
+        POLICY_PATH: ${{ inputs.policy-path }}
+        DATA_PATH: ${{ inputs.data-path }}
+      run: |
+        set -euo pipefail
+        ARGS=(--all-namespaces -p "${BUNDLED_POLICIES}")
+        [ -n "${POLICY_PATH}" ] && ARGS+=(-p "${POLICY_PATH}")
+        [ -n "${DATA_PATH}" ] && ARGS+=(-d "${DATA_PATH}")
+        mapfile -t TARGETS < <(find "${RENDER_DIR}" \( -name helm.yaml -o -name kustomize.yaml \) -print | sort)
+        # No targets writes an empty result; gate.sh fails on it, so a wrong
+        # charts-dir/kustomize-dir cannot pass without checking anything.
+        if [ "${#TARGETS[@]}" -eq 0 ]; then
+          echo "[]" > "${RENDER_DIR}/../results.json"
+          exit 0
+        fi
+        "${RUNNER_TEMP}/conftest" test "${ARGS[@]}" -o json --no-fail "${TARGETS[@]}" > "${RENDER_DIR}/../results.json"
+
+    - name: Gate on policy results
+      id: gate
+      shell: bash
+      env:
+        RESULTS: ${{ steps.render.outputs.render-dir }}/../results.json
+        RENDER_DIR: ${{ steps.render.outputs.render-dir }}
+        FAIL_ON: ${{ inputs.fail-on-severity }}
+        RENDER_FAILED: ${{ steps.render.outputs.render-failed }}
+        GATE: ${{ github.action_path }}/gate.sh
+      run: bash "${GATE}"

@@ -1,0 +1,75 @@
+# Edge cases for images.rego, security-context.rego and workloads.rego. Every
+# container sets resources, so only the rule under test denies.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: edge
+spec:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 0
+  containers:
+    - name: port-host
+      image: localhost:5000/app:1.0
+      securityContext: {runAsUser: 1000}
+      resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 32Mi}}
+    - name: host-with-port
+      image: ghcr.io:443/sparkgeo/app:1.0
+      securityContext: {runAsUser: 1000}
+      resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 32Mi}}
+    - name: tag-and-digest
+      image: ghcr.io/sparkgeo/app:1.0@sha256:fe55470f6bdd0c5e1a2e9b9f4c6a7f6c0a2a5c0a4f2b2e6a5d6d7c9a2b4c6e8f
+      securityContext: {runAsUser: 1000}
+      resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 32Mi}}
+    - name: no-tag
+      image: ghcr.io/sparkgeo/app
+      securityContext: {runAsUser: 1000}
+      resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 32Mi}}
+    - name: inherits-root
+      image: ghcr.io/sparkgeo/app:1.0
+      resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 32Mi}}
+    - name: other-namespace
+      image: ghcr.io/someone-else/app:1.0
+      securityContext: {runAsUser: 1000}
+      resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 32Mi}}
+    - name: nested-path
+      image: ghcr.io/sparkgeo/team/app:1.0
+      securityContext: {runAsUser: 1000}
+      resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 32Mi}}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: migrate-
+spec:
+  template:
+    spec:
+      securityContext: {runAsNonRoot: true, runAsUser: 65532}
+      containers:
+        - name: migrate
+          image: ghcr.io/sparkgeo/app:1.0
+          securityContext: {privileged: true}
+          resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 32Mi}}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: node-agent
+spec:
+  template:
+    spec:
+      hostPID: true
+      hostNetwork: true
+      securityContext: {runAsNonRoot: true, runAsUser: 65532}
+      volumes:
+        - name: root
+          hostPath: {path: /}
+        - name: scratch
+          emptyDir: {}
+      containers:
+        - name: agent
+          image: ghcr.io/sparkgeo/agent:1.0
+          securityContext:
+            allowPrivilegeEscalation: true
+            capabilities: {add: [NET_BIND_SERVICE, SYS_ADMIN]}
+          resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 32Mi}}

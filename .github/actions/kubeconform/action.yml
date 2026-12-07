@@ -71,6 +71,12 @@ runs:
         if [ -n "${CHARTS_DIR}" ] && [ -d "${CHARTS_DIR}" ]; then
           while IFS= read -r chart; do
             dir="$(dirname "${chart}")"
+            # Skip vendored subcharts (<chart>/charts/<sub>), which the parent
+            # template renders. Same discovery as the k8s-policy composite.
+            parent="$(dirname "${dir}")"
+            if [ "$(basename "${parent}")" = charts ] && [ -f "$(dirname "${parent}")/Chart.yaml" ]; then
+              continue
+            fi
             echo "::group::helm chart ${dir}"
             # Pull subchart dependencies only when the chart declares them
             # (top-level key, allowing any leading indentation).
@@ -93,9 +99,7 @@ runs:
               failed=1
             fi
             echo "::endgroup::"
-            # -mindepth 1 prune skips vendored subchart dirs (<chart>/charts/*),
-            # which are rendered by the parent template, not standalone.
-          done < <(find "${CHARTS_DIR}" -mindepth 1 -type d -name charts -prune -o -name Chart.yaml -print)
+          done < <(find "${CHARTS_DIR}" -name Chart.yaml -print)
         fi
 
         if [ -n "${KUSTOMIZE_DIR}" ] && [ -d "${KUSTOMIZE_DIR}" ]; then
