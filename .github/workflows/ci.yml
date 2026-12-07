@@ -133,8 +133,10 @@ jobs:
           MAX_SEVERITY: ${{ steps.composite.outputs.max-severity }}
           MALICIOUS: ${{ steps.composite.outputs.malicious-count }}
         run: |
-          [ "${MAX_SEVERITY}" = "high" ] && [ "${MALICIOUS}" = "0" ] \
-            || { echo "::error::unexpected outputs: max-severity='${MAX_SEVERITY}' malicious-count='${MALICIOUS}'"; exit 1; }
+          if [ "${MAX_SEVERITY}" != "high" ] || [ "${MALICIOUS}" != "0" ]; then
+            echo "::error::unexpected outputs: max-severity='${MAX_SEVERITY}' malicious-count='${MALICIOUS}'"
+            exit 1
+          fi
 
   # Validate Helm/Kustomize with kubeconform against a one-template fixture
   # chart and overlay, so kubeconform, helm and kustomize all run on each
