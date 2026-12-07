@@ -1,0 +1,166 @@
+name: "Checkov IaC Scan"
+description: |
+  Scans infrastructure-as-code (Terraform / OpenTofu by default; CloudFormation,
+  Kubernetes, Helm, and more via `frameworks`) for misconfigurations with
+  checkov. Cloud-agnostic: AWS, GCP, and Azure policies ship with the tool.
+
+  Installs the pinned checkov release binary and verifies it against the
+  sha256 recorded here (the project publishes no checksum file). Produces
+  SARIF (optionally uploaded to the Security tab) and one annotation per
+  failed check. Gate semantics follow docs/gate-policy.md: without a Prisma
+  Cloud API key checkov reports no severities, so every finding counts as
+  `high`; `fail-on-severity: high` (default) blocks on any finding, `none`
+  reports only.
+
+  Intentional exceptions use the inline skip syntax inside the resource:
+    # checkov:skip=CKV_AWS_20:reason
+
+  Required permissions on calling job: contents: read (plus security-events:
+  write when sarif-upload is true).
+inputs:
+  version:
+    description: "checkov release to install (no leading 'v'). Changing it requires updating version-sha256."
+    default: "3.3.25"
+  version-sha256:
+    description: "sha256 of checkov_linux_X86_64.zip for `version`."
+    default: "d76cd26e0eb642be12f60751ee627be3bab6c81e7add30dee018a03c0c1941e2"
+  directory:
+    description: "Directory to scan (recursively)."
+    default: "."
+  frameworks:
+    description: "Comma-separated checkov frameworks to run (spaces are ignored)."
+    default: "terraform,terraform_json,cloudformation"
+  fail-on-severity:
+    description: "Lowest severity that fails the build: critical, high, medium, low, or none (docs/gate-policy.md)."
+    default: "high"
+  skip-checks:
+    description: "Comma-separated check IDs to skip for the whole run (prefer inline checkov:skip with a reason)."
+    default: ""
+  download-external-modules:
+    description: "Let checkov download remote Terraform modules so their resources are scanned."
+    default: "false"
+  sarif-upload:
+    description: "Upload SARIF results to the GitHub Security tab (needs security-events: write)."
+    default: "true"
+outputs:
+  failed-count:
+    description: "Number of failed checks."
+    value: ${{ steps.gate.outputs.failed-count }}
+  passed-count:
+    description: "Number of passed checks."
+    value: ${{ steps.gate.outputs.passed-count }}
+  skipped-count:
+    description: "Number of skipped checks."
+    value: ${{ steps.gate.outputs.skipped-count }}
+  parsing-errors:
+    description: "Number of files checkov could not parse (not scanned)."
+    value: ${{ steps.gate.outputs.parsing-errors }}
+runs:
+  using: "composite"
+  steps:
+    - name: Install checkov
+      shell: bash
+      env:
+        CHECKOV_VERSION: ${{ inputs.version }}
+        CHECKOV_SHA256: ${{ inputs.version-sha256 }}
+      run: |
+        set -euo pipefail
+        if [ "${RUNNER_OS}" != "Linux" ] || [ "${RUNNER_ARCH}" != "X64" ]; then
+          echo "::error title=checkov::checkov publishes Linux x86_64 binaries only; run this on a Linux x64 runner (runner: ${RUNNER_OS} ${RUNNER_ARCH})"
+          exit 1
+        fi
+        TMP="$(mktemp -d)"
+        curl -sSfL --retry 3 --max-time 120 -o "${TMP}/checkov.zip" \
+          "https://github.com/bridgecrewio/checkov/releases/download/${CHECKOV_VERSION}/checkov_linux_X86_64.zip"
+        echo "${CHECKOV_SHA256}  ${TMP}/checkov.zip" | sha256sum -c -
+        # The zip holds one file (dist/checkov); -j drops the directory.
+        unzip -j -q "${TMP}/checkov.zip" -d "${TMP}/bin"
+        install "${TMP}/bin/checkov" "${RUNNER_TEMP}/checkov"
+        "${RUNNER_TEMP}/checkov" --version
+
+    - name: Scan
+      id: scan
+      shell: bash
+      env:
+        DIRECTORY: ${{ inputs.directory }}
+        FRAMEWORKS: ${{ inputs.frameworks }}
+        SKIP_CHECKS: ${{ inputs.skip-checks }}
+        DOWNLOAD_EXTERNAL: ${{ inputs.download-external-modules }}
+        # No PyPI version check at startup.
+        CKV_SKIP_PACKAGE_UPDATE_CHECK: "true"
+      run: |
+        set -euo pipefail
+        # checkov logs a missing --directory and exits 0 with no output.
+        if [ ! -d "${DIRECTORY}" ]; then
+          echo "::error title=checkov::directory '${DIRECTORY}' does not exist"
+          exit 1
+        fi
+        # checkov loads .checkov.y(a)ml from --directory and the working
+        # directory. A PR could add one to switch checks off or load custom
+        # checks from the repo, so refuse it: use skip-checks or inline
+        # checkov:skip comments instead.
+        for f in "${DIRECTORY%/}/.checkov.yaml" "${DIRECTORY%/}/.checkov.yml" .checkov.yaml .checkov.yml; do
+          if [ -e "${f}" ]; then
+            echo "::error title=checkov::${f} would change which checks run; remove it and use the skip-checks input or inline checkov:skip comments"
+            exit 1
+          fi
+        done
+        # A fresh directory per run, so a second call in the same job cannot
+        # read the first call's reports.
+        OUT="$(mktemp -d "${RUNNER_TEMP}/checkov-out.XXXXXX")"
+        IFS=',' read -ra FW <<< "${FRAMEWORKS// /}"
+        # iac-scan.yml checks this repo out under .sparkgeo-github-actions and
+        # its test fixtures are deliberately insecure. checkov skips hidden
+        # directories by default; the explicit regex keeps that if the
+        # default is ever overridden (CKV_IGNORE_HIDDEN_DIRECTORIES).
+        args=(--directory "${DIRECTORY}" --framework "${FW[@]}"
+              --skip-path '\.sparkgeo-github-actions'
+              --soft-fail --quiet --compact --skip-download
+              -o cli -o json -o sarif --output-file-path "${OUT}"
+              --download-external-modules "${DOWNLOAD_EXTERNAL}")
+        if [ -n "${SKIP_CHECKS}" ]; then args+=(--skip-check "${SKIP_CHECKS}"); fi
+        # checkov's log and CLI report hold raw file and resource names from
+        # the PR: stop workflow-command processing while they print.
+        STOP="$(openssl rand -hex 16)"
+        trap 'echo "::${STOP}::"' EXIT
+        echo "::stop-commands::${STOP}"
+        # --soft-fail: we gate on the JSON ourselves below. --skip-download:
+        # no call to Prisma Cloud for guide links (the only network use
+        # without an API key).
+        "${RUNNER_TEMP}/checkov" "${args[@]}"
+        # The "console,<dir>" output-path form crashes checkov 3.3.25; print the
+        # CLI report from the file instead.
+        if [ -f "${OUT}/results_cli.txt" ]; then cat "${OUT}/results_cli.txt"; fi
+        echo "::${STOP}::"
+        trap - EXIT
+        # checkov writes a JSON report even when it finds no IaC; no report
+        # means it failed, so do not let the gate see an empty result.
+        if [ ! -s "${OUT}/results_json.json" ]; then
+          echo "::error title=checkov::checkov wrote no JSON report; see the log above"
+          exit 1
+        fi
+        echo "json=${OUT}/results_json.json" >> "${GITHUB_OUTPUT}"
+        if [ -s "${OUT}/results_sarif.sarif" ] && [ "$(jq '.runs | length' "${OUT}/results_sarif.sarif")" -gt 0 ]; then
+          echo "sarif=${OUT}/results_sarif.sarif" >> "${GITHUB_OUTPUT}"
+        else
+          echo "sarif=" >> "${GITHUB_OUTPUT}"
+        fi
+
+    - name: Annotate and enforce gate
+      id: gate
+      shell: bash
+      env:
+        RESULTS_JSON: ${{ steps.scan.outputs.json }}
+        FAIL_ON: ${{ inputs.fail-on-severity }}
+        DIRECTORY: ${{ inputs.directory }}
+      run: bash "${GITHUB_ACTION_PATH}/gate.sh"
+
+    # After the gate, so annotations and the gate result appear even when the
+    # upload fails (fork PRs, private repos without Code Security). Runs when
+    # the gate blocks, so the Security tab still gets the findings.
+    - name: Upload SARIF to GitHub Security tab
+      if: ${{ !cancelled() && steps.scan.outcome == 'success' && inputs.sarif-upload != 'false' && steps.scan.outputs.sarif != '' }}
+      uses: github/codeql-action/upload-sarif@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee  # v4.39.0
+      with:
+        sarif_file: ${{ steps.scan.outputs.sarif }}
+        category: checkov${{ inputs.directory != '.' && format('-{0}', inputs.directory) || '' }}
