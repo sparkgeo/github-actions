@@ -38,7 +38,7 @@ python3 -I "${MATCH}" --feeds-dir "${TMP}/feeds" --products "${FIX}/products.jso
 [ "$(q '[.matches[] | select(.kind == "advisory")] | length')" = "1" ] || fail "one advisory match"
 [ "$(q '.matches[] | select(.kind == "advisory") | .product')" = "GeoServer" ] || fail "geoserver advisory"
 [ "$(q '.matches[] | select(.kind == "advisory") | .cves | join(",")')" = "CVE-2026-55555" ] || fail "advisory cve extraction"
-[ "$(q '.matches[] | select(.kind == "advisory") | .exposure')" = "public" ] || fail "exposure falls back to the product entry when the register has no public record"
+[ "$(q '.matches[] | select(.kind == "advisory") | .exposure')" = "internal" ] || fail "a register record decides exposure, even when the product entry says public"
 [ "$(q '.matches[] | select(.kind == "advisory") | .owners | join(",")')" = "team-old" ] || fail "owners from the register only"
 [ "$(q '.matches[] | select(.kind == "advisory") | .forensic_triage')" = "false" ] || fail "no forensic triage on an advisory"
 # the KEV catalog alert advisory names both products? it names NetScaler in the description, not the title: no match by design
@@ -64,5 +64,50 @@ python3 -I "${MATCH}" --feeds-dir "${TMP}/onlykev" --products "${FIX}/products.j
   --window-days 7 --now "${NOW}" --output "${TMP}/matches.json" > /dev/null
 [ "$(q '.matches | length')" = "1" ] || fail "kev only"
 [ "$(q '.matches[0].ssvc')" = "null" ] || fail "ssvc null without vulnrichment"
+
+echo "== issue: title, labels and body per match"
+python3 -I "${MATCH}" --feeds-dir "${TMP}/feeds" --products "${FIX}/products.json" --register "${FIX}/assets.json" \
+  --window-days 7 --now "${NOW}" --output "${TMP}/matches.json" > /dev/null
+k='.matches[] | select(.id == "CVE-2026-88779") | .issue'
+a='.matches[] | select(.kind == "advisory") | .issue'
+[ "$(q "${k}.title")" = "[validation] CVE-2026-88779: Citrix NetScaler" ] || fail "kev issue title: $(q "${k}.title")"
+[ "$(q "${k}.labels | join(\",\")")" = "validation:high,security-finding,sla:critical,forensic-triage" ] || fail "kev labels: $(q "${k}.labels | join(\",\")")"
+[ "$(q "${a}.title")" = "[validation] CVE-2026-55555: GeoServer" ] || fail "advisory title keyed by its first CVE"
+[ "$(q "${a}.labels | join(\",\")")" = "validation:high,security-finding,sla:high" ] || fail "advisory labels"
+for want in "**Tier**: High (validate within 72 hours)" "**Validation deadline**: 2026-10-10T00:00:00Z" "### Forensic triage (BOD 26-04)" \
+            "SSVC (Vulnrichment): exploitation" "owners: team-api, team-edge" "### Techniques to run" "### Outcome per technique" "### Closure"; do
+  q "${k}.body" | grep -qF -- "${want}" || fail "kev body lacks: ${want}"
+done
+! q "${a}.body" | grep -qF "Forensic triage" || fail "advisory body has a forensic section"
+q "${a}.body" | grep -qF -- "- CVEs named: CVE-2026-55555" || fail "advisory body lists its CVEs"
+# Template drift: every section of the issue form appears as a heading or bold field in the body.
+for label in "Signal source" "Tier" "Validation deadline" "Signal" "Techniques to run" "Outcome per technique" "Closure"; do
+  grep -qF "label: ${label}" "${ROOT}/docs/templates/validation-trigger.yml" || fail "form no longer has ${label}"
+  q "${k}.body" | grep -qE "^(### ${label}|\*\*${label}\*\*:)" || fail "body lacks the form section ${label}"
+done
+
+echo "== forensic triage from SSVC total technical impact alone"
+mkdir -p "${TMP}/noflag" && cp "${TMP}/feeds/vulnrichment.json" "${TMP}/noflag/"
+jq '.entries[].meta.forensic_triage = null' "${TMP}/feeds/kev.json" > "${TMP}/noflag/kev.json"
+echo '{"products": [{"name": "Zammad", "match": ["zammad"], "exposure": "public"}]}' > "${TMP}/zammad.json"
+python3 -I "${MATCH}" --feeds-dir "${TMP}/noflag" --products "${TMP}/zammad.json" \
+  --window-days 7 --now "${NOW}" --output "${TMP}/matches.json" > /dev/null
+[ "$(q '.matches[] | select(.id == "CVE-2026-102490") | .forensic_triage')" = "true" ] || fail "ssvc total on a public product"
+[ "$(q '.matches[] | select(.id == "CVE-2026-102489") | .forensic_triage')" = "false" ] || fail "no ssvc record and no flag"
+echo '{"products": [{"name": "Zammad", "match": ["zammad"], "exposure": "internal"}]}' > "${TMP}/zammad.json"
+python3 -I "${MATCH}" --feeds-dir "${TMP}/noflag" --products "${TMP}/zammad.json" \
+  --window-days 7 --now "${NOW}" --output "${TMP}/matches.json" > /dev/null
+[ "$(q '.matches[] | select(.id == "CVE-2026-102490") | .forensic_triage')" = "false" ] || fail "ssvc total on an internal product"
+
+echo "== job summary carries counts only"
+GITHUB_STEP_SUMMARY="${TMP}/summary.md" python3 -I "${MATCH}" --feeds-dir "${TMP}/feeds" --products "${FIX}/products.json" \
+  --window-days 7 --now "${NOW}" --output "${TMP}/matches.json" > "${TMP}/stdout"
+! grep -qE "CVE-|NetScaler|GeoServer" "${TMP}/summary.md" "${TMP}/stdout" || fail "summary or log names a CVE or product"
+
+echo "== aliases match whole words only"
+echo '{"products": [{"name": "Partial", "match": ["netscal", "citrix netscaler adc"]}]}' > "${TMP}/partial.json"
+python3 -I "${MATCH}" --feeds-dir "${TMP}/feeds" --products "${TMP}/partial.json" \
+  --window-days 7 --now "${NOW}" --output "${TMP}/matches.json" > /dev/null
+[ "$(q '.matches | length')" = "0" ] || fail "partial-word alias matched: $(q '[.matches[].id] | join(",")')"
 
 echo "all kev-trigger checks passed"

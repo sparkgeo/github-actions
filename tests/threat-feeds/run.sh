@@ -98,6 +98,27 @@ norm vulnrichment "${FIX}/vulnrichment.json" --previous "${FIX}/previous/threatf
 [ "$(field vulnrichment '.entries[] | select(.value == "CVE-2026-88779") | .meta.cvss')" = "null" ] || fail "cvss null when absent"
 [ "$(field vulnrichment '.entries[0] | has("expires_at")')" = "false" ] || fail "cve entries never expire"
 
+echo "== advisories: DOCTYPE or ENTITY is refused, broken XML is a parse error, a bad pubDate keeps the item undated"
+printf '<?xml version="1.0"?>\n<!DOCTYPE rss [<!ENTITY x "y">]>\n<rss><channel><item><title>&x;</title><link>https://example.org/a</link></item></channel></rss>\n' > "${TMP}/entity.xml"
+norm advisories "${TMP}/entity.xml"
+[ "${rc}" -eq 1 ] || fail "advisories with a DOCTYPE: rc ${rc}"
+grep -q "DOCTYPE or ENTITY" "${TMP}/log" || fail "DOCTYPE refusal message: $(cat "${TMP}/log")"
+[ ! -e "${TMP}/advisories.json" ] || fail "refused feed wrote output"
+printf '<rss><channel><item><title>x</title>\n' > "${TMP}/broken.xml"
+norm advisories "${TMP}/broken.xml"
+[ "${rc}" -eq 1 ] || fail "broken XML: rc ${rc}"
+grep -q "cannot parse.*ParseError" "${TMP}/log" || fail "broken XML is reported as a parse error: $(cat "${TMP}/log")"
+printf '<rss><channel><item><title>Undated</title><link>https://example.org/u</link><pubDate>not a date</pubDate></item></channel></rss>\n' > "${TMP}/undated.xml"
+norm advisories "${TMP}/undated.xml"
+[ "${rc}" -eq 0 ] || fail "undated advisory rc ${rc}: $(cat "${TMP}/log")"
+[ "$(field advisories '.entries[0] | (has("first_seen") and .first_seen != null) or has("expires_at")')" = "false" ] || fail "undated advisory has no first_seen or expiry"
+
+echo "== vulnrichment: an empty window is normal"
+echo '{"records": []}' > "${TMP}/vr-empty.json"
+norm vulnrichment "${TMP}/vr-empty.json"
+[ "${rc}" -eq 0 ] || fail "empty vulnrichment rc ${rc}: $(cat "${TMP}/log")"
+[ "$(field vulnrichment .count)" = "0" ] || fail "empty vulnrichment count"
+
 echo "== kev: forensic_triage kept in meta"
 [ "$(field kev '.entries[0].meta.forensic_triage')" = "Yes" ] || fail "kev meta.forensic_triage"
 

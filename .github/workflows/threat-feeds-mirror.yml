@@ -88,24 +88,38 @@ jobs:
           # Vulnrichment: one record per KEV entry added in the last 30 days, from
           # cisagov/vulnrichment (<year>/<n div 1000>xxx/CVE-<year>-<n>.json). A missing
           # record is a warning; a broken KEV file or no jq output fails the feed.
+          # Runs inside an `if`, where bash ignores set -e (even in this subshell): every
+          # step that can fail checks itself and exits non-zero.
           vulnrichment() (
-            set -euo pipefail
-            VR="${RAW}/vulnrichment"; mkdir -p "${VR}"
+            VR="${RAW}/vulnrichment"; mkdir -p "${VR}" || exit 1
             CUTOFF="$(date -u -d '30 days ago' +%F)" \
-              jq -r '.vulnerabilities[] | select(.dateAdded >= env.CUTOFF) | .cveID' "${RAW}/kev.json" > "${VR}.list"
-            sort -u "${VR}.list" | while IFS= read -r cve; do
+              jq -r '.vulnerabilities[] | select(.dateAdded >= env.CUTOFF) | .cveID' "${RAW}/kev.json" > "${VR}.list" || exit 1
+            want=0; got=0; misses=0; deadline=$((SECONDS + 300))
+            while IFS= read -r cve; do
               [[ "${cve}" =~ ^CVE-([0-9]{4})-([0-9]{4,})$ ]] || { echo "::warning title=threat-feeds vulnrichment::bad id ${cve}"; continue; }
+              want=$((want + 1))
+              # Five minutes or five misses in a row: the host or the repo layout is broken.
+              if [ "${SECONDS}" -ge "${deadline}" ] || [ "${misses}" -ge 5 ]; then
+                echo "::error title=threat-feeds vulnrichment::stopped at ${cve} (deadline or ${misses} misses in a row)"; exit 1
+              fi
               year="${BASH_REMATCH[1]}"; n="${BASH_REMATCH[2]}"; prefix="$(( 10#${n} / 1000 ))xxx"
-              curl -sSfL --max-time 60 --retry 2 -o "${VR}/${cve}.json" \
-                "https://raw.githubusercontent.com/cisagov/vulnrichment/develop/${year}/${prefix}/${cve}.json" \
-                || { echo "::warning title=threat-feeds vulnrichment::no record for ${cve}"; rm -f "${VR}/${cve}.json"; }
-            done
-            if compgen -G "${VR}/*.json" > /dev/null; then
-              jq -s '{records: .}' "${VR}"/*.json > "${RAW}/vulnrichment.json"
-            else
-              jq -n '{records: []}' > "${RAW}/vulnrichment.json"
+              if curl -sSfL --max-time 20 --retry 1 -o "${VR}/${cve}.json" \
+                "https://raw.githubusercontent.com/cisagov/vulnrichment/develop/${year}/${prefix}/${cve}.json"; then
+                got=$((got + 1)); misses=0
+              else
+                echo "::warning title=threat-feeds vulnrichment::no record for ${cve}"; rm -f "${VR}/${cve}.json"; misses=$((misses + 1))
+              fi
+            done < <(sort -u "${VR}.list")
+            echo "vulnrichment records: ${got} of ${want}"
+            # A new KEV entry can lack a record for a day or two; most missing means the fetch is broken.
+            if [ "${want}" -gt 0 ] && [ $((got * 2)) -lt "${want}" ]; then
+              echo "::error title=threat-feeds vulnrichment::only ${got} of ${want} records fetched"; exit 1
             fi
-            echo "vulnrichment records: $(jq '.records | length' "${RAW}/vulnrichment.json")"
+            if [ "${got}" -gt 0 ]; then
+              jq -s '{records: .}' "${VR}"/*.json > "${RAW}/vulnrichment.json" || exit 1
+            else
+              jq -n '{records: []}' > "${RAW}/vulnrichment.json" || exit 1
+            fi
           )
           echo "::group::vulnrichment"
           if [[ " ${ok[*]} " == *" kev "* ]] && vulnrichment; then

@@ -335,7 +335,7 @@ def main():
     title = f"threat-feeds {args.feed}"
     try:
         entries, skipped, meta = PARSERS[args.feed](read_text(args.input))
-    except (OSError, EOFError, ValueError, KeyError, TypeError, AttributeError, csv.Error) as exc:
+    except (OSError, EOFError, ValueError, KeyError, TypeError, AttributeError, csv.Error, ET.ParseError) as exc:
         # malformed upstream payload (JSONDecodeError and UnicodeDecodeError are ValueErrors)
         print(f"::error title={title}::cannot parse {esc(args.input)}: {type(exc).__name__}: {esc(exc)}")
         return 1

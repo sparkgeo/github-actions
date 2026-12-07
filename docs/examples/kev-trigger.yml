@@ -1,0 +1,114 @@
+# KEV and advisory trigger (SecOps plan Step 27 Standard, Step 40 trigger
+# table, issue #187). Copy to .github/workflows/ in a PRIVATE repo only, such
+# as the org's security tracker: the product list and the issues it opens map
+# exploited CVEs to the products you run, and a public repo's issues, run logs
+# and job summaries are readable by anyone (docs/validation.md,
+# docs/findings-labels.md). docs/threat-feeds.md "Signals" explains the flow.
+#
+# Before the first run, in that repo:
+#   1. Put the product list at .github/kev-trigger/products.json
+#      (format: docs/examples/kev-trigger-products.json).
+#   2. Create the labels with the script in docs/findings-labels.md. This
+#      workflow does not create or change labels.
+#   3. Replace <SHA> with a sparkgeo/github-actions commit.
+#
+# Daily, after the mirror (05:17 UTC): one issue per (signal, product) match,
+# titled "[validation] <CVE>: <product>", with the 72-hour deadline, the SLA
+# label and, for a public product with total technical impact or CISA's
+# forensicTriage flag, `forensic-triage`. An issue with the same title, open
+# or closed, is never opened again; it only gains `forensic-triage` if a later
+# snapshot meets that rule.
+
+name: KEV Trigger
+
+on:
+  schedule:
+    - cron: '47 6 * * *'  # daily, 06:47 UTC; the mirror runs at 05:17
+  workflow_dispatch:
+    inputs:
+      window-days:
+        description: 'How many days back count as new (default 7, at most 30: Vulnrichment covers the last 30 days of KEV)'
+        default: '7'
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: kev-trigger
+  cancel-in-progress: false
+
+jobs:
+  trigger:
+    name: Match and open triggers
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - id: feeds
+        uses: sparkgeo/github-actions/.github/actions/threat-feeds@<SHA>
+        with:
+          repository: sparkgeo/github-actions
+          feeds: kev,advisories,vulnrichment
+          max-age-days: '1'  # warn when the mirror has not published today
+
+      - id: match
+        uses: sparkgeo/github-actions/.github/actions/kev-trigger@<SHA>
+        with:
+          feeds-dir: ${{ steps.feeds.outputs.feeds-dir }}
+          products: .github/kev-trigger/products.json
+          window-days: ${{ inputs.window-days || '7' }}
+          # register: path to an asset register JSON (assets[].repo, tags.exposure, tags.owner), once one is published
+
+      # Only the default branch opens issues; a dispatch from another branch stops after the match counts.
+      - name: Open validation-trigger issues
+        if: steps.match.outputs.match-count != '0' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          MATCHES: ${{ steps.match.outputs.matches }}
+          SNAPSHOT: ${{ steps.feeds.outputs.tag }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          declare -A seen=()
+          errors=0
+          n="$(jq '.matches | length' "${MATCHES}")"
+          for i in $(seq 0 $((n - 1))); do
+            title="$(jq -r ".matches[${i}].issue.title" "${MATCHES}")"
+            # A KEV entry and an advisory for the same CVE and product share a title: one issue.
+            [ -z "${seen[${title}]:-}" ] || continue
+            seen[${title}]=1
+            # Search is fuzzy and lags new issues, so confirm the exact title.
+            existing="$(gh issue list -R "${REPO}" --state all --limit 100 --search "\"${title}\" in:title" --json number,title \
+              | T="${title}" jq -r '[.[] | select(.title == env.T)][0].number // empty')" || { errors=$((errors + 1)); continue; }
+            if [ -n "${existing}" ]; then
+              echo "match ${i}: already tracked by #${existing}"
+              # Vulnrichment can raise technical impact to total days after the issue opened: escalate once.
+              if [ "$(jq -r ".matches[${i}].forensic_triage" "${MATCHES}")" = "true" ] \
+                && ! gh issue view "${existing}" -R "${REPO}" --json labels --jq '.labels[].name' | grep -qx forensic-triage; then
+                if ! { gh issue edit "${existing}" -R "${REPO}" --add-label forensic-triage > /dev/null \
+                  && gh issue comment "${existing}" -R "${REPO}" --body "Now meets the forensic-triage rule (snapshot ${SNAPSHOT}): follow the BOD 26-04 sequence before patching. ${RUN_URL}" > /dev/null; }; then
+                  echo "::error title=kev-trigger::#${existing}: forensic-triage escalation failed"; errors=$((errors + 1))
+                fi
+              fi
+              continue
+            fi
+            labels="$(jq -r ".matches[${i}].issue.labels | join(\",\")" "${MATCHES}")"
+            body="$(jq -r ".matches[${i}].issue.body" "${MATCHES}")
+          Snapshot ${SNAPSHOT}; run ${RUN_URL}"
+            gh issue create -R "${REPO}" --title "${title}" --label "${labels}" --body "${body}" > /dev/null \
+              || { echo "::error title=kev-trigger::match ${i}: issue not created"; errors=$((errors + 1)); }
+          done
+          # Every match was tried; any failure fails the run so the schedule shows it.
+          [ "${errors}" -eq 0 ]

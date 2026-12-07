@@ -1,30 +1,32 @@
 name: "KEV Trigger"
 description: |
   Matches the KEV entries and CISA advisories added inside a window against
-  the products listed in policies/threat-intel/products.json, with exposure
-  and owners from the asset register when it is given, and writes
-  matches.json (issue #187, SecOps plan Step 27 Standard). Opening the
-  validation-trigger issues is the caller's job (kev-trigger.yml does it).
+  the caller's product list, with exposure and owners from the asset register
+  when it is given, and writes matches.json with the validation-trigger issue
+  (title, labels, body) for each match (issue #187, SecOps plan Step 27
+  Standard). Opening the issues is the caller's job. Run it only from a
+  PRIVATE repo: the product list and the matches map exploited CVEs to
+  running products (docs/validation.md). docs/examples/kev-trigger.yml.
 inputs:
   feeds-dir:
     description: "Directory from the threat-feeds composite (kev.json, advisories.json, vulnrichment.json)."
     required: true
   products:
-    description: "Product list, JSON."
-    default: "policies/threat-intel/products.json"
+    description: "Product list, JSON, in the caller's checkout (format: docs/examples/kev-trigger-products.json)."
+    required: true
   register:
-    description: "register/assets.json from asset-register-rollup.yml; optional."
+    description: "Asset register (assets[].repo, assets[].tags.exposure and .owner), JSON; optional. Records without a repo are ignored."
     default: ""
   window-days:
     description: "How far back a KEV dateAdded or advisory pubDate may be to count as new."
     default: "7"
   output:
-    description: "Where to write matches.json."
-    default: "${{ runner.temp }}/kev-trigger/matches.json"
+    description: "Where to write matches.json (default: $RUNNER_TEMP/kev-trigger/matches.json)."
+    default: ""
 outputs:
   matches:
     description: "Path of matches.json."
-    value: ${{ inputs.output }}
+    value: ${{ steps.match.outputs.path }}
   match-count:
     description: "Number of matches."
     value: ${{ steps.match.outputs.count }}
@@ -41,8 +43,9 @@ runs:
         OUTPUT: ${{ inputs.output }}
       run: |
         set -euo pipefail
+        OUTPUT="${OUTPUT:-${RUNNER_TEMP}/kev-trigger/matches.json}"
         mkdir -p "$(dirname "${OUTPUT}")"
         args=(--feeds-dir "${FEEDS_DIR}" --products "${PRODUCTS}" --window-days "${WINDOW}" --output "${OUTPUT}")
         [ -n "${REGISTER}" ] && args+=(--register "${REGISTER}")
         python3 -I "${GITHUB_ACTION_PATH}/match.py" "${args[@]}"
-        echo "count=$(jq '.matches | length' "${OUTPUT}")" >> "${GITHUB_OUTPUT}"
+        { echo "path=${OUTPUT}"; echo "count=$(jq '.matches | length' "${OUTPUT}")"; } >> "${GITHUB_OUTPUT}"
