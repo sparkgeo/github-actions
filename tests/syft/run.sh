@@ -28,14 +28,14 @@ run_sbom "${FIX}/app" "cyclonedx-json,spdx-json" "${TMP}/sbom"
 [ "${rc}" -eq 0 ] || { cat "${TMP}/log"; fail "expected rc 0, got ${rc}"; }
 [ -f "${TMP}/sbom/sbom.cyclonedx.json" ] || fail "missing sbom.cyclonedx.json"
 [ -f "${TMP}/sbom/sbom.spdx.json" ] || fail "missing sbom.spdx.json"
-[ "$(jq '[.components[] | select(.type != "file")] | length' "${TMP}/sbom/sbom.cyclonedx.json")" -eq 5 ] || fail "cyclonedx: expected 5 components"
-jq -e '.components[] | select(.name == "requests" and .version == "2.34.2")' "${TMP}/sbom/sbom.cyclonedx.json" > /dev/null || fail "cyclonedx: requests 2.34.2 missing"
-[ "$(jq '[.packages[] | select(.SPDXID | startswith("SPDXRef-Package-"))] | length' "${TMP}/sbom/sbom.spdx.json")" -eq 5 ] || fail "spdx: expected 5 packages"
+[ "$(jq '[.components[] | select(.type != "file")] | length' "${TMP}/sbom/sbom.cyclonedx.json")" -eq 2 ] || fail "cyclonedx: expected 2 components"
+jq -e '.components[] | select(.name == "idna" and .version == "3.21")' "${TMP}/sbom/sbom.cyclonedx.json" > /dev/null || fail "cyclonedx: idna 3.21 missing"
+[ "$(jq '[.packages[] | select(.SPDXID | startswith("SPDXRef-Package-"))] | length' "${TMP}/sbom/sbom.spdx.json")" -eq 2 ] || fail "spdx: expected 2 packages"
 jq -e '.packages[] | select(.name == "urllib3" and .versionInfo == "2.8.0")' "${TMP}/sbom/sbom.spdx.json" > /dev/null || fail "spdx: urllib3 2.8.0 missing"
 grep -q "^sbom-dir=${TMP}/sbom$" "${TMP}/out" || fail "sbom-dir output"
 grep -q "^files=sbom.cyclonedx.json,sbom.spdx.json$" "${TMP}/out" || fail "files output"
-grep -q '| sbom.cyclonedx.json | 5 |' "${TMP}/summary" || fail "summary row for cyclonedx"
-grep -q '| sbom.spdx.json | 5 |' "${TMP}/summary" || fail "summary row for spdx"
+grep -q '| sbom.cyclonedx.json | 2 |' "${TMP}/summary" || fail "summary row for cyclonedx"
+grep -q '| sbom.spdx.json | 2 |' "${TMP}/summary" || fail "summary row for spdx"
 
 echo "== single format"
 run_sbom "${FIX}/app" "spdx-json" "${TMP}/one"
@@ -76,7 +76,7 @@ echo 'flask==3.0.0' > "${TMP}/ws/requirements.txt"
 cd "${TMP}/ws"; run_sbom . "cyclonedx-json" "${TMP}/ws-out"; cd - > /dev/null
 [ "${rc}" -eq 0 ] || { cat "${TMP}/log"; fail "nested: expected rc 0, got ${rc}"; }
 jq -e '.components[] | select(.name == "flask")' "${TMP}/ws-out/sbom.cyclonedx.json" > /dev/null || fail "nested: caller package flask missing"
-! jq -e '.components[] | select(.name == "requests")' "${TMP}/ws-out/sbom.cyclonedx.json" > /dev/null || fail "nested: .sparkgeo-github-actions packages scanned"
+! jq -e '.components[] | select(.name == "idna")' "${TMP}/ws-out/sbom.cyclonedx.json" > /dev/null || fail "nested: .sparkgeo-github-actions packages scanned"
 
 echo "== empty target"
 mkdir -p "${TMP}/empty"
