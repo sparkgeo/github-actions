@@ -1,0 +1,12 @@
+<testsuites id="" name="" tests="2" failures="0" skipped="0" errors="1" time="1.2">
+<testsuite name="a|b.spec.js" timestamp="2026-12-07T10:00:00.000Z" hostname="chromium" tests="2" failures="0" skipped="0" time="1.1" errors="1">
+<testcase name="pipe | and `backtick` in name" classname="a|b.spec.js" time="0.5">
+<error message="Error: worker crashed | `boom`" type="Error">
+Error: worker crashed | `boom`
+    at a|b.spec.js:3:1
+</error>
+</testcase>
+<testcase name="passes" classname="a|b.spec.js" time="0.6">
+</testcase>
+</testsuite>
+</testsuites>

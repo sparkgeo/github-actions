@@ -730,6 +730,94 @@ jobs:
         run: |
           [ "${TOTAL}/${FAILED}/${SKIPPED}/${COV}" = "3/0/0/100.0" ] || { echo "::error title=test-go::outputs '${TOTAL}/${FAILED}/${SKIPPED}/${COV}' (want 3/0/0/100.0)"; exit 1; }
 
+  # Playwright (#75): summary fixtures, then the composite on the fixture
+  # project (webServer, chromium), once passing and once with the failing
+  # spec enabled, which must fail with tests-failed=1.
+  e2e-playwright:
+    name: E2E Playwright
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Summary fixtures
+        run: tests/e2e-playwright/run.sh
+
+      - name: Composite, suite passes
+        id: pass
+        uses: ./.github/actions/playwright
+        with:
+          working-directory: tests/e2e-playwright/fixtures/project
+          artifact-name: playwright-fixture
+
+      - name: Composite, failing spec enabled
+        id: failing
+        continue-on-error: true
+        uses: ./.github/actions/playwright
+        with:
+          working-directory: tests/e2e-playwright/fixtures/project
+          artifact-name: playwright-fixture-failing
+        env:
+          E2E_FIXTURE_FAIL: "1"
+
+      # Counts come from the fixture specs: home.spec.js (2 tests) and
+      # failing.spec.js (1 test, skipped unless E2E_FIXTURE_FAIL is set).
+      - name: Outcomes
+        env:
+          PASS_TOTAL: ${{ steps.pass.outputs.tests-total }}
+          PASS_FAILED: ${{ steps.pass.outputs.tests-failed }}
+          FAILING: ${{ steps.failing.outcome }}
+          FAILING_FAILED: ${{ steps.failing.outputs.tests-failed }}
+        run: |
+          [ "${PASS_TOTAL}" = "3" ] || { echo "::error title=playwright::expected 3 tests, got ${PASS_TOTAL}"; exit 1; }
+          [ "${PASS_FAILED}" = "0" ] || { echo "::error title=playwright::passing run reported ${PASS_FAILED} failures"; exit 1; }
+          [ "${FAILING}" = "failure" ] || { echo "::error title=playwright::failing run did not fail"; exit 1; }
+          [ "${FAILING_FAILED}" = "1" ] || { echo "::error title=playwright::expected 1 failure, got ${FAILING_FAILED}"; exit 1; }
+
+  # Dogfood the reusable workflow at the PR head: two shards, totals summed
+  # by the report job, merged HTML report.
+  e2e-playwright-workflow:
+    name: E2E Playwright (workflow)
+    uses: ./.github/workflows/e2e-playwright.yml
+    permissions:
+      contents: read
+    with:
+      working-directory: tests/e2e-playwright/fixtures/project
+      shards: 2
+      artifact-name: playwright-workflow
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  e2e-playwright-workflow-verify:
+    name: E2E Playwright (workflow outputs)
+    needs: e2e-playwright-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      # Same fixture counts as the e2e-playwright job, summed over 2 shards.
+      - name: Check outputs
+        env:
+          TOTAL: ${{ needs.e2e-playwright-workflow.outputs.tests-total }}
+          FAILED: ${{ needs.e2e-playwright-workflow.outputs.tests-failed }}
+          SKIPPED: ${{ needs.e2e-playwright-workflow.outputs.tests-skipped }}
+        run: |
+          [ "${TOTAL}/${FAILED}/${SKIPPED}" = "3/0/1" ] || { echo "::error title=e2e-playwright::outputs '${TOTAL}/${FAILED}/${SKIPPED}' (want 3/0/1)"; exit 1; }
+
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
   # is its exit code, which needs continue-on-error + if:always; those are

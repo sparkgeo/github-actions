@@ -1,0 +1,287 @@
+name: "Playwright E2E"
+description: |
+  Runs a repo's Playwright suite (issue #75): Node and package manager from
+  the lockfile, dependency install cached by setup-node, browsers cached on
+  the installed @playwright/test version, then `playwright test` with the
+  github reporter (one check annotation per failure, with file and line),
+  JUnit for counts and a blob report that shards can merge. Uploads the
+  blob and JUnit always, the HTML report built from this run's blob, and
+  test-results (traces, videos, screenshots) when tests fail.
+
+  target-url is exported as BASE_URL; the repo's playwright.config reads it
+  for use.baseURL and skips its webServer when set.
+
+  Required permissions on the calling job: contents: read.
+inputs:
+  working-directory:
+    description: "Project directory holding package.json, the lockfile and playwright.config."
+    default: "."
+  target-url:
+    description: "URL under test, exported as BASE_URL. Empty uses the webServer in playwright.config."
+    default: ""
+  project:
+    description: "Playwright project name to run. Empty runs all."
+    default: ""
+  browsers:
+    description: "Space-separated browsers to install: chromium, firefox, webkit."
+    default: "chromium"
+  shard-index:
+    description: "This shard (1-based). Empty runs everything."
+    default: ""
+  shard-total:
+    description: "Total shards. Empty runs everything."
+    default: ""
+  extra-args:
+    description: "Extra arguments passed to playwright test, split like a shell command line (quotes group words, no expansion)."
+    default: ""
+  node-version:
+    description: "Node version. Empty reads .nvmrc, then .node-version, then 22."
+    default: ""
+  install-command:
+    description: "Override dependency install (runs inside working-directory after setup-node)."
+    default: ""
+  pnpm-version:
+    description: "pnpm version when pnpm-lock.yaml is present and package.json has no packageManager field."
+    default: ""
+  artifact-name:
+    description: "Artefact name prefix; the shard index is appended when sharding."
+    default: "playwright"
+outputs:
+  tests-total:
+    description: "Test cases run in this shard."
+    value: ${{ steps.summary.outputs.tests-total }}
+  tests-failed:
+    description: "Failed test cases in this shard."
+    value: ${{ steps.summary.outputs.tests-failed }}
+  tests-skipped:
+    description: "Skipped test cases in this shard."
+    value: ${{ steps.summary.outputs.tests-skipped }}
+  playwright-version:
+    description: "Installed @playwright/test version (for merge-reports)."
+    value: ${{ steps.pw.outputs.version }}
+  out:
+    description: "Directory holding this call's junit.xml, blob/ and html/."
+    value: ${{ steps.run.outputs.out }}
+runs:
+  using: "composite"
+  steps:
+    # Detect, pnpm, setup-node and install mirror node-test/action.yml:
+    # change both together.
+    - name: Detect Node version and package manager
+      id: detect
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        REQUESTED: ${{ inputs.node-version }}
+        INSTALL_COMMAND: ${{ inputs.install-command }}
+      run: |
+        set -euo pipefail
+        v="${REQUESTED}"
+        if [ -z "${v}" ] && [ -f .nvmrc ]; then v="$(head -n1 .nvmrc | tr -d '[:space:]v')"; fi
+        if [ -z "${v}" ] && [ -f .node-version ]; then v="$(head -n1 .node-version | tr -d '[:space:]v')"; fi
+        v="${v:-22}"
+        if [ -f pnpm-lock.yaml ]; then pm=pnpm; lock=pnpm-lock.yaml
+        elif [ -f yarn.lock ]; then pm=yarn; lock=yarn.lock
+        elif [ -f package-lock.json ]; then pm=npm; lock=package-lock.json
+        elif [ -f npm-shrinkwrap.json ]; then pm=npm; lock=npm-shrinkwrap.json
+        elif [ -n "${INSTALL_COMMAND}" ]; then pm=""; lock=""
+        else
+          echo "::error title=playwright::no pnpm-lock.yaml, yarn.lock or package-lock.json in $(pwd); set the install-command input"
+          exit 1
+        fi
+        # setup-node's yarn cache runs the runner's global Yarn 1, which refuses
+        # a project that declares packageManager yarn@2+; skip its cache there.
+        cache="${pm}"
+        if [ "${pm}" = yarn ] && node -e 'const m=(require("./package.json").packageManager||"").match(/^yarn@(\d+)/); process.exit(m && +m[1] >= 2 ? 0 : 1)'; then cache=""; fi
+        { echo "version=${v}"; echo "pm=${pm}"; echo "lockfile=${lock}"; echo "cache=${cache}"; } >> "${GITHUB_OUTPUT}"
+        echo "node ${v}; package manager ${pm:-custom} (${lock:-no lockfile})"
+
+    - name: Install pnpm
+      if: ${{ steps.detect.outputs.pm == 'pnpm' }}
+      uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413  # v6.1.0
+      with:
+        version: ${{ inputs.pnpm-version }}
+        # Read packageManager from the project, not the repository root.
+        package_json_file: ${{ format('{0}/package.json', inputs.working-directory) }}
+        run_install: false
+
+    - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020  # v7.0.0
+      with:
+        node-version: ${{ steps.detect.outputs.version }}
+        cache: ${{ steps.detect.outputs.cache }}
+        cache-dependency-path: ${{ steps.detect.outputs.cache != '' && format('{0}/{1}', inputs.working-directory, steps.detect.outputs.lockfile) || '' }}
+
+    - name: Install dependencies
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        PM: ${{ steps.detect.outputs.pm }}
+        INSTALL_COMMAND: ${{ inputs.install-command }}
+      run: |
+        set -euo pipefail
+        if [ -n "${INSTALL_COMMAND}" ]; then bash -euo pipefail -c "${INSTALL_COMMAND}"
+        else
+          case "${PM}" in
+            npm)  npm ci --no-audit --no-fund ;;
+            pnpm) pnpm install --frozen-lockfile ;;
+            yarn) # Yarn 2+ (packageManager yarn@2+) comes from corepack; fail loudly if it cannot.
+                  if node -e 'const m=(require("./package.json").packageManager||"").match(/^yarn@(\d+)/); process.exit(m && +m[1] >= 2 ? 0 : 1)'; then corepack enable; fi
+                  if yarn --version | grep -q '^1\.'; then yarn install --frozen-lockfile; else yarn install --immutable; fi ;;
+          esac
+        fi
+
+    - name: Read the installed Playwright version
+      id: pw
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: |
+        set -euo pipefail
+        # Workspaces hoist the binary: look in this project's node_modules/.bin,
+        # then each parent's, up to the repository root.
+        d="$(pwd)"; bin=""
+        while :; do
+          [ -x "${d}/node_modules/.bin/playwright" ] && { bin="${d}/node_modules/.bin/playwright"; break; }
+          { [ "${d}" = "${GITHUB_WORKSPACE}" ] || [ "${d}" = / ]; } && break
+          d="$(dirname "${d}")"
+        done
+        [ -n "${bin}" ] || { echo "::error title=playwright::@playwright/test is not installed in $(pwd) or a parent node_modules; add it to devDependencies"; exit 1; }
+        v="$(node -e 'console.log(require(require.resolve("@playwright/test/package.json", { paths: [process.cwd()] })).version)')"
+        # Browser builds differ per CPU and OS image: both go in the cache key.
+        os_id="$(. /etc/os-release && echo "${ID}-${VERSION_ID}")"
+        { echo "version=${v}"; echo "bin=${bin}"; echo "os=${os_id}"; } >> "${GITHUB_OUTPUT}"
+        echo "@playwright/test ${v} (${bin})"
+
+    # Restore and save separately: the combined action saves only when the
+    # job succeeds, so a failing suite would download browsers every run.
+    - name: Restore browsers
+      id: browsers
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: ~/.cache/ms-playwright
+        key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.pw.outputs.os }}-${{ steps.pw.outputs.version }}-${{ inputs.browsers }}
+
+    # On a cache hit the browser binaries are present but the OS libraries
+    # still have to be installed on a fresh runner.
+    - name: Install browsers
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        BROWSER_LIST: ${{ inputs.browsers }}
+        CACHE_HIT: ${{ steps.browsers.outputs.cache-hit }}
+        PLAYWRIGHT: ${{ steps.pw.outputs.bin }}
+      run: |
+        set -euo pipefail
+        read -ra browsers <<< "${BROWSER_LIST}"
+        if [ "${CACHE_HIT}" = "true" ]; then
+          "${PLAYWRIGHT}" install-deps "${browsers[@]}"
+        else
+          "${PLAYWRIGHT}" install --with-deps "${browsers[@]}"
+        fi
+
+    - name: Save browsers
+      if: ${{ steps.browsers.outputs.cache-hit != 'true' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: ~/.cache/ms-playwright
+        key: ${{ steps.browsers.outputs.cache-primary-key }}
+
+    - name: Run Playwright
+      id: run
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        BASE_URL: ${{ inputs.target-url }}
+        PROJECT: ${{ inputs.project }}
+        SHARD_INDEX: ${{ inputs.shard-index }}
+        SHARD_TOTAL: ${{ inputs.shard-total }}
+        EXTRA_ARGS: ${{ inputs.extra-args }}
+        PLAYWRIGHT: ${{ steps.pw.outputs.bin }}
+        CI: "true"
+      run: |
+        set -euo pipefail
+        # One directory per call, so a second call in the same job starts clean.
+        OUT="$(mktemp -d "${RUNNER_TEMP}/playwright.XXXXXX")"
+        export PLAYWRIGHT_JUNIT_OUTPUT_FILE="${OUT}/junit.xml" PLAYWRIGHT_BLOB_OUTPUT_DIR="${OUT}/blob"
+        echo "out=${OUT}" >> "${GITHUB_OUTPUT}"
+        args=("--reporter=github,junit,blob")
+        [ -n "${PROJECT}" ] && args+=(--project "${PROJECT}")
+        [ -n "${SHARD_INDEX}" ] && [ -n "${SHARD_TOTAL}" ] && args+=(--shard "${SHARD_INDEX}/${SHARD_TOTAL}")
+        # Split extra-args like a shell command line (quotes group words)
+        # without evaluating it: python's shlex, NUL-separated.
+        extra=()
+        if [ -n "${EXTRA_ARGS}" ]; then
+          # A process substitution's failure is not seen by set -e: check the quoting first.
+          python3 -I -c 'import shlex, sys; shlex.split(sys.argv[1])' "${EXTRA_ARGS}" 2>/dev/null \
+            || { echo "::error title=playwright::extra-args has unbalanced quotes"; exit 1; }
+          mapfile -d '' -t extra < <(python3 -I -c 'import shlex, sys; sys.stdout.write("\0".join(shlex.split(sys.argv[1])) + "\0")' "${EXTRA_ARGS}")
+        fi
+        # The exit code is kept for the gate step so the summary and artefacts
+        # are always produced.
+        rc=0
+        "${PLAYWRIGHT}" test "${args[@]}" "${extra[@]}" || rc=$?
+        echo "rc=${rc}" >> "${GITHUB_OUTPUT}"
+        echo "playwright test exit code ${rc}"
+
+    - name: Summarise
+      id: summary
+      shell: bash
+      env:
+        JUNIT: ${{ steps.run.outputs.out }}/junit.xml
+        SHARD: ${{ inputs.shard-index != '' && format('{0}/{1}', inputs.shard-index, inputs.shard-total) || '' }}
+      run: python3 -I "${GITHUB_ACTION_PATH}/summary.py" --junit "${JUNIT}" --shard "${SHARD}" || true
+
+    # Single run only: when sharded, the reusable workflow's report job
+    # builds one HTML report from every shard's blob.
+    - name: Build the HTML report
+      if: ${{ inputs.shard-total == '' }}
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        BLOB: ${{ steps.run.outputs.out }}/blob
+        PLAYWRIGHT_HTML_OUTPUT_DIR: ${{ steps.run.outputs.out }}/html
+        PLAYWRIGHT: ${{ steps.pw.outputs.bin }}
+      run: |
+        set -euo pipefail
+        if ls "${BLOB}"/*.zip >/dev/null 2>&1; then
+          "${PLAYWRIGHT}" merge-reports --reporter html "${BLOB}"
+        fi
+
+    - name: Upload JUnit, blob and HTML report
+      if: ${{ always() && steps.run.outputs.out != '' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      with:
+        name: ${{ inputs.artifact-name }}-results${{ inputs.shard-index != '' && format('-{0}', inputs.shard-index) || '' }}
+        path: ${{ steps.run.outputs.out }}/
+        retention-days: 14
+        if-no-files-found: warn
+
+    - name: Upload traces, videos and screenshots
+      if: ${{ !cancelled() && steps.run.outputs.rc != '' && steps.run.outputs.rc != '0' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      with:
+        name: ${{ inputs.artifact-name }}-traces${{ inputs.shard-index != '' && format('-{0}', inputs.shard-index) || '' }}
+        path: ${{ inputs.working-directory }}/test-results/
+        retention-days: 14
+        if-no-files-found: ignore
+
+    - name: Gate
+      shell: bash
+      env:
+        RC: ${{ steps.run.outputs.rc }}
+        FAILED: ${{ steps.summary.outputs.tests-failed }}
+        TOTAL: ${{ steps.summary.outputs.tests-total }}
+      # summary.py's exit code is not used: the playwright exit code gates,
+      # and missing outputs mean no readable JUnit.
+      run: |
+        if [ -z "${TOTAL}" ]; then
+          echo "::error title=playwright::no readable JUnit results (playwright exit ${RC}); see the Summarise step"
+          exit 1
+        fi
+        if [ "${RC}" != "0" ] && [ "${FAILED}" = "0" ]; then
+          echo "::error title=playwright::playwright exited ${RC} with no failed test (no tests found, or a config or webServer error); see the Run Playwright step"
+          exit 1
+        fi
+        if [ "${RC}" != "0" ]; then
+          echo "::error title=playwright::${FAILED} test(s) failed (playwright exit ${RC}); traces are in the artefact"
+          exit 1
+        fi
