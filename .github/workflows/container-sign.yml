@@ -7,7 +7,10 @@ name: Container Sign
 # (https://github.com/sparkgeo/github-actions/.github/workflows/container-sign.yml@<ref>),
 # not the caller. The caller's repository and ref are in the certificate's
 # workflow-repository and workflow-ref claims; container-verify.yml checks
-# both. See README.
+# both. Signing uses the public Sigstore instance: the certificate (caller
+# repository, workflow, ref and commit SHA) goes into the public Rekor log
+# for good, so a private repo that must not reveal those should not call
+# this. See README.
 #
 # Deliberately does NOT use step-security/harden-runner: this workflow runs in
 # the caller's context and may be consumed by private repos where third-party
@@ -74,6 +77,10 @@ jobs:
           REGISTRY_PASSWORD: ${{ secrets.registry-password }}
         run: |
           set -euo pipefail
+          # Validate before any of it reaches GITHUB_OUTPUT or docker login.
+          if ! [[ "${IMAGE}" =~ ^[A-Za-z0-9._:/-]+@sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error title=cosign::image-digest must be registry/repo@sha256:<64 hex>"; exit 2
+          fi
           HOST="${IMAGE%%/*}"
           # Docker Hub short refs (org/app@sha256:...) have no registry host.
           case "${HOST}" in *.*|*:*|localhost) ;; *) HOST=docker.io ;; esac
@@ -83,6 +90,7 @@ jobs:
           elif [ "${HOST}" = "ghcr.io" ]; then
             echo "method=ghcr" >> "${GITHUB_OUTPUT}"
           else
+            echo "::warning title=cosign::no registry login for ${HOST}: pass registry-username and registry-password if the registry is private"
             echo "method=none" >> "${GITHUB_OUTPUT}"
           fi
 

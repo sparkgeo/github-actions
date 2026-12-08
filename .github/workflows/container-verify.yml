@@ -2,9 +2,11 @@ name: Container Verify
 
 # Reusable pre-deploy gate that verifies a cosign signature on an image
 # digest: the signature must come from an identity matching
-# certificate-identity-regexp (normally the CI/deploy workflow URI of the
-# signing repo) issued by the GitHub Actions OIDC provider. Blocks the deploy
-# when no such signature exists. See README.
+# certificate-identity-regexp (the workflow file that ran cosign; for
+# container-sign.yml signatures that is container-sign.yml@<ref>), made by a
+# run in source-repository (and at source-ref, when given), issued by the
+# GitHub Actions OIDC provider. Blocks the deploy when no such signature
+# exists. See README.
 #
 # Deliberately does NOT use step-security/harden-runner: this workflow runs in
 # the caller's context and may be consumed by private repos where third-party
@@ -93,6 +95,10 @@ jobs:
           REGISTRY_PASSWORD: ${{ secrets.registry-password }}
         run: |
           set -euo pipefail
+          # Validate before any of it reaches GITHUB_OUTPUT or docker login.
+          if ! [[ "${IMAGE}" =~ ^[A-Za-z0-9._:/-]+@sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error title=cosign::image-digest must be registry/repo@sha256:<64 hex>"; exit 2
+          fi
           HOST="${IMAGE%%/*}"
           # Docker Hub short refs (org/app@sha256:...) have no registry host.
           case "${HOST}" in *.*|*:*|localhost) ;; *) HOST=docker.io ;; esac
@@ -102,6 +108,7 @@ jobs:
           elif [ "${HOST}" = "ghcr.io" ]; then
             echo "method=ghcr" >> "${GITHUB_OUTPUT}"
           else
+            echo "::warning title=cosign::no registry login for ${HOST}: pass registry-username and registry-password if the registry is private"
             echo "method=none" >> "${GITHUB_OUTPUT}"
           fi
 

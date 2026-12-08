@@ -1,8 +1,8 @@
 name: "Cosign Sign / Verify"
 description: |
   Signs or verifies a container image with cosign using Sigstore keyless
-  signing. The signing identity is the GitHub Actions OIDC token of the
-  calling workflow, so there is no key to store or rotate; the signature is
+  signing. The signing identity comes from the job's GitHub Actions OIDC
+  token, so there is no key to store or rotate; the signature is
   stored in the registry next to the image and recorded in the Rekor
   transparency log.
 
@@ -28,6 +28,8 @@ description: |
   packages: write (sign) or packages: read (verify) for GHCR images.
 inputs:
   version:
+    # shortcut: Dependabot does not bump these two; to upgrade, take the sha256
+    # of cosign-linux-amd64 from the release's signed checksums and change both.
     description: "cosign version to install (no leading 'v'). Change version-sha256 with it."
     default: "3.1.6"
   version-sha256:

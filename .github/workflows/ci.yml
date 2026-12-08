@@ -3058,6 +3058,17 @@ jobs:
           echo "digest=${DIGEST}" >> "${GITHUB_OUTPUT}"
           echo "Pushed ${DIGEST}"
 
+      # Nothing has signed the scratch image yet: verify must fail.
+      - name: Verify the unsigned image (must fail)
+        id: unsigned
+        continue-on-error: true
+        uses: ./.github/actions/cosign
+        with:
+          mode: verify
+          image: ${{ steps.image.outputs.digest }}
+          certificate-identity-regexp: '^https://github\.com/sparkgeo/github-actions/\.github/workflows/ci\.yml@'
+          certificate-github-workflow-repository: sparkgeo/github-actions
+
       - name: Sign
         uses: ./.github/actions/cosign
         with:
@@ -3072,6 +3083,7 @@ jobs:
           image: ${{ steps.image.outputs.digest }}
           certificate-identity-regexp: '^https://github\.com/sparkgeo/github-actions/\.github/workflows/ci\.yml@'
           certificate-github-workflow-repository: sparkgeo/github-actions
+          certificate-github-workflow-ref: ${{ github.ref }}
 
       # Same identity, another caller: the repository claim must reject it.
       - name: Verify with the wrong repository (must fail)
@@ -3084,12 +3096,16 @@ jobs:
           certificate-identity-regexp: '^https://github\.com/sparkgeo/github-actions/\.github/workflows/ci\.yml@'
           certificate-github-workflow-repository: someone-else/github-actions
 
-      - name: Check the wrong repository was rejected
+      - name: Check the unsigned image and the wrong repository were rejected
         env:
-          OUTCOME: ${{ steps.wrong-repo.outcome }}
+          UNSIGNED: ${{ steps.unsigned.outcome }}
+          WRONG_REPO: ${{ steps.wrong-repo.outcome }}
         run: |
-          if [ "${OUTCOME}" != failure ]; then
-            echo "::error title=cosign::verify passed with the wrong source repository (outcome '${OUTCOME}')"; exit 1
+          if [ "${UNSIGNED}" != failure ]; then
+            echo "::error title=cosign::verify passed for an unsigned image (outcome '${UNSIGNED}')"; exit 1
+          fi
+          if [ "${WRONG_REPO}" != failure ]; then
+            echo "::error title=cosign::verify passed with the wrong source repository (outcome '${WRONG_REPO}')"; exit 1
           fi
 
       - name: Script checks against a public signed image
@@ -3114,6 +3130,8 @@ jobs:
         with:
           egress-policy: audit
 
+      # Deliberately the moving tag: this checks Chainguard's current signing
+      # identity, not a digest pinned by the trivy jobs above.
       - name: Resolve cgr.dev/chainguard/static:latest to a digest
         id: resolve
         run: |

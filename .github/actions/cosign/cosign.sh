@@ -20,10 +20,9 @@ case "${MODE}" in
   sign|verify) ;;
   *) echo "::error title=cosign::mode must be sign or verify, got '$(esc "${MODE}")'"; exit 2 ;;
 esac
-case "${IMAGE}" in
-  *@sha256:*) ;;
-  *) echo "::error title=cosign::image must be a digest reference (registry/repo@sha256:...), got '$(esc "${IMAGE}")'"; exit 2 ;;
-esac
+if ! [[ "${IMAGE}" =~ ^[A-Za-z0-9._:/-]+@sha256:[0-9a-f]{64}$ ]]; then
+  echo "::error title=cosign::image must be a digest reference (registry/repo@sha256:<64 hex>), got '$(esc "${IMAGE}")'"; exit 2
+fi
 
 if [ "${MODE}" = "sign" ]; then
   echo "Signing ${IMAGE}"
@@ -44,6 +43,11 @@ if [ -z "${IDENTITY_REGEXP:-}" ]; then
   echo "::error title=cosign::certificate-identity-regexp is required for verify"
   exit 2
 fi
+# cosign matches the regexp anywhere in the identity unless it is anchored.
+case "${IDENTITY_REGEXP}" in
+  '^'?*) ;;
+  *) echo "::error title=cosign::certificate-identity-regexp must be anchored with ^, got '$(esc "${IDENTITY_REGEXP}")'"; exit 2 ;;
+esac
 # The identity alone does not say who called a reusable signing workflow:
 # any repository calling container-sign.yml gets the same identity.
 if [ -z "${CERT_REPOSITORY:-}" ]; then
@@ -62,7 +66,8 @@ RESULT="$("${COSIGN}" verify "${args[@]}" \
 rc=$?
 set -e
 if [ "${rc}" -ne 0 ]; then
-  echo "::error title=cosign::$(esc "signature verification failed for ${IMAGE} (no signature from an identity matching ${IDENTITY_REGEXP} for repository ${CERT_REPOSITORY}${CERT_REF:+ at ${CERT_REF}} issued by ${OIDC_ISSUER})")"
+  # rc != 0 also covers registry auth and Sigstore outages: see the cosign: lines.
+  echo "::error title=cosign::$(esc "signature verification failed for ${IMAGE} (cosign rc ${rc}: no signature from an identity matching ${IDENTITY_REGEXP} for repository ${CERT_REPOSITORY}${CERT_REF:+ at ${CERT_REF}} issued by ${OIDC_ISSUER}, or the registry or Sigstore could not be read; see the cosign: lines above)")"
   echo "identity=" >> "${GITHUB_OUTPUT}"
   exit 1
 fi
