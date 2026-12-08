@@ -1,6 +1,7 @@
 package geo_test
 
 import (
+	"strings"
 	"testing"
 	"testing/quick"
 
@@ -10,6 +11,7 @@ import (
 func FuzzCovered(f *testing.F) {
 	f.Add(1.0)
 	f.Fuzz(func(t *testing.T, lat float64) {
+		_ = strings.Contains("a", "b")
 		if v := geo.Covered(lat); v > 90 || v < -90 {
 			t.Fatal(v)
 		}

@@ -7,8 +7,13 @@
 // each target calls, the test files calling rapid.Check or quick.Check, and
 // every exported top-level function in its non-test files. An exported
 // function in a file listed in mapped.txt is covered when some Fuzz* target
-// in the package calls it (directly, as pkg.Func from an external test
-// package, or as a method value). Stdlib only, so `go run` needs no module.
+// in the package calls it: by bare name from an internal test package, or as
+// pkg.Func through the package's own import from an external one. A selector
+// on anything else (f.Add, strings.Contains) never counts, so a same-named
+// stdlib or method call does not mark the package's function as fuzzed.
+// shortcut: names, not types; a local variable that shadows an exported
+// function still counts. Use go/types if that ever matters.
+// Stdlib only, so `go run` needs no module.
 package main
 
 import (
@@ -110,21 +115,50 @@ func main() {
 				if prop {
 					p.PropertyFiles = append(p.PropertyFiles, rel)
 				}
+				// internal test package: bare names call the package; external
+				// (package x_test): only selectors on the package's own import do
+				internal := !strings.HasSuffix(f.Name.Name, "_test")
+				self := map[string]bool{}
+				absDir, _ := filepath.Abs(filepath.Join(*root, dir))
+				for _, imp := range f.Imports {
+					ip := strings.Trim(imp.Path.Value, `"`)
+					name := ip[strings.LastIndex(ip, "/")+1:]
+					if internal || name != filepath.Base(absDir) {
+						continue
+					}
+					if imp.Name != nil {
+						name = imp.Name.Name
+					}
+					if name == "." {
+						internal = true
+					} else {
+						self[name] = true
+					}
+				}
 				for _, d := range f.Decls {
 					fn, ok := d.(*ast.FuncDecl)
 					if !ok || !isFuzz(fn) {
 						continue
 					}
 					p.FuzzTargets = append(p.FuzzTargets, fn.Name.Name)
-					ast.Inspect(fn.Body, func(n ast.Node) bool {
+					target := fn.Name.Name
+					var walk func(n ast.Node) bool
+					walk = func(n ast.Node) bool {
 						switch e := n.(type) {
-						case *ast.Ident:
-							calledBy[e.Name] = append(calledBy[e.Name], fn.Name.Name)
 						case *ast.SelectorExpr:
-							calledBy[e.Sel.Name] = append(calledBy[e.Sel.Name], fn.Name.Name)
+							if x, ok := e.X.(*ast.Ident); ok && self[x.Name] {
+								calledBy[e.Sel.Name] = append(calledBy[e.Sel.Name], target)
+							}
+							ast.Inspect(e.X, walk) // never the Sel: f.Add is not Add
+							return false
+						case *ast.Ident:
+							if internal {
+								calledBy[e.Name] = append(calledBy[e.Name], target)
+							}
 						}
 						return true
-					})
+					}
+					ast.Inspect(fn.Body, walk)
 				}
 				continue
 			}
