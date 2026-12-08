@@ -1,0 +1,111 @@
+name: "Kani"
+description: |
+  Rust bounded model checking with Kani (SecOps plan Step 39, issue #131),
+  as verify-brief.yml does it: runs only when a tracked .rs file contains
+  `kani::proof`, then `cargo kani` in each crate holding one; a reachable
+  panic, overflow or failed assertion fails. kani-verifier is installed from
+  crates.io at a pinned version with --locked (`cargo kani setup` fetches its
+  matching CBMC bundle and nightly toolchain); shell rather than
+  model-checking/kani-github-action, which the org allowlist does not list.
+  Writes kani-<crate>.json and, with gate, the brief and summary.json.
+
+  Required permissions on the calling job: contents: read.
+inputs:
+  working-directory:
+    description: "Searched for tracked .rs files containing kani::proof."
+    default: "."
+  kani-version:
+    description: "kani-verifier crate version."
+    default: "0.68.0"
+  output-dir:
+    description: "Where kani-*.json, the logs, the brief and summary.json go."
+    default: "verify-lean-artifacts"
+  gate:
+    description: "Build the brief and exit 1 on a failed harness."
+    default: "true"
+outputs:
+  found:
+    description: "true when a kani::proof harness exists."
+    value: ${{ steps.detect.outputs.found }}
+  kani:
+    description: "success or failure; empty when no harness exists."
+    value: ${{ steps.run.outputs.outcome }}
+  blocking:
+    description: "Blocking findings (set when gate is true)."
+    value: ${{ steps.brief.outputs.blocking }}
+runs:
+  using: "composite"
+  steps:
+    - id: detect
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        OUT: ${{ inputs.output-dir }}
+      run: |
+        set -euo pipefail
+        ART="$(mkdir -p "${OUT}" && cd "${OUT}" && pwd)"
+        # the crate of each harness file: the nearest directory up with a Cargo.toml.
+        # NUL-separated end to end: a path with spaces or non-ASCII bytes must not
+        # be split or quoted, or its harness would be missed and Kani never run.
+        git ls-files -z -- '*.rs' | xargs -0 -r grep -l --null -e 'kani::proof' 2>/dev/null | while IFS= read -r -d '' f; do
+          d="$(dirname "${f}")"
+          while [ "${d}" != "." ] && [ ! -f "${d}/Cargo.toml" ]; do d="$(dirname "${d}")"; done
+          printf '%s\n' "${d}"
+        done | sort -u > "${ART}/kani-crates.txt" || true
+        # the crates that must get a result, as the brief names them (repository
+        # paths; plain string joins, so '&' or '|' in a path is kept as is)
+        PREFIX="$(git rev-parse --show-prefix 2>/dev/null || true)"
+        while IFS= read -r c; do
+          if [ "${c}" = "." ]; then p="${PREFIX%/}"; printf '%s\n' "${p:-.}"; else printf '%s%s\n' "${PREFIX}" "${c}"; fi
+        done < "${ART}/kani-crates.txt" > "${ART}/kani-wanted.txt"
+        found=false; [ -s "${ART}/kani-crates.txt" ] && found=true
+        echo "  kani::proof found: ${found} ($(wc -l < "${ART}/kani-crates.txt") crate(s))"
+        { echo "found=${found}"; echo "art=${ART}"; } >> "${GITHUB_OUTPUT}"
+
+    - id: install
+      if: steps.detect.outputs.found == 'true'
+      shell: bash
+      env:
+        VERSION: ${{ inputs.kani-version }}
+      run: |
+        set -euo pipefail
+        cargo install --locked kani-verifier --version "${VERSION}" --quiet
+        cargo kani setup > /dev/null
+
+    - id: run
+      if: steps.detect.outputs.found == 'true'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        ART: ${{ steps.detect.outputs.art }}
+      run: |
+        set -euo pipefail
+        PREFIX="$(git rev-parse --show-prefix 2>/dev/null || true)"
+        # as kani-wanted.txt names it: repository path, no trailing "/."
+        crate_name() { if [ "$1" = "." ]; then local p="${PREFIX%/}"; printf '%s' "${p:-.}"; else printf '%s%s' "${PREFIX}" "$1"; fi; }
+        outcome=success
+        i=0
+        while IFS= read -r crate; do
+          # indexed, so a/b and a_b never share a result file
+          i=$((i + 1)); n="$(printf '%03d' "${i}")-$(printf "%s" "$(basename "${crate}")" | tr -c 'A-Za-z0-9_-' '_')"
+          rc=0
+          # stdin from /dev/null: cargo must not read the rest of the crate list
+          ( cd "${crate}" && cargo kani ) < /dev/null > "${ART}/kani-${n}.txt" 2>&1 || rc=$?
+          grep -E '^Complete - ' "${ART}/kani-${n}.txt" || tail -5 "${ART}/kani-${n}.txt"
+          [ "${rc}" -eq 0 ] || outcome=failure
+          python3 -I "${GITHUB_ACTION_PATH}/../lean/lean.py" kani --log "${ART}/kani-${n}.txt" --rc "${rc}" \
+            --crate "$(crate_name "${crate}")" --output "${ART}/kani-${n}.json"
+        done < "${ART}/kani-crates.txt"
+        echo "outcome=${outcome}" >> "${GITHUB_OUTPUT}"
+
+    - id: brief
+      if: always() && inputs.gate == 'true' && steps.detect.outputs.art != ''
+      shell: bash
+      env:
+        ART: ${{ steps.detect.outputs.art }}
+      run: |
+        set -euo pipefail
+        rc=0
+        python3 -I "${GITHUB_ACTION_PATH}/../lean/lean.py" brief --art "${ART}" --gate || rc=$?
+        cat "${ART}/verify-brief.md" >> "${GITHUB_STEP_SUMMARY}"
+        exit "${rc}"
