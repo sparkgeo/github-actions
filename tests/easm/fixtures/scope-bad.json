@@ -1,4 +1,6 @@
 {"domains": [{"domain": "example.com", "owner": "team-platform"},
-             {"domain": "not a host", "owner": "x", "authorisation": "owned"}],
- "cidrs": [{"cidr": "203.0.113.0/24"}],
- "known_hosts": [{"host": "www.example.com"}, {"host": "www.other.test", "owner": "team-x"}]}
+             {"domain": "not a host", "owner": "x", "authorisation": "owned"},
+             {"domain": "noowner.example", "authorisation": "owned"}],
+ "cidrs": [{"cidr": "203.0.113.0/24"}, {"cidr": "198.51.100.0/24", "owner": "team-x"}],
+ "known_hosts": [{"host": "www.example.com"}, {"host": "www.other.test", "owner": "team-x"}, {"host": "notexample.com", "owner": "team-x"}],
+ "exclude": ["Legacy.example.com", "old.example.com."]}

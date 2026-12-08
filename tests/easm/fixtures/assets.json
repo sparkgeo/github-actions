@@ -1,6 +1,9 @@
-{"generated_at": "2026-10-07T05:00:00Z", "counts": {"repos": 1, "assets": 3},
+{"generated_at": "2026-10-07T05:00:00Z", "counts": {"repos": 1, "assets": 6},
  "assets": [
-  {"repo": "sparkgeo/geo-api", "id": "aws_route53_record.api", "type": "aws_route53_record", "name": "api.example.com.", "tags": {"owner": "team-api", "exposure": "public"}},
-  {"repo": "sparkgeo/geo-api", "id": "aws_cloudfront_distribution.tiles", "type": "aws_cloudfront_distribution", "name": "tiles.example.com", "tags": {"owner": "team-geo", "exposure": "public"}},
-  {"repo": "sparkgeo/geo-api", "id": "aws_s3_bucket.ingest", "type": "aws_s3_bucket", "name": "ingest", "tags": {"owner": "team-api", "exposure": "internal"}}
+  {"repo": "sparkgeo/geo-api", "id": "aws_route53_record.api", "type": "aws_route53_record", "name": "api", "identifier": "api.example.com.", "tags": {"owner": "team-api"}},
+  {"repo": "sparkgeo/geo-api", "id": "aws_apigatewayv2_domain_name.tiles", "type": "aws_apigatewayv2_domain_name", "name": "tiles", "identifier": "tiles.example.com", "tags": {"owner": "team-geo", "exposure": "public"}},
+  {"repo": "sparkgeo/geo-api", "id": "aws_apigatewayv2_domain_name.intra", "type": "aws_apigatewayv2_domain_name", "name": "intra", "identifier": "intra.example.com", "tags": {"owner": "team-geo", "exposure": "internal"}},
+  {"repo": "sparkgeo/geo-api", "id": "aws_apigatewayv2_domain_name.untagged", "type": "aws_apigatewayv2_domain_name", "name": "untagged", "identifier": "untagged.example.com", "tags": {"owner": "team-geo"}},
+  {"repo": "sparkgeo/client-x", "id": "aws_route53_record.app", "type": "aws_route53_record", "name": "app", "identifier": "app.other.test", "tags": {"owner": "team-x"}},
+  {"repo": "sparkgeo/geo-api", "id": "aws_s3_bucket.ingest", "type": "aws_s3_bucket", "name": "ingest", "identifier": "ingest", "tags": {"owner": "team-api", "exposure": "internal"}}
  ]}
