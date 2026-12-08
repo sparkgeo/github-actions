@@ -35,4 +35,4 @@ runs:
       env:
         SARIF_DIR: ${{ inputs.sarif-dir }}
         FAIL_ON: ${{ inputs.fail-on-severity }}
-      run: bash "${{ github.action_path }}/gate.sh"
+      run: bash "${GITHUB_ACTION_PATH}/gate.sh"

@@ -49,9 +49,27 @@ on:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the codeql-gate
           composite from. Pin this to the SAME SHA you pinned sast-scan.yml
-          to, so the whole workflow is immutable.
+          to, so the whole workflow is immutable (#282).
         default: 'main'
         type: string
+      runs-on:
+        description: >-
+          Runner label for every job. Default: Blacksmith x64. Use
+          ubuntu-latest in repos without the Blacksmith GitHub App (otherwise
+          the jobs wait for a runner until GitHub cancels them). swift needs a
+          macOS runner and is not supported here.
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+    outputs:
+      max-severity:
+        description: 'Highest security severity found: critical, high, medium, low, or none'
+        value: ${{ jobs.gate.outputs.max-severity }}
+      critical-count:
+        description: 'Number of critical results'
+        value: ${{ jobs.gate.outputs.critical-count }}
+      high-count:
+        description: 'Number of high results'
+        value: ${{ jobs.gate.outputs.high-count }}
 
 # No permissions block: a reusable workflow inherits the caller job's granted
 # permissions. The caller grants `contents: read`, `actions: read`, and
@@ -60,14 +78,16 @@ on:
 jobs:
   detect:
     name: Detect languages
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
     outputs:
       matrix: ${{ steps.detect.outputs.matrix }}
     steps:
       - name: Checkout repository under test
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
+          dissociate: true
 
       - name: Resolve language matrix
         id: detect
@@ -107,19 +127,21 @@ jobs:
   analyze:
     name: CodeQL (${{ matrix.language }})
     needs: detect
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         language: ${{ fromJSON(needs.detect.outputs.matrix) }}
     steps:
       - name: Checkout repository under test
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
+          dissociate: true
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@88585263c0627ee42c0e1c5143a112c8d6f4aa18  # v4.38.2
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ inputs.build-mode }}
@@ -127,7 +149,7 @@ jobs:
           config-file: ${{ inputs.config-file }}
 
       - name: Analyze
-        uses: github/codeql-action/analyze@88585263c0627ee42c0e1c5143a112c8d6f4aa18  # v4.38.2
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
         with:
           category: /language:${{ matrix.language }}
           output: ${{ runner.temp }}/codeql-sarif
@@ -135,7 +157,7 @@ jobs:
           upload-database: ${{ inputs.sarif-upload }}
 
       - name: Keep SARIF for the gate
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: codeql-sarif-${{ matrix.language }}
           path: ${{ runner.temp }}/codeql-sarif/*.sarif
@@ -145,27 +167,34 @@ jobs:
   gate:
     name: CodeQL gate
     needs: analyze
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 10
+    outputs:
+      max-severity: ${{ steps.gate.outputs.max-severity }}
+      critical-count: ${{ steps.gate.outputs.critical-count }}
+      high-count: ${{ steps.gate.outputs.high-count }}
     steps:
       - name: Download SARIF
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           pattern: codeql-sarif-*
           path: ${{ runner.temp }}/codeql-sarif
           merge-multiple: true
 
-      # Load the composite action at the caller-pinned ref into a fixed path,
-      # then invoke it locally. Keeps the action reference immutable (no mutable
-      # cross-repo @main) while honouring the repo's SHA-pin policy.
+      # Load the composite action at actions-ref into a fixed path, then invoke
+      # it locally. Immutable only when the caller pins actions-ref to a SHA;
+      # the default main floats (#282).
       - name: Checkout codeql-gate composite action
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           repository: sparkgeo/github-actions
           ref: ${{ inputs.actions-ref }}
           path: .sparkgeo-github-actions
+          sparse-checkout: .github/actions/codeql-gate
           persist-credentials: false
 
-      - uses: ./.sparkgeo-github-actions/.github/actions/codeql-gate
+      - id: gate
+        uses: ./.sparkgeo-github-actions/.github/actions/codeql-gate
         with:
           sarif-dir: ${{ runner.temp }}/codeql-sarif
           fail-on-severity: ${{ inputs.fail-on-severity }}

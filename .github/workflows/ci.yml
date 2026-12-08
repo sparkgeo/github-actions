@@ -2472,18 +2472,19 @@ jobs:
   # against CodeQL-shaped fixtures first.
   codeql:
     name: CodeQL
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 30
     permissions:
       contents: read
       actions: read
       security-events: write  # Code Scanning upload
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411  # v2.19.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
           egress-policy: audit
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
 
@@ -2492,13 +2493,13 @@ jobs:
         run: bash tests/sast-scan/run.sh
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@88585263c0627ee42c0e1c5143a112c8d6f4aa18  # v4.38.2
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
         with:
           languages: actions
           queries: security-extended
 
       - name: Analyze
-        uses: github/codeql-action/analyze@88585263c0627ee42c0e1c5143a112c8d6f4aa18  # v4.38.2
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
         with:
           category: /language:actions
           output: ${{ runner.temp }}/codeql-sarif
@@ -2506,6 +2507,42 @@ jobs:
       - uses: ./.github/actions/codeql-gate
         with:
           sarif-dir: ${{ runner.temp }}/codeql-sarif
+
+  # Dogfood the reusable workflow at the PR head on this repo's own
+  # workflow files (language: actions), without the Code Scanning upload.
+  sast-scan-workflow:
+    name: SAST Scan (workflow)
+    uses: ./.github/workflows/sast-scan.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      languages: actions
+      sarif-upload: false
+      runs-on: blacksmith-2vcpu-ubuntu-2404
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  # The findings depend on this repo's workflows, so the outputs are checked
+  # as valid values below the default high gate, not as exact ones.
+  sast-scan-workflow-verify:
+    name: SAST Scan (workflow outputs)
+    needs: sast-scan-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Workflow outputs
+        env:
+          OUT: ${{ needs.sast-scan-workflow.outputs.max-severity }}/${{ needs.sast-scan-workflow.outputs.critical-count }}/${{ needs.sast-scan-workflow.outputs.high-count }}
+        run: |
+          if [[ ! "${OUT}" =~ ^(none|low|medium)/0/0$ ]]; then
+            echo "::error title=sast-scan::max-severity/critical/high '${OUT}' (want <none|low|medium>/0/0)"; exit 1
+          fi
 
   # Lint the committed Dockerfile fixtures with hadolint and enforce digest
   # pinning; the digest-check script is unit-tested first.
