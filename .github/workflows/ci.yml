@@ -1712,6 +1712,56 @@ jobs:
         run: |
           [ "${OUT}" = "0/0" ] || { echo "::error title=verify-python::counterexamples/blocking '${OUT}' (want 0/0)"; exit 1; }
 
+  verify-go:
+    name: Verify Go
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      # The example at tier standard with a fixed changed list and a map that
+      # marks quadkey/quadkey.go high risk: vet, staticcheck, nilaway,
+      # errcheck, fuzz-target coverage, a 20 s fuzz, properties and gremlins;
+      # nothing may block.
+      - name: Changed list
+        run: printf 'quadkey/quadkey.go\nquadkey/quadkey_test.go\n' > "${RUNNER_TEMP}/changed.txt"
+
+      - id: self
+        uses: ./.github/actions/verify-go
+        with:
+          working-directory: docs/examples/verify/go
+          changed-list: ${{ runner.temp }}/changed.txt
+          map-json: ${{ github.workspace }}/tests/verify-go/fixtures/map/verify-map.json
+          fuzz-time: 20s
+          tier: standard
+          mutation-threshold: 80
+          output-dir: ${{ runner.temp }}/verify-go
+
+      - name: Fixtures
+        run: tests/verify-go/run.sh
+
+      - name: Outcome
+        env:
+          VET: ${{ steps.self.outputs.vet }}
+          CRASHERS: ${{ steps.self.outputs.crashers }}
+          TARGETS: ${{ steps.self.outputs.fuzz-targets }}
+          UNCOVERED: ${{ steps.self.outputs.uncovered }}
+          SCORE: ${{ steps.self.outputs.mutation-score }}
+          BLOCKING: ${{ steps.self.outputs.blocking }}
+        run: |
+          { [ "${VET}" = "0" ] && [ "${CRASHERS}" = "0" ] && [ "${TARGETS:-0}" -ge 1 ] && [ "${UNCOVERED}" = "0" ] \
+            && awk -v s="${SCORE}" 'BEGIN { exit !(s != "" && s + 0 >= 80) }' && [ "${BLOCKING}" = "0" ]; } \
+            || { echo "::error title=verify-go::expected a clean standard-tier run with a fuzz target and a gremlins score of at least 80; got vet=${VET} crashers=${CRASHERS} targets=${TARGETS} uncovered=${UNCOVERED} score=${SCORE} blocking=${BLOCKING}"; exit 1; }
+
   verify-ts:
     name: Verify TypeScript
     runs-on: blacksmith-2vcpu-ubuntu-2404
@@ -1763,6 +1813,34 @@ jobs:
   # The reusable workflow end to end on the example at tier baseline: the
   # split ts/report jobs, the map step, the Gate. contents: read only, so the
   # report job's comment degrades to a warning here.
+  verify-go-workflow:
+    name: Verify Go (workflow)
+    uses: ./.github/workflows/verify-go.yml
+    permissions:
+      contents: read
+    with:
+      working-directory: docs/examples/verify/go
+      runs-on: blacksmith-2vcpu-ubuntu-2404
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  verify-go-workflow-verify:
+    name: Verify Go (workflow outputs)
+    needs: verify-go-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Workflow outputs (baseline passes; nothing blocks)
+        env:
+          OUT: ${{ needs.verify-go-workflow.outputs.crashers }}/${{ needs.verify-go-workflow.outputs.blocking }}
+        run: |
+          [ "${OUT}" = "0/0" ] || { echo "::error title=verify-go::crashers/blocking '${OUT}' (want 0/0)"; exit 1; }
+
   verify-ts-workflow:
     name: Verify TypeScript (workflow)
     uses: ./.github/workflows/verify-ts.yml
@@ -1790,6 +1868,974 @@ jobs:
           OUT: ${{ needs.verify-ts-workflow.outputs.ts-errors-changed }}/${{ needs.verify-ts-workflow.outputs.blocking }}
         run: |
           [ "${OUT}" = "0/0" ] || { echo "::error title=verify-ts::ts-errors-changed/blocking '${OUT}' (want 0/0)"; exit 1; }
+
+  verify-dafny:
+    name: Verify Dafny
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      # The example: proof, then drift of the committed py, go and js output.
+      - id: self
+        uses: ./.github/actions/dafny
+        with:
+          verify-root: docs/examples/verify/dafny
+          source-dir: docs/examples/verify/dafny/verified
+          output-dirs: py=docs/examples/verify/dafny/compiled/py,go=docs/examples/verify/dafny/compiled/go,js=docs/examples/verify/dafny/compiled/js
+          output-name: quadkey
+          output-dir: ${{ runner.temp }}/verify-dafny
+
+      - name: Fixtures
+        env:
+          DAFNY_BIN: ${{ steps.self.outputs.bin }}
+        run: PATH="${DAFNY_BIN}:${PATH}" tests/verify-dafny/run.sh
+
+      # Pinned toolchains for the consumers, not whatever the runner image has.
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          go-version-file: docs/examples/verify/dafny/compiled/go/go.mod
+          cache: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020  # v7.0.0
+        with:
+          node-version: '24'
+
+      # Step 4 of the flow: each target's consumer runs the compiled core.
+      - name: Consumers (Python, Go, JavaScript)
+        run: |
+          set -euo pipefail
+          ( cd docs/examples/verify/dafny/compiled/py && python3 -m unittest -v test_quadkey )
+          ( cd docs/examples/verify/dafny/compiled/go && go test ./... )
+          ( cd docs/examples/verify/dafny/compiled/js && npm ci --ignore-scripts --no-audit --no-fund && npm test )
+
+      - name: Outcome
+        env:
+          DAFNY: ${{ steps.self.outputs.dafny }}
+          DRIFT: ${{ steps.self.outputs.drift }}
+        run: |
+          { [ "${DAFNY}" = "0" ] && [ "${DRIFT}" = "0" ]; } || { echo "::error title=verify-dafny::expected a proven example with no drift; got dafny=${DAFNY} drift=${DRIFT}"; exit 1; }
+
+  verify-dafny-workflow:
+    name: Verify Dafny (workflow)
+    uses: ./.github/workflows/verify-dafny.yml
+    permissions:
+      contents: read
+    with:
+      verify-root: docs/examples/verify/dafny
+      source-dir: docs/examples/verify/dafny/verified
+      output-dirs: py=docs/examples/verify/dafny/compiled/py,go=docs/examples/verify/dafny/compiled/go,js=docs/examples/verify/dafny/compiled/js
+      output-name: quadkey
+      runs-on: blacksmith-2vcpu-ubuntu-2404
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  verify-dafny-workflow-verify:
+    name: Verify Dafny (workflow outputs)
+    needs: verify-dafny-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Workflow outputs (proven, no drift, nothing blocks)
+        env:
+          OUT: ${{ needs.verify-dafny-workflow.outputs.dafny }}/${{ needs.verify-dafny-workflow.outputs.drift }}/${{ needs.verify-dafny-workflow.outputs.blocking }}
+        run: |
+          [ "${OUT}" = "0/0/0" ] || { echo "::error title=verify-dafny::dafny/drift/blocking '${OUT}' (want 0/0/0)"; exit 1; }
+
+  verify-gobra:
+    name: Verify Gobra
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Fixtures (recorded logs)
+        run: tests/verify-gobra/run.sh
+
+      # Live: the example verifies; the fixture module yields one error per
+      # category (a false postcondition, generics, an impure call in a
+      # postcondition), each blocking.
+      - id: example
+        uses: ./.github/actions/gobra
+        with:
+          working-directory: docs/examples/verify/go-gobra
+          packages: orient
+          output-dir: ${{ runner.temp }}/gobra-example
+
+      - id: fixtures
+        uses: ./.github/actions/gobra
+        with:
+          working-directory: tests/verify-gobra/fixtures/mod
+          packages: bad,generic,purity,annot
+          output-dir: ${{ runner.temp }}/gobra-fixtures
+          gate: 'false'
+
+      - name: Outcome
+        env:
+          EXAMPLE: ${{ steps.example.outputs.gobra }}
+          VERIFICATION: ${{ steps.fixtures.outputs.verification-errors }}
+          UNSUPPORTED: ${{ steps.fixtures.outputs.unsupported }}
+          BLOCKING: ${{ steps.fixtures.outputs.blocking }}
+        run: |
+          { [ "${EXAMPLE}" = "0" ] && [ "${VERIFICATION}" = "1" ] && [ "${UNSUPPORTED}" = "1" ] && [ "${BLOCKING}" = "3" ]; } \
+            || { echo "::error title=verify-gobra::expected the example verified and one blocking finding per category; got example=${EXAMPLE} verification=${VERIFICATION} unsupported=${UNSUPPORTED} blocking=${BLOCKING}"; exit 1; }
+
+  verify-gobra-workflow:
+    name: Verify Gobra (workflow)
+    uses: ./.github/workflows/verify-gobra.yml
+    permissions:
+      contents: read
+    with:
+      working-directory: docs/examples/verify/go-gobra
+      packages: orient
+      runs-on: blacksmith-2vcpu-ubuntu-2404
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  verify-gobra-workflow-verify:
+    name: Verify Gobra (workflow outputs)
+    needs: verify-gobra-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Workflow outputs (verified, nothing blocks)
+        env:
+          OUT: ${{ needs.verify-gobra-workflow.outputs.gobra }}/${{ needs.verify-gobra-workflow.outputs.blocking }}
+        run: |
+          [ "${OUT}" = "0/0" ] || { echo "::error title=verify-gobra::gobra/blocking '${OUT}' (want 0/0)"; exit 1; }
+
+  verify-models:
+    name: Verify Models
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Fixtures (recorded output)
+        run: tests/verify-models/run.sh
+
+      # Live: the examples hold (TLC, Apalache and Alloy); the violated
+      # fixtures give one TLC invariant violation, one Alloy counterexample
+      # and one vacuous run (KnownFlaw's `expect 1` passes).
+      - id: tla-example
+        uses: ./.github/actions/tlaplus
+        with:
+          specs-dir: docs/examples/verify/models/specs
+          use-apalache: 'true'
+          output-dir: ${{ runner.temp }}/models-example-tla
+
+      - id: alloy-example
+        uses: ./.github/actions/alloy
+        with:
+          specs-dir: docs/examples/verify/models/specs
+          output-dir: ${{ runner.temp }}/models-example-alloy
+
+      - name: TLA+ on the violated fixtures
+        uses: ./.github/actions/tlaplus
+        with:
+          specs-dir: tests/verify-models/fixtures/violated
+          output-dir: ${{ runner.temp }}/models-violated
+          gate: 'false'
+
+      - name: Alloy on the violated fixtures
+        uses: ./.github/actions/alloy
+        with:
+          specs-dir: tests/verify-models/fixtures/violated
+          output-dir: ${{ runner.temp }}/models-violated
+          gate: 'false'
+
+      # The default gate must fail the step on a violation: run it once on the
+      # violated TLA+ fixture and expect a failure with one blocking finding.
+      - id: tla-gate
+        name: TLA+ gate on the violated fixtures (must fail)
+        continue-on-error: true
+        uses: ./.github/actions/tlaplus
+        with:
+          specs-dir: tests/verify-models/fixtures/violated
+          output-dir: ${{ runner.temp }}/models-gate
+
+      - name: Outcome
+        env:
+          TLA: ${{ steps.tla-example.outputs.tla }}
+          ALLOY: ${{ steps.alloy-example.outputs.alloy }}
+          ART: ${{ runner.temp }}/models-violated
+          GATE_OUTCOME: ${{ steps.tla-gate.outcome }}
+          GATE_JSON: ${{ runner.temp }}/models-gate/gate.json
+        run: |
+          set -euo pipefail
+          got="${GATE_OUTCOME}/$(jq '.fail | length' "${GATE_JSON}" 2>/dev/null || echo none)"
+          [ "${got}" = "failure/1" ] || { echo "::error title=verify-models::the default gate on a violation gave outcome/blocking '${got}' (want failure/1)"; exit 1; }
+          python3 -I .github/actions/tlaplus/models.py brief --art "${ART}" > "${ART}/brief.txt" || true
+          fails="$(jq -r '.fail | join(" | ")' "${ART}/gate.json")"
+          { [ "${TLA}" = "0" ] && [ "${ALLOY}" = "0" ] && [ "$(jq '.fail | length' "${ART}/gate.json")" = "3" ] \
+            && grep -q 'TLC invariant in tests/verify-models/fixtures/violated/NoDedup.tla: AppliedAtMostOnce' <<< "${fails}" \
+            && grep -q 'Alloy counterexample in tests/verify-models/fixtures/violated/leaky.als: check NoCrossTenantAccess' <<< "${fails}" \
+            && grep -q 'Alloy no instance (vacuous)' <<< "${fails}"; } \
+            || { echo "::error title=verify-models::expected examples to hold and three violations; got tla=${TLA} alloy=${ALLOY} fails=${fails}"; exit 1; }
+
+  verify-models-workflow:
+    name: Verify Models (workflow)
+    uses: ./.github/workflows/verify-models.yml
+    permissions:
+      contents: read
+    with:
+      specs: docs/examples/verify/models/specs/IdempotentRetry.tla,docs/examples/verify/models/specs/tenancy.als
+      use-apalache: true
+      runs-on: blacksmith-2vcpu-ubuntu-2404
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  verify-models-workflow-verify:
+    name: Verify Models (workflow outputs)
+    needs: verify-models-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Workflow outputs (both specs hold, nothing blocks)
+        env:
+          OUT: ${{ needs.verify-models-workflow.outputs.tla }}/${{ needs.verify-models-workflow.outputs.alloy }}/${{ needs.verify-models-workflow.outputs.blocking }}
+        run: |
+          [ "${OUT}" = "0/0/0" ] || { echo "::error title=verify-models::tla/alloy/blocking '${OUT}' (want 0/0/0)"; exit 1; }
+
+  verify-lean:
+    name: Verify Lean
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Fixtures (recorded output)
+        run: tests/verify-lean/run.sh
+
+      # Live: a core-Lean proof passes; a sorry and a false statement fail;
+      # the Mathlib example (tile column bounds) is proven.
+      - id: ok
+        uses: ./.github/actions/lean
+        with:
+          project-dir: tests/verify-lean/fixtures/ok
+          output-dir: ${{ runner.temp }}/lean-ok
+
+      - id: sorry
+        uses: ./.github/actions/lean
+        with:
+          project-dir: tests/verify-lean/fixtures/sorry
+          output-dir: ${{ runner.temp }}/lean-sorry
+          gate: 'false'
+
+      - id: wrong
+        uses: ./.github/actions/lean
+        with:
+          project-dir: tests/verify-lean/fixtures/false
+          output-dir: ${{ runner.temp }}/lean-false
+          gate: 'false'
+
+      - id: example
+        uses: ./.github/actions/lean
+        with:
+          project-dir: docs/examples/verify/lean
+          output-dir: ${{ runner.temp }}/lean-example
+
+      - name: Outcome
+        env:
+          OK: ${{ steps.ok.outputs.lean }}
+          SORRY: ${{ steps.sorry.outputs.lean }}
+          WRONG: ${{ steps.wrong.outputs.lean }}
+          EXAMPLE: ${{ steps.example.outputs.lean }}
+          T: ${{ runner.temp }}
+        run: |
+          { [ "${OK}" = "success" ] && [ "${SORRY}" = "failure" ] && [ "${WRONG}" = "failure" ] && [ "${EXAMPLE}" = "success" ] \
+            && [ "$(jq -r '.issues[0] | .kind + "@" + (.file | split("/") | last) + ":" + (.line | tostring)' "${T}/lean-sorry/lean.json")" = "sorry@Fixture.lean:2" ] \
+            && [ "$(jq -r '.issues[0] | .kind + "@" + (.file | split("/") | last) + ":" + (.line | tostring)' "${T}/lean-false/lean.json")" = "error@Fixture.lean:3" ]; } \
+            || { echo "::error title=verify-lean::expected ok and example proven, sorry and false failing; got ok=${OK} sorry=${SORRY} false=${WRONG} example=${EXAMPLE}"; exit 1; }
+
+  verify-kani:
+    name: Verify Kani
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      # Live: one harness verified, one finds the tile_index overflow.
+      - id: kani
+        uses: ./.github/actions/kani
+        with:
+          working-directory: tests/verify-lean/fixtures/kani
+          output-dir: ${{ runner.temp }}/kani
+          gate: 'false'
+
+      - name: Outcome
+        env:
+          FOUND: ${{ steps.kani.outputs.found }}
+          KANI: ${{ steps.kani.outputs.kani }}
+          T: ${{ runner.temp }}
+        run: |
+          r="$(jq -r '"\(.verified),\(.failures),\(.failed_checks[0].description)"' "${T}"/kani/kani-*.json)"
+          { [ "${FOUND}" = "true" ] && [ "${KANI}" = "failure" ] && [ "${r}" = "1,1,attempt to multiply with overflow" ]; } \
+            || { echo "::error title=verify-kani::expected one verified harness and the multiply overflow; got found=${FOUND} kani=${KANI} result=${r}"; exit 1; }
+
+  verify-lean-workflow:
+    name: Verify Lean (workflow)
+    uses: ./.github/workflows/verify-lean.yml
+    permissions:
+      contents: read
+    with:
+      project-dir: docs/examples/verify/lean
+      kani-dir: docs/examples/verify/lean  # no harness there; the fixture harness fails on purpose
+      runs-on: blacksmith-2vcpu-ubuntu-2404
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  verify-lean-workflow-verify:
+    name: Verify Lean (workflow outputs)
+    needs: verify-lean-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Workflow outputs (example proven, no harness, nothing blocks)
+        env:
+          OUT: ${{ needs.verify-lean-workflow.outputs.lean }}/${{ needs.verify-lean-workflow.outputs.kani }}/${{ needs.verify-lean-workflow.outputs.blocking }}
+        run: |
+          [ "${OUT}" = "success//0" ] || { echo "::error title=verify-lean::lean/kani/blocking '${OUT}' (want success//0)"; exit 1; }
+
+  # The failing path end to end: a sorry project and the overflow harness,
+  # report-only so CI stays green while the outputs are checked.
+  verify-lean-workflow-failing:
+    name: Verify Lean (workflow, failing fixtures)
+    uses: ./.github/workflows/verify-lean.yml
+    permissions:
+      contents: read
+    with:
+      project-dir: tests/verify-lean/fixtures/sorry
+      kani-dir: tests/verify-lean/fixtures/kani
+      artifact-name: verify-lean-failing
+      gate: false
+      runs-on: blacksmith-2vcpu-ubuntu-2404
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  verify-lean-workflow-failing-verify:
+    name: Verify Lean (workflow outputs, failing fixtures)
+    needs: verify-lean-workflow-failing
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Workflow outputs (sorry and overflow both fail, both block)
+        env:
+          OUT: ${{ needs.verify-lean-workflow-failing.outputs.lean }}/${{ needs.verify-lean-workflow-failing.outputs.kani }}/${{ needs.verify-lean-workflow-failing.outputs.blocking }}
+        run: |
+          [ "${OUT}" = "failure/failure/2" ] || { echo "::error title=verify-lean::lean/kani/blocking '${OUT}' (want failure/failure/2)"; exit 1; }
+
+  # Scan a digest-pinned Chainguard image with trivy-image (expected clean at
+  # the default gate); the gate scripts are unit-tested against recorded output.
+  trivy-image:
+    name: Trivy Image
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write  # SARIF upload to the Security tab
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Gate script fixtures
+        shell: bash
+        run: bash tests/container-scan/run.sh
+
+      - uses: ./.github/actions/trivy-image
+        with:
+          image-ref: cgr.dev/chainguard/static:latest@sha256:fe55470f22d3259488d9d3739168d8f04da67755f0b69382bc26eda4a7d3d327
+
+      # VEX (issue #232): alpine 3.18.0 with a statement marking busybox
+      # CVE-2022-48174 not_affected; advisory gate, asserts trivy applied it.
+      # alpine 3.18.0 is a deliberate, digest-pinned fixture: do not upgrade
+      # it. run.sh holds the stable offline VEX test; a count other than 1
+      # here means the trivy DB changed.
+      - id: vex
+        uses: ./.github/actions/trivy-image
+        with:
+          image-ref: alpine:3.18.0@sha256:02bb6f428431fbc2809c5d1b41eab5a68350194fb508869a33cb1af4444c9b11
+          fail-on-severity: none
+          sarif-upload: "false"
+          vex: tests/container-scan/fixtures/vex.openvex.json
+
+      - name: Assert the VEX statement was applied
+        env:
+          SUPPRESSED: ${{ steps.vex.outputs.vex-suppressed-count }}
+        run: |
+          if [ "${SUPPRESSED}" != "1" ]; then
+            echo "::error title=trivy::expected 1 finding suppressed by the VEX, got ${SUPPRESSED}"
+            exit 1
+          fi
+
+  # Dogfood the reusable workflow at the PR head and check its outputs.
+  container-scan-workflow:
+    name: Container Scan (workflow)
+    uses: ./.github/workflows/container-scan.yml
+    permissions:
+      contents: read
+    with:
+      image-ref: cgr.dev/chainguard/static:latest@sha256:fe55470f22d3259488d9d3739168d8f04da67755f0b69382bc26eda4a7d3d327
+      sarif-upload: false
+      runs-on: blacksmith-2vcpu-ubuntu-2404
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  container-scan-workflow-verify:
+    name: Container Scan (workflow outputs)
+    needs: container-scan-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      # The trivy DB keeps adding low and medium entries for the pinned
+      # Chainguard image, so max-severity is checked as a valid value below
+      # the default critical gate, not as an exact one. run.sh holds the
+      # exact-value tests on recorded output.
+      - name: Assert outputs
+        env:
+          GOT: ${{ needs.container-scan-workflow.outputs.max-severity }}/${{ needs.container-scan-workflow.outputs.secret-count }}/${{ needs.container-scan-workflow.outputs.vex-suppressed-count }}
+        run: |
+          if ! [[ "${GOT}" =~ ^(none|low|medium|high)/0/0$ ]]; then
+            echo "::error title=container-scan::outputs '${GOT}', want <none|low|medium|high>/0/0"
+            exit 1
+          fi
+
+  # Semgrep on the clean Python fixture at the default gate; the gate script
+  # is unit-tested against recorded output first.
+  semgrep:
+    name: Semgrep
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write  # SARIF upload to the Security tab
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Gate script fixtures
+        shell: bash
+        run: bash tests/sast-precommit/run.sh
+
+      - uses: ./.github/actions/semgrep
+        with:
+          directory: tests/sast-precommit/fixtures/clean
+
+      # Real semgrep on the insecure fixture: the rules still find it, and
+      # the default gate blocks it. Recorded JSON in run.sh cannot show this.
+      - name: Scan the insecure fixture (report only)
+        id: insecure
+        uses: ./.github/actions/semgrep
+        with:
+          directory: tests/sast-precommit/fixtures/insecure
+          fail-on-severity: none
+          sarif-upload: false
+
+      - name: Scan the insecure fixture (default gate, expected to fail)
+        id: insecure-gate
+        continue-on-error: true
+        uses: ./.github/actions/semgrep
+        with:
+          directory: tests/sast-precommit/fixtures/insecure
+          sarif-upload: false
+
+      - name: Insecure fixture outcomes
+        env:
+          REPORT: ${{ steps.insecure.outputs.max-severity }}/${{ steps.insecure.outputs.error-count }}
+          GATE: ${{ steps.insecure-gate.outcome }}
+        run: |
+          if [[ ! "${REPORT}" =~ ^high/[1-9][0-9]*$ ]]; then
+            echo "::error title=semgrep::insecure fixture max-severity/error-count '${REPORT}' (want high/>=1)"; exit 1
+          fi
+          if [ "${GATE}" != "failure" ]; then
+            echo "::error title=semgrep::default gate on the insecure fixture was '${GATE}' (want failure)"; exit 1
+          fi
+
+  # Dogfood the reusable workflow at the PR head on the clean fixture.
+  sast-precommit-workflow:
+    name: SAST Pre-commit (workflow)
+    uses: ./.github/workflows/sast-precommit.yml
+    permissions:
+      contents: read
+    with:
+      directory: tests/sast-precommit/fixtures/clean
+      sarif-upload: false
+      runs-on: blacksmith-2vcpu-ubuntu-2404
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  sast-precommit-workflow-verify:
+    name: SAST Pre-commit (workflow outputs)
+    needs: sast-precommit-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Workflow outputs (clean fixture has no findings)
+        env:
+          OUT: ${{ needs.sast-precommit-workflow.outputs.max-severity }}/${{ needs.sast-precommit-workflow.outputs.error-count }}
+        run: |
+          [ "${OUT}" = "none/0" ] || { echo "::error title=sast-precommit::max-severity/error-count '${OUT}' (want none/0)"; exit 1; }
+
+  # The codeql-gate script's unit tests, then the composite itself on the
+  # insecure fixture: report-only must pass with a critical count, the default
+  # gate must fail. The live CodeQL run is the sast-scan-workflow job below.
+  codeql:
+    name: CodeQL Gate (fixtures)
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Gate script fixtures
+        shell: bash
+        run: bash tests/sast-scan/run.sh
+
+      - name: Stage the insecure fixture (CodeQL extensions shape)
+        run: |
+          mkdir -p "${RUNNER_TEMP}/codeql-fixture"
+          cp tests/sast-scan/fixtures/results-insecure-extensions.sarif "${RUNNER_TEMP}/codeql-fixture/python.sarif"
+
+      - name: Gate, report only
+        id: report
+        uses: ./.github/actions/codeql-gate
+        with:
+          sarif-dir: ${{ runner.temp }}/codeql-fixture
+          fail-on-severity: none
+
+      - name: Gate, default threshold (must fail)
+        id: block
+        continue-on-error: true
+        uses: ./.github/actions/codeql-gate
+        with:
+          sarif-dir: ${{ runner.temp }}/codeql-fixture
+
+      - name: Composite outputs and outcome
+        env:
+          REPORT: ${{ steps.report.outputs.max-severity }}/${{ steps.report.outputs.critical-count }}/${{ steps.report.outputs.high-count }}/${{ steps.report.outputs.medium-count }}/${{ steps.report.outputs.low-count }}/${{ steps.report.outputs.info-count }}
+          BLOCK: ${{ steps.block.outcome }}
+        run: |
+          [ "${REPORT}" = "critical/1/1/1/0/1" ] || { echo "::error title=codeql-gate::report-only outputs '${REPORT}' (want critical/1/1/1/0/1)"; exit 1; }
+          [ "${BLOCK}" = "failure" ] || { echo "::error title=codeql-gate::default gate outcome '${BLOCK}' (want failure)"; exit 1; }
+
+  # Dogfood the reusable workflow at the PR head on this repo's own
+  # workflow files (language: actions), without the Code Scanning upload.
+  sast-scan-workflow:
+    name: SAST Scan (workflow)
+    uses: ./.github/workflows/sast-scan.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      languages: actions
+      sarif-upload: false
+      runs-on: blacksmith-2vcpu-ubuntu-2404
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  # The findings depend on this repo's workflows, so the outputs are checked
+  # as valid values below the default high gate, not as exact ones.
+  sast-scan-workflow-verify:
+    name: SAST Scan (workflow outputs)
+    needs: sast-scan-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Workflow outputs
+        env:
+          OUT: ${{ needs.sast-scan-workflow.outputs.max-severity }}/${{ needs.sast-scan-workflow.outputs.critical-count }}/${{ needs.sast-scan-workflow.outputs.high-count }}
+        run: |
+          if [[ ! "${OUT}" =~ ^(none|low|medium)/0/0$ ]]; then
+            echo "::error title=sast-scan::max-severity/critical/high '${OUT}' (want <none|low|medium>/0/0)"; exit 1
+          fi
+
+  # Helm/Kustomize scan gate: unit-test the gate script on recorded trivy
+  # JSON, then run the composite on the hardened fixture chart and overlay
+  # (max MEDIUM; passes at the default `high`) including the referenced
+  # chainguard/static image.
+  k8s-scan:
+    name: K8s Scan
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write  # SARIF upload to the Security tab
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Gate script fixtures
+        shell: bash
+        run: bash tests/k8s-scan/run.sh
+
+      - uses: ./.github/actions/k8s-scan
+        with:
+          charts-dir: tests/k8s-scan/fixtures/charts/hardened
+          kustomize-dir: tests/k8s-scan/fixtures/kustomize/overlays
+
+      # Fail closed: an image trivy cannot pull must fail the composite.
+      - name: Unpullable image (must fail)
+        id: unpullable
+        continue-on-error: true
+        uses: ./.github/actions/k8s-scan
+        with:
+          charts-dir: ""
+          kustomize-dir: tests/k8s-scan/fixtures/kustomize/unpullable
+          sarif-upload: "false"
+
+      - name: Check the unpullable image failed the scan
+        env:
+          OUTCOME: ${{ steps.unpullable.outcome }}
+        run: |
+          if [ "${OUTCOME}" != failure ]; then
+            echo "::error title=k8s-scan::an unpullable image passed the scan (outcome '${OUTCOME}')"; exit 1
+          fi
+
+  # Dogfood the reusable workflow at the PR head on the hardened fixtures,
+  # without the SARIF upload.
+  k8s-scan-workflow:
+    name: K8s Scan (workflow)
+    uses: ./.github/workflows/k8s-scan.yml
+    permissions:
+      contents: read
+    with:
+      charts-dir: tests/k8s-scan/fixtures/charts/hardened
+      kustomize-dir: tests/k8s-scan/fixtures/kustomize/overlays
+      sarif-upload: false
+      runs-on: blacksmith-2vcpu-ubuntu-2404
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  # The hardened fixtures' misconfigurations are fixed (max medium, none
+  # critical or high); image CVEs move with the trivy DB, so the image
+  # severity is checked as a range below the default high gate.
+  k8s-scan-workflow-verify:
+    name: K8s Scan (workflow outputs)
+    needs: k8s-scan-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Workflow outputs
+        env:
+          OUT: ${{ needs.k8s-scan-workflow.outputs.max-severity }}/${{ needs.k8s-scan-workflow.outputs.critical-count }}/${{ needs.k8s-scan-workflow.outputs.high-count }}/${{ needs.k8s-scan-workflow.outputs.medium-count }}/${{ needs.k8s-scan-workflow.outputs.secret-count }}/${{ needs.k8s-scan-workflow.outputs.image-max-severity }}
+        run: |
+          if [[ ! "${OUT}" =~ ^medium/0/0/[1-9][0-9]*/0/(none|low|medium)$ ]]; then
+            echo "::error title=k8s-scan::max-severity/critical/high/medium/secrets/image-max-severity '${OUT}' (want medium/0/0/<at least 1>/0/<none|low|medium>)"; exit 1
+          fi
+
+  # Lint the committed Dockerfile fixtures with hadolint and enforce digest
+  # pinning; the digest-check script is unit-tested first.
+  hadolint:
+    name: Hadolint
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      security-events: write  # SARIF upload to the Security tab
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Digest-check fixtures
+        shell: bash
+        run: bash tests/container-lint/run.sh
+
+      - uses: ./.github/actions/hadolint
+        with:
+          dockerfile-pattern: tests/container-lint/fixtures/good/Dockerfile
+
+      # The gate's failing path: the bad fixture has a hadolint error (DL3000)
+      # and three unpinned FROM lines, so the default high gate must fail.
+      - id: bad
+        continue-on-error: true
+        uses: ./.github/actions/hadolint
+        with:
+          dockerfile-pattern: tests/container-lint/fixtures/bad/Dockerfile
+          sarif-upload: false
+
+      # fail-on-severity none and no digest check: reports only, must pass
+      - id: report-only
+        uses: ./.github/actions/hadolint
+        with:
+          dockerfile-pattern: tests/container-lint/fixtures/bad/Dockerfile
+          fail-on-severity: none
+          require-digest-pin: false
+          sarif-upload: false
+
+      - name: Outcome
+        env:
+          BAD: ${{ steps.bad.outcome }}/${{ steps.bad.outputs.finding-count }}/${{ steps.bad.outputs.unpinned-count }}
+          REPORT: ${{ steps.report-only.outcome }}/${{ steps.report-only.outputs.finding-count }}
+        run: |
+          if [ "${BAD}" != "failure/4/3" ] || [ "${REPORT}" != "success/4" ]; then
+            echo "::error title=hadolint::bad '${BAD}' (want failure/4/3), report-only '${REPORT}' (want success/4)"
+            exit 1
+          fi
+
+  # Dogfood the reusable workflow at this commit's composite.
+  container-lint-workflow:
+    name: Container Lint (workflow)
+    uses: ./.github/workflows/container-lint.yml
+    permissions:
+      contents: read
+    with:
+      dockerfile-pattern: tests/container-lint/fixtures/good/Dockerfile
+      sarif-upload: false
+      runs-on: blacksmith-2vcpu-ubuntu-2404
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  container-lint-workflow-verify:
+    name: Container Lint (workflow outputs)
+    needs: container-lint-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Workflow outputs (good fixture is pinned and lints clean)
+        env:
+          OUT: ${{ needs.container-lint-workflow.outputs.finding-count }}/${{ needs.container-lint-workflow.outputs.unpinned-count }}
+        run: |
+          [ "${OUT}" = "0/0" ] || { echo "::error title=container-lint::finding/unpinned '${OUT}' (want 0/0)"; exit 1; }
+
+  # k6 (#74): summary fixtures, then the composite against a local static
+  # server (no egress), once passing and once with an impossible p95 threshold
+  # that must fail.
+  k6:
+    name: k6
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Summary fixtures
+        run: tests/k6/run.sh
+
+      - name: Start a local target
+        run: |
+          mkdir -p "${RUNNER_TEMP}/www" && echo ok > "${RUNNER_TEMP}/www/index.html"
+          ( cd "${RUNNER_TEMP}/www" && python3 -m http.server 18080 --bind 127.0.0.1 > /dev/null 2>&1 & )
+          curl -sSf --retry 10 --retry-all-errors --retry-delay 1 http://127.0.0.1:18080/ > /dev/null
+
+      - name: Composite, thresholds pass
+        id: pass
+        uses: ./.github/actions/k6
+        with:
+          script: tests/k6/fixtures/smoke.js
+          target-url: http://127.0.0.1:18080
+          vus: 2
+          duration: 3s
+
+      - name: Composite, threshold crossed
+        id: crossed
+        continue-on-error: true
+        uses: ./.github/actions/k6
+        with:
+          script: tests/k6/fixtures/smoke.js
+          target-url: http://127.0.0.1:18080
+          vus: 2
+          duration: 3s
+          extra-args: --env P95_MS=0.001
+          summary-file: ${{ runner.temp }}/k6-fail.json
+
+      - name: Composite, missing script (must fail before k6 runs)
+        id: missing
+        continue-on-error: true
+        uses: ./.github/actions/k6
+        with:
+          script: tests/k6/fixtures/does-not-exist.js
+          target-url: http://127.0.0.1:18080
+
+      - name: Outcomes
+        env:
+          MISSING: ${{ steps.missing.outcome }}
+          MISSING_FAILED: ${{ steps.missing.outputs.thresholds-failed }}
+          PASS_FAILED: ${{ steps.pass.outputs.thresholds-failed }}
+          PASS_REQUESTS: ${{ steps.pass.outputs.requests }}
+          PASS_FILE: ${{ steps.pass.outputs.summary-file }}
+          CROSSED: ${{ steps.crossed.outcome }}
+          CROSSED_FAILED: ${{ steps.crossed.outputs.thresholds-failed }}
+        run: |
+          if [ "${MISSING}" != "failure" ] || [ -n "${MISSING_FAILED}" ]; then
+            echo "::error title=k6::missing script: outcome '${MISSING}', thresholds-failed '${MISSING_FAILED}'"; exit 1
+          fi
+          [ "${PASS_FAILED}" = "0" ] || { echo "::error title=k6::passing run reported ${PASS_FAILED} crossed thresholds"; exit 1; }
+          [ "${PASS_REQUESTS}" -gt 0 ] || { echo "::error title=k6::passing run made no requests"; exit 1; }
+          # summary-file left empty: the default path is used and reported.
+          if [ "${PASS_FILE}" != "${RUNNER_TEMP}/k6-summary.json" ] || [ ! -s "${PASS_FILE}" ]; then
+            echo "::error title=k6::summary-file output '${PASS_FILE}'"; exit 1
+          fi
+          [ "${CROSSED}" = "failure" ] || { echo "::error title=k6::crossed-threshold run did not fail"; exit 1; }
+          [ "${CROSSED_FAILED}" = "1" ] || { echo "::error title=k6::expected 1 crossed threshold, got ${CROSSED_FAILED}"; exit 1; }
+
+  # Dogfood load-test.yml. Its job runs on another runner, so the local target
+  # above is out of reach; refused.js makes one request to a closed port,
+  # which still fills every output, and checks the wiring (checkout,
+  # composite at actions-ref, outputs).
+  load-test-workflow:
+    name: Load Test (workflow)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/load-test.yml
+    with:
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      script: tests/k6/fixtures/refused.js
+      target-url: http://127.0.0.1:9
+      # vus and duration left empty: the script's options apply (1 iteration).
+      timeout-minutes: 10
+
+  load-test-workflow-verify:
+    name: Load Test (workflow outputs)
+    needs: load-test-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Workflow outputs
+        env:
+          P95: ${{ needs.load-test-workflow.outputs.p95-ms }}
+          ERRORS: ${{ needs.load-test-workflow.outputs.error-rate }}
+          REQUESTS: ${{ needs.load-test-workflow.outputs.requests }}
+          THRESHOLDS: ${{ needs.load-test-workflow.outputs.thresholds-failed }}/${{ needs.load-test-workflow.outputs.thresholds-total }}
+        run: |
+          # One refused request: p95 0.0, every request failed, the
+          # iterations threshold is declared and passes.
+          OUT="${P95}|${ERRORS}|${REQUESTS}|${THRESHOLDS}"
+          [ "${OUT}" = "0.0|100.0|1|0/1" ] || { echo "::error title=k6::outputs '${OUT}' (want '0.0|100.0|1|0/1')"; exit 1; }
 
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
@@ -2086,6 +3132,165 @@ jobs:
             echo "::error title=provenance::verification passed with the wrong signer workflow"; exit 1
           fi
 
+  # Sign and verify a throwaway image with cosign (Sigstore keyless) against a
+  # registry running on the runner, then run the verify checks under
+  # tests/cosign against a public Chainguard image. Keyless signing needs the
+  # job's OIDC token, which fork PRs and Dependabot runs do not get.
+  cosign:
+    name: Cosign
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    if: >-
+      github.actor != 'dependabot[bot]' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    permissions:
+      contents: read
+      id-token: write  # Sigstore keyless signing
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Start a local registry and push a scratch image
+        id: image
+        run: |
+          set -euo pipefail
+          docker run -d --name registry -p 5000:5000 \
+            ghcr.io/distribution/distribution@sha256:4ba3adf47f5c866e9a29288c758c5328ef03396cb8f5f6454463655fa8bc83e2  # 3.0.0
+          curl -sSf --retry 10 --retry-all-errors --retry-delay 1 http://localhost:5000/v2/ > /dev/null
+          BUILD="$(mktemp -d)"
+          printf 'FROM scratch\nCOPY README.md /\n' > "${BUILD}/Dockerfile"
+          cp README.md "${BUILD}/"
+          docker build -q -t localhost:5000/smoke:ci "${BUILD}"
+          docker push -q localhost:5000/smoke:ci
+          DIGEST="$(docker inspect --format '{{index .RepoDigests 0}}' localhost:5000/smoke:ci)"
+          echo "digest=${DIGEST}" >> "${GITHUB_OUTPUT}"
+          echo "Pushed ${DIGEST}"
+
+      # Nothing has signed the scratch image yet: verify must fail.
+      - name: Verify the unsigned image (must fail)
+        id: unsigned
+        continue-on-error: true
+        uses: ./.github/actions/cosign
+        with:
+          mode: verify
+          image: ${{ steps.image.outputs.digest }}
+          certificate-identity-regexp: '^https://github\.com/sparkgeo/github-actions/\.github/workflows/ci\.yml@'
+          certificate-github-workflow-repository: sparkgeo/github-actions
+
+      - name: Sign
+        uses: ./.github/actions/cosign
+        with:
+          mode: sign
+          image: ${{ steps.image.outputs.digest }}
+
+      - name: Verify
+        id: verify
+        uses: ./.github/actions/cosign
+        with:
+          mode: verify
+          image: ${{ steps.image.outputs.digest }}
+          certificate-identity-regexp: '^https://github\.com/sparkgeo/github-actions/\.github/workflows/ci\.yml@'
+          certificate-github-workflow-repository: sparkgeo/github-actions
+          certificate-github-workflow-ref: ${{ github.ref }}
+
+      # Same identity, another caller: the repository claim must reject it.
+      - name: Verify with the wrong repository (must fail)
+        id: wrong-repo
+        continue-on-error: true
+        uses: ./.github/actions/cosign
+        with:
+          mode: verify
+          image: ${{ steps.image.outputs.digest }}
+          certificate-identity-regexp: '^https://github\.com/sparkgeo/github-actions/\.github/workflows/ci\.yml@'
+          certificate-github-workflow-repository: someone-else/github-actions
+
+      - name: Check the unsigned image and the wrong repository were rejected
+        env:
+          UNSIGNED: ${{ steps.unsigned.outcome }}
+          WRONG_REPO: ${{ steps.wrong-repo.outcome }}
+        run: |
+          if [ "${UNSIGNED}" != failure ]; then
+            echo "::error title=cosign::verify passed for an unsigned image (outcome '${UNSIGNED}')"; exit 1
+          fi
+          if [ "${WRONG_REPO}" != failure ]; then
+            echo "::error title=cosign::verify passed with the wrong source repository (outcome '${WRONG_REPO}')"; exit 1
+          fi
+
+      - name: Script checks against a public signed image
+        env:
+          COSIGN: ${{ runner.temp }}/cosign
+        run: bash tests/cosign/run.sh
+
+  # Dogfood container-verify.yml at the PR head on Chainguard's keyless-signed
+  # static image (no OIDC token needed, so fork PRs run it too). Signing
+  # through container-sign.yml needs a registry the reusable job can reach,
+  # so it is covered by the composite in the cosign job above.
+  container-verify-digest:
+    name: Container Verify (resolve digest)
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      image: ${{ steps.resolve.outputs.image }}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      # Deliberately the moving tag: this checks Chainguard's current signing
+      # identity, not a digest pinned by the trivy jobs above.
+      - name: Resolve cgr.dev/chainguard/static:latest to a digest
+        id: resolve
+        run: |
+          set -euo pipefail
+          D="$(docker buildx imagetools inspect cgr.dev/chainguard/static:latest --format '{{json .Manifest}}' | jq -r .digest)"
+          [[ "${D}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error title=cosign::could not resolve the image digest"; exit 1; }
+          echo "image=cgr.dev/chainguard/static@${D}" >> "${GITHUB_OUTPUT}"
+
+  container-verify-workflow:
+    name: Container Verify (workflow)
+    needs: container-verify-digest
+    uses: ./.github/workflows/container-verify.yml
+    permissions:
+      contents: read
+    with:
+      image-digest: ${{ needs.container-verify-digest.outputs.image }}
+      certificate-identity-regexp: '^https://github\.com/chainguard-images/images/\.github/workflows/release\.yaml@refs/heads/main$'
+      source-repository: chainguard-images/images
+      source-ref: refs/heads/main
+      runs-on: blacksmith-2vcpu-ubuntu-2404
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  container-verify-workflow-verify:
+    name: Container Verify (workflow outputs)
+    needs: container-verify-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      # The subject is reported for legacy-format signatures only; a Sigstore
+      # bundle gives an empty identity (the regexp was still enforced).
+      - name: Workflow outputs
+        env:
+          IDENTITY: ${{ needs.container-verify-workflow.outputs.identity }}
+        run: |
+          case "${IDENTITY}" in
+            ""|"https://github.com/chainguard-images/images/.github/workflows/release.yaml@refs/heads/main") ;;
+            *) echo "::error title=cosign::identity output '${IDENTITY}' is not the Chainguard release workflow"; exit 1 ;;
+          esac
+
   # Security-scan workflow and action YAML files with zizmor.
   zizmor:
     name: Zizmor
@@ -2160,8 +3365,11 @@ jobs:
           # tagging test (tests/tagging/cdk/requirements.txt). hypothesis is
           # MPL-2.0, a test tool the verify-python composite installs into its
           # CI venv (.github/actions/verify-python/requirements.txt); never
-          # redistributed.
-          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis
+          # redistributed. semgrep and its certifi (MPL-2.0), cffi, mcp and
+          # protobuf come from the semgrep composite's hash-locked
+          # requirements.txt: a CI tool install, never redistributed. Revisit
+          # when regenerating that lock: new packages may need adding.
+          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf
 
   # Unit and drift checks for the licence gate scripts (#69): the allowlist
   # resolution, the no-licence denial, and the doc and hook lists.
@@ -2197,7 +3405,7 @@ jobs:
       actions-ref: ${{ github.event.pull_request.head.sha }}
       comment-summary-in-pr: never
       # Same exemptions as the dependency-review job above.
-      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis
+      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf
 
   # Verify Terramate and OpenTofu are installed correctly.
   # Terramate stack steps are no-ops in this repo (no stacks defined).

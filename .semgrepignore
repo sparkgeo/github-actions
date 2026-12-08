@@ -1,0 +1,6 @@
+# Exists to replace semgrep's built-in ignore list, which skips every tests/
+# directory: the Semgrep CI job scans tests/sast-precommit/fixtures on
+# purpose. A whole-repo semgrep run therefore reports the deliberately
+# insecure fixtures under tests/.
+:include .gitignore
+.git/

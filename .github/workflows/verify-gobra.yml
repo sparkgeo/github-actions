@@ -1,0 +1,219 @@
+name: Verify (Gobra)
+
+# Reusable PR check (issue #129, plan Step 39): deductive verification of
+# pure Go packages. `go test -fuzz` (verify-go.yml, #126) refutes; Gobra
+# proves: the `//@ requires` / `//@ ensures` annotations are discharged
+# through Viper and Z3. Runs the digest-pinned ghcr.io/viperproject/gobra
+# image per package (listed in docs/approved-actions.md), with --module and
+# --include from go.mod and the Viper cache restored between runs.
+# Verification and type-check errors block; Go outside Gobra's subset is
+# reported as "unsupported" (blocking unless fail-on-unsupported is false),
+# never skipped silently. Artefacts 30 days.
+#
+# Two jobs (the asset-inventory.yml split, #165): `gobra` runs the image on
+# the PR's packages with contents: read only; `report` runs nothing from the
+# PR, posts one rolling PR comment (found by its <!-- verify-gobra -->
+# marker) with the caller's pull-requests: write, and gates last on
+# gate.json. Call it from pull_request (or push), never from
+# pull_request_target. The Viper cache lives outside the checked-out tree
+# and is saved only from default-branch runs, so a pull request can neither
+# commit nor cache a "verified" entry for another run.
+#
+# Deliberately does NOT use step-security/harden-runner: this workflow runs in
+# the caller's context and may be consumed by private repos where third-party
+# CI telemetry is not acceptable. Egress: github.com, ghcr.io and
+# pkg-containers.githubusercontent.com (the image), PyPI (the map's jsonschema).
+
+on:
+  workflow_call:
+    inputs:
+      packages:
+        description: 'Comma-separated package directories relative to working-directory; empty takes changed files whose verify.yml entry carries the gobra rung'
+        default: ''
+        type: string
+      working-directory:
+        description: 'Go module root (go.mod)'
+        default: '.'
+        type: string
+      map-path:
+        description: 'verify.yml in the repository'
+        default: 'verify.yml'
+        type: string
+      gobra-image:
+        description: 'Pinned by digest in the approved actions registry'
+        default: 'ghcr.io/viperproject/gobra@sha256:d9dc17cdb3725818943a6224872628610e130c349e059ad393ef4f88878cca19'
+        type: string
+      fail-on-unsupported:
+        description: 'Block when a mapped package uses Go that Gobra cannot parse or load'
+        default: true
+        type: boolean
+      timeout-minutes:
+        description: 'Wall clock per package'
+        default: 20
+        type: number
+      verify-timeout-minutes:
+        description: 'Wall clock for all packages; packages not reached block. Kept below the 60-minute job timeout so the brief still says what happened'
+        default: 45
+        type: number
+      runs-on:
+        description: >-
+          Runner label. Default: Blacksmith x64. Use ubuntu-latest in repos
+          without the Blacksmith GitHub App (otherwise the job waits for a
+          runner until GitHub cancels it).
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      actions-ref:
+        description: >-
+          Ref or commit SHA of sparkgeo/github-actions to load the composites
+          from. Pin this to the SAME SHA you pinned verify-gobra.yml to, so the
+          whole workflow is immutable.
+        default: 'main'
+        type: string
+    outputs:
+      gobra:
+        description: '0 when every package verified, 1 otherwise; empty when no package was in scope'
+        value: ${{ jobs.gobra.outputs.gobra }}
+      blocking:
+        description: 'Blocking findings; the Gate step fails the run on these'
+        value: ${{ jobs.gobra.outputs.blocking }}
+
+# The gobra job processes the PR's sources, so its token is lowered to
+# contents: read. The report job declares no permissions block and inherits the
+# caller's grant (contents: read and pull-requests: write for the comment).
+jobs:
+  gobra:
+    name: Verify Gobra
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      gobra: ${{ steps.gobra.outputs.gobra }}
+      blocking: ${{ steps.gobra.outputs.blocking }}
+    steps:
+      - name: Checkout repository under test
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+          fetch-depth: 0  # the base must be reachable for the changed-files diff
+          # Own copy of the objects: the composite checkout below may share the
+          # Blacksmith git mirror and leave this history unreadable.
+          dissociate: true
+
+      # Load the composite actions at the caller-pinned ref into a fixed path,
+      # then invoke them locally. Keeps the action reference immutable (no
+      # mutable cross-repo @main) while honouring the repo's SHA-pin policy.
+      - name: Checkout verify composites
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          # Sparse: the composites and the map schema only, so this repo's
+          # fixtures never join the caller's tree.
+          sparse-checkout: |
+            .github/actions/verify-map
+            .github/actions/gobra
+            policies/verification
+          persist-credentials: false
+
+      - id: map
+        if: inputs.packages == ''
+        uses: ./.sparkgeo-github-actions/.github/actions/verify-map
+        with:
+          map-path: ${{ inputs.map-path }}
+          output-path: ${{ runner.temp }}/verify-map.json
+
+      # Viper caches verified methods by content; a hit skips them. Outside the
+      # checked-out tree (the composite mounts it apart), so a committed
+      # .gobra/cache.json is never read.
+      - name: Restore Viper cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/gobra-cache
+          # the image is in the key, so an upgraded verifier never reuses an older one's results
+          key: gobra-${{ inputs.gobra-image }}-${{ hashFiles(format('{0}/**/*.go', inputs.working-directory)) }}
+          restore-keys: gobra-${{ inputs.gobra-image }}-
+
+      - id: gobra
+        uses: ./.sparkgeo-github-actions/.github/actions/gobra
+        with:
+          working-directory: ${{ inputs.working-directory }}
+          packages: ${{ inputs.packages }}
+          map-json: ${{ inputs.packages == '' && format('{0}/verify-map.json', runner.temp) || '' }}
+          gobra-image: ${{ inputs.gobra-image }}
+          package-timeout-minutes: ${{ inputs.timeout-minutes }}
+          verify-timeout-minutes: ${{ inputs.verify-timeout-minutes }}
+          cache-dir: ${{ runner.temp }}/gobra-cache
+          fail-on-unsupported: ${{ inputs.fail-on-unsupported }}
+          output-dir: ${{ runner.temp }}/verify-gobra
+          gate: 'false'
+
+      # Default branch only: a pull request's results must not seed other runs.
+      - name: Save Viper cache
+        if: always() && github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/gobra-cache
+          key: gobra-${{ inputs.gobra-image }}-${{ hashFiles(format('{0}/**/*.go', inputs.working-directory)) }}-${{ github.run_id }}
+
+      - name: Keep the raw artefacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: verify-gobra-${{ github.event.pull_request.number || github.run_id }}
+          path: ${{ runner.temp }}/verify-gobra
+          retention-days: 30
+
+  report:
+    name: Verify Gobra report
+    needs: gobra
+    if: always()
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 10
+    steps:
+      - name: Download the artefacts
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: verify-gobra-${{ github.event.pull_request.number || github.run_id }}
+          path: verify
+
+      # One comment per PR, found by its marker among this token's own comments
+      # and edited in place, so another workflow's bot comment is never
+      # overwritten.
+      - name: Post the brief
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BRIEF: verify/verify-brief.md
+        run: |
+          set -euo pipefail
+          [ -f "${BRIEF}" ] || exit 0
+          marker="$(head -n 1 "${BRIEF}")"
+          body="$(jq -n --rawfile r "${BRIEF}" '{body: $r}')"
+          post() {
+            local existing
+            existing="$(gh api --paginate "repos/${REPO}/issues/${PR}/comments" \
+              --jq '.[] | select(.user.login == "github-actions[bot]") | [.id, (.body | split("\n") | .[0])] | @tsv' \
+              | awk -F '\t' -v m="${marker}" '$2 == m && !f { print $1; f = 1 }')" || return 1
+            if [ -n "${existing}" ]; then
+              echo "${body}" | gh api -X PATCH "repos/${REPO}/issues/comments/${existing}" --input - > /dev/null
+            else
+              echo "${body}" | gh api -X POST "repos/${REPO}/issues/${PR}/comments" --input - > /dev/null
+            fi
+          }
+          post || echo "::warning title=verify-gobra::could not post the brief (the caller must grant pull-requests: write); it is in the job summary and the artefact"
+
+      # Last, after the brief is posted, so a red build always arrives with its
+      # explanation attached to the PR.
+      - name: Gate
+        env:
+          GATE: verify/gate.json
+        run: |
+          [ -f "${GATE}" ] || { echo "::error title=verify-gobra::no gate.json; the verify job did not finish"; exit 1; }
+          jq -r '.warn[] | "  warn: " + .' "${GATE}"
+          jq -r '.fail[] | "  FAIL: " + .' "${GATE}"
+          jq -e '.fail | length == 0' "${GATE}" > /dev/null

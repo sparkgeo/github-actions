@@ -1,0 +1,92 @@
+name: "Cosign Sign / Verify"
+description: |
+  Signs or verifies a container image with cosign using Sigstore keyless
+  signing. The signing identity comes from the job's GitHub Actions OIDC
+  token, so there is no key to store or rotate; the signature is
+  stored in the registry next to the image and recorded in the Rekor
+  transparency log.
+
+    mode: sign    -> cosign sign --yes <image>
+    mode: verify  -> cosign verify --certificate-identity-regexp <regexp>
+                                   --certificate-oidc-issuer <issuer>
+                                   --certificate-github-workflow-repository <repo>
+                                   [--certificate-github-workflow-ref <ref>] <image>
+
+  The certificate identity is the workflow file that ran cosign. When that is
+  a reusable workflow (container-sign.yml), the identity is the reusable
+  workflow, not the caller, so verify also binds the repository (and
+  optionally the ref) the signing run came from.
+
+  The image must be a digest reference (registry/repo@sha256:...); tags are
+  rejected because a tag can be re-pointed after signing. Registry
+  credentials come from the calling job (docker login before this step).
+
+  Installs a pinned cosign binary checked against a recorded sha256 (not the
+  release's own checksum file). x64 runners only.
+
+  Required permissions on calling job: id-token: write (sign), plus
+  packages: write (sign) or packages: read (verify) for GHCR images.
+inputs:
+  version:
+    # shortcut: Dependabot does not bump these two; to upgrade, take the sha256
+    # of cosign-linux-amd64 from the release's signed checksums and change both.
+    description: "cosign version to install (no leading 'v'). Change version-sha256 with it."
+    default: "3.1.6"
+  version-sha256:
+    description: "sha256 of cosign-linux-amd64 for that version. The default matches the default version."
+    default: "318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6"
+  mode:
+    description: "sign or verify."
+    required: true
+  image:
+    description: "Image digest reference, e.g. ghcr.io/org/image@sha256:..."
+    required: true
+  certificate-identity-regexp:
+    description: "verify only: regexp the signer's certificate identity (the signing workflow URI) must match."
+    default: ""
+  certificate-oidc-issuer:
+    description: "verify only: OIDC issuer that must have issued the signing certificate."
+    default: "https://token.actions.githubusercontent.com"
+  certificate-github-workflow-repository:
+    description: "verify only, required: owner/repo the signing workflow run belonged to (the caller's repository, also when it signed through container-sign.yml)."
+    default: ""
+  certificate-github-workflow-ref:
+    description: "verify only: git ref the signing run was based on, e.g. refs/heads/main. Empty skips the ref check."
+    default: ""
+outputs:
+  identity:
+    description: "verify only: the certificate identity that signed the image. Empty for Sigstore bundle-format signatures (the cosign v3 default), where cosign does not report the subject; the identity regexp is enforced either way."
+    value: ${{ steps.run.outputs.identity }}
+runs:
+  using: "composite"
+  steps:
+    - name: Install cosign
+      shell: bash
+      env:
+        COSIGN_VERSION: ${{ inputs.version }}
+        COSIGN_SHA256: ${{ inputs.version-sha256 }}
+      run: |
+        set -euo pipefail
+        if [ "${RUNNER_ARCH}" != X64 ]; then
+          echo "::error title=cosign::x64 runners only (RUNNER_ARCH ${RUNNER_ARCH})"; exit 1
+        fi
+        TMP="$(mktemp -d)"
+        curl -sSfL --retry 3 -o "${TMP}/cosign-linux-amd64" \
+          "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign-linux-amd64"
+        # Recorded sha256, not the release's checksum file (same host, same trust).
+        echo "${COSIGN_SHA256}  ${TMP}/cosign-linux-amd64" | sha256sum -c -
+        # Install to RUNNER_TEMP and invoke by absolute path; avoids GITHUB_PATH.
+        install "${TMP}/cosign-linux-amd64" "${RUNNER_TEMP}/cosign"
+
+    - name: Run cosign
+      id: run
+      shell: bash
+      env:
+        COSIGN: ${{ runner.temp }}/cosign
+        MODE: ${{ inputs.mode }}
+        IMAGE: ${{ inputs.image }}
+        IDENTITY_REGEXP: ${{ inputs.certificate-identity-regexp }}
+        OIDC_ISSUER: ${{ inputs.certificate-oidc-issuer }}
+        CERT_REPOSITORY: ${{ inputs.certificate-github-workflow-repository }}
+        CERT_REF: ${{ inputs.certificate-github-workflow-ref }}
+      run: bash "${GITHUB_ACTION_PATH}/cosign.sh"
