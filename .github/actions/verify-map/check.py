@@ -8,8 +8,8 @@ Usage: check.py --changed changed.txt [--map verify.yml] [--schema verify.schema
 
 Runs in a virtualenv with PyYAML and jsonschema (requirements.txt). With no
 verify.yml the HIGH_RISK_GLOBS fallback applies: every matching changed path is
-high risk with no rung (adoption needs no config on day one). The list below is
-the source in this repository (the plan's verify-brief.yml has the same list);
+high risk with no rung (adoption needs no config on day one). The list in
+riskglobs.py is the source in this repository (the plan's verify-brief.yml has the same list);
 docs/verification.md quotes it and tests/verify-map/run.sh checks they match.
 Writes verify-map.json (keys in docs/verification.md section 6) for the
 verify-*.yml workflows: per changed file its risk, rungs and tool, plus the
@@ -21,7 +21,6 @@ changed high-risk path with no rung when --strict-high-risk.
 """
 
 import argparse
-import functools
 import json
 import os
 import re
@@ -30,9 +29,10 @@ import sys
 import yaml
 from jsonschema import Draft202012Validator
 
-HIGH_RISK_GLOBS = ("**/auth/** **/permissions/** **/billing/** **/payment*/** **/pricing/** **/crypto/** **/*secret* **/*token* "
-                   "**/geometry/** **/geom/** **/crs/** **/projection*/** **/transform*/** **/tiles/** **/tile*/** **/index*/** "
-                   "**/h3/** **/s2/** **/quadkey*")
+# -I leaves the script directory off sys.path
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from riskglobs import HIGH_RISK_GLOBS, glob_match  # noqa: E402
+
 EXT_TOOL = {".py": "python", ".go": "go", ".ts": "ts", ".tsx": "ts", ".js": "ts", ".jsx": "ts", ".mjs": "ts",
             ".dfy": "dafny", ".tla": "tla", ".als": "alloy", ".lean": "lean", ".rs": "rust"}
 
@@ -45,37 +45,6 @@ def esc(text):
 def cell(text):
     """One markdown table cell: no pipe or backtick breaks the summary table."""
     return " ".join(str(text).split()).replace("|", "\\|").replace("`", "'")
-
-
-@functools.lru_cache(maxsize=None)
-def glob_regex(pattern):
-    """Gitignore-style glob to a regex: `**/` spans zero or more directories,
-    `**` anything, `*` and `?` stay inside one segment. A leading `/` anchors
-    at the repo root and a trailing `/` is dropped. A pattern without a slash
-    matches at any depth; `dir/**` also matches `dir` itself."""
-    anchored = pattern.startswith("/")
-    pattern = pattern.strip("/")
-    out, i = "", 0
-    while i < len(pattern):
-        if pattern.startswith("**/", i):
-            out += "(?:.*/)?"; i += 3; continue
-        if pattern.startswith("**", i):
-            out += ".*"; i += 2; continue
-        c = pattern[i]
-        out += "[^/]*" if c == "*" else "[^/]" if c == "?" else re.escape(c)
-        i += 1
-    if "/" not in pattern and not anchored:
-        out = "(?:.*/)?" + out
-    if pattern.endswith("/**"):
-        out = "(?:" + out + "|" + re.escape(pattern[:-3]) + ")"
-    return re.compile(out)
-
-
-def glob_match(path, pattern):
-    """True when the pattern matches the path or one of its parent
-    directories, as in .gitignore: `src/tiles` covers `src/tiles/a.py`."""
-    rx, parts = glob_regex(pattern), path.split("/")
-    return any(rx.fullmatch("/".join(parts[:n])) for n in range(len(parts), 0, -1))
 
 
 def section(body, heading="## Verification"):
