@@ -2723,6 +2723,120 @@ jobs:
         run: |
           [ "${OUT}" = "0/0" ] || { echo "::error title=container-lint::finding/unpinned '${OUT}' (want 0/0)"; exit 1; }
 
+  # k6 (#74): summary fixtures, then the composite against a local static
+  # server (no egress), once passing and once with an impossible p95 threshold
+  # that must fail.
+  k6:
+    name: k6
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Summary fixtures
+        run: tests/k6/run.sh
+
+      - name: Start a local target
+        run: |
+          mkdir -p "${RUNNER_TEMP}/www" && echo ok > "${RUNNER_TEMP}/www/index.html"
+          ( cd "${RUNNER_TEMP}/www" && python3 -m http.server 18080 --bind 127.0.0.1 > /dev/null 2>&1 & )
+          curl -sSf --retry 10 --retry-all-errors --retry-delay 1 http://127.0.0.1:18080/ > /dev/null
+
+      - name: Composite, thresholds pass
+        id: pass
+        uses: ./.github/actions/k6
+        with:
+          script: tests/k6/fixtures/smoke.js
+          target-url: http://127.0.0.1:18080
+          vus: 2
+          duration: 3s
+
+      - name: Composite, threshold crossed
+        id: crossed
+        continue-on-error: true
+        uses: ./.github/actions/k6
+        with:
+          script: tests/k6/fixtures/smoke.js
+          target-url: http://127.0.0.1:18080
+          vus: 2
+          duration: 3s
+          extra-args: --env P95_MS=0.001
+          summary-file: ${{ runner.temp }}/k6-fail.json
+
+      - name: Composite, missing script (must fail before k6 runs)
+        id: missing
+        continue-on-error: true
+        uses: ./.github/actions/k6
+        with:
+          script: tests/k6/fixtures/does-not-exist.js
+          target-url: http://127.0.0.1:18080
+
+      - name: Outcomes
+        env:
+          MISSING: ${{ steps.missing.outcome }}
+          MISSING_FAILED: ${{ steps.missing.outputs.thresholds-failed }}
+          PASS_FAILED: ${{ steps.pass.outputs.thresholds-failed }}
+          PASS_REQUESTS: ${{ steps.pass.outputs.requests }}
+          PASS_FILE: ${{ steps.pass.outputs.summary-file }}
+          CROSSED: ${{ steps.crossed.outcome }}
+          CROSSED_FAILED: ${{ steps.crossed.outputs.thresholds-failed }}
+        run: |
+          if [ "${MISSING}" != "failure" ] || [ -n "${MISSING_FAILED}" ]; then
+            echo "::error title=k6::missing script: outcome '${MISSING}', thresholds-failed '${MISSING_FAILED}'"; exit 1
+          fi
+          [ "${PASS_FAILED}" = "0" ] || { echo "::error title=k6::passing run reported ${PASS_FAILED} crossed thresholds"; exit 1; }
+          [ "${PASS_REQUESTS}" -gt 0 ] || { echo "::error title=k6::passing run made no requests"; exit 1; }
+          # summary-file left empty: the default path is used and reported.
+          if [ "${PASS_FILE}" != "${RUNNER_TEMP}/k6-summary.json" ] || [ ! -s "${PASS_FILE}" ]; then
+            echo "::error title=k6::summary-file output '${PASS_FILE}'"; exit 1
+          fi
+          [ "${CROSSED}" = "failure" ] || { echo "::error title=k6::crossed-threshold run did not fail"; exit 1; }
+          [ "${CROSSED_FAILED}" = "1" ] || { echo "::error title=k6::expected 1 crossed threshold, got ${CROSSED_FAILED}"; exit 1; }
+
+  # Dogfood load-test.yml. Its job runs on another runner, so the local target
+  # above is out of reach; refused.js makes one request to a closed port,
+  # which still fills every output, and checks the wiring (checkout,
+  # composite at actions-ref, outputs).
+  load-test-workflow:
+    name: Load Test (workflow)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/load-test.yml
+    with:
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      script: tests/k6/fixtures/refused.js
+      target-url: http://127.0.0.1:9
+      # vus and duration left empty: the script's options apply (1 iteration).
+      timeout-minutes: 10
+
+  load-test-workflow-verify:
+    name: Load Test (workflow outputs)
+    needs: load-test-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Workflow outputs
+        env:
+          P95: ${{ needs.load-test-workflow.outputs.p95-ms }}
+          ERRORS: ${{ needs.load-test-workflow.outputs.error-rate }}
+          REQUESTS: ${{ needs.load-test-workflow.outputs.requests }}
+          THRESHOLDS: ${{ needs.load-test-workflow.outputs.thresholds-failed }}/${{ needs.load-test-workflow.outputs.thresholds-total }}
+        run: |
+          # One refused request: p95 0.0, every request failed, the
+          # iterations threshold is declared and passes.
+          OUT="${P95}|${ERRORS}|${REQUESTS}|${THRESHOLDS}"
+          [ "${OUT}" = "0.0|100.0|1|0/1" ] || { echo "::error title=k6::outputs '${OUT}' (want '0.0|100.0|1|0/1')"; exit 1; }
+
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
   # is its exit code, which needs continue-on-error + if:always; those are
