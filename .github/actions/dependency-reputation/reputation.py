@@ -36,14 +36,20 @@ import os
 import re
 import subprocess
 import sys
+import threading
+import time
 import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
 API = "https://api.deps.dev/v3"
+CACHE_TTL_SECONDS = 24 * 3600  # a MAL-* advisory published after the first lookup shows up within a day
+RETRIES = 3
+WORKERS = 8  # parallel deps.dev lookups: a regenerated lockfile adds hundreds of packages
 TITLE = "dependency-reputation"
 CHECKS = ("Maintained", "Dangerous-Workflow", "Binary-Artifacts", "Signed-Releases")  # deps.dev carries no Vulnerabilities check
 SYSTEMS = {"npm": "NPM", "pypi": "PYPI", "go": "GO", "cargo": "CARGO"}
@@ -58,12 +64,27 @@ LOCKFILES = [
 ]
 
 
+def esc(value):
+    """Workflow-command message: names and paths come from the PR, so no raw newline may start a command."""
+    return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def esc_prop(value):
+    """Workflow-command property (file=...): also escape the separators."""
+    return esc(value).replace(":", "%3A").replace(",", "%2C")
+
+
+def cell(value):
+    """Markdown table cell: lockfile content must not end the code span or the row."""
+    return str(value).replace("`", "'").replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+
+
 def warn(msg):
-    print(f"::warning title={TITLE}::{msg}")
+    print(f"::warning title={TITLE}::{esc(msg)}")
 
 
 def usage_error(msg):
-    print(f"::error title={TITLE}::{msg}")
+    print(f"::error title={TITLE}::{esc(msg)}")
     return 2
 
 
@@ -76,15 +97,18 @@ def parse_ts(value):
         return None
 
 
-# --- lockfile parsers: text -> {name: version} ------------------------------
+# --- lockfile parsers: text -> {(name, version)} ---------------------------
+# A set of pairs, not a dict: a lockfile can hold one name at several versions
+# (npm nesting, go.sum), and an added version must not hide behind an old one.
 
 def parse_package_lock(text):
     data = json.loads(text)
-    out = {}
+    out = set()
     for key, pkg in data.get("packages", {}).items():
         if not key or pkg.get("link") or "version" not in pkg:
             continue
-        out[key.rsplit("node_modules/", 1)[-1]] = pkg["version"]
+        # an npm alias ("x": "npm:real@1") keeps its real name in "name"
+        out.add((pkg.get("name") or key.rsplit("node_modules/", 1)[-1], pkg["version"]))
     return out
 
 
@@ -92,52 +116,53 @@ PNPM = re.compile(r"^  '?/?((?:@[^/\s'@]+/)?[^@/\s']+)@([^'\s(:]+)")
 
 
 def parse_pnpm_lock(text):
-    out, in_packages = {}, False
+    out, in_packages = set(), False
     for line in text.splitlines():
         if re.match(r"^\w", line):
             in_packages = line.startswith("packages:")
             continue
         m = PNPM.match(line) if in_packages else None
         if m:
-            out[m.group(1)] = m.group(2)
+            out.add((m.group(1), m.group(2)))
     return out
 
 
 YARN_HEADER = re.compile(r'^"?((?:@[^/@"\s,]+/)?[^@"\s,]+)@')
+YARN_ALIAS = re.compile(r'^"?(?:@[^/@"\s,]+/)?[^@"\s,]+@npm:((?:@[^/@"\s,]+/)?[^@"\s,]+)@')  # x@npm:real@1
 YARN_VERSION = re.compile(r'^\s+version:?\s+"?([^"\s]+)')
 
 
 def parse_yarn_lock(text):
-    out, name = {}, None
+    out, name = set(), None
     for line in text.splitlines():
         if line and not line[0].isspace() and not line.startswith("#"):
-            m = YARN_HEADER.match(line)
+            m = YARN_ALIAS.match(line) or YARN_HEADER.match(line)
             name = m.group(1) if m else None
             continue
         m = YARN_VERSION.match(line)
         if m and name:
-            out[name] = m.group(1)
+            out.add((name, m.group(1)))
             name = None
     return out
 
 
-REQ = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*==\s*([^\s;#\\]+)")
+REQ = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*==\s*([^\s;#\\]+)")  # pkg[extra]==1.0 too
 
 
 def parse_requirements(text):
-    out = {}
+    out = set()
     for line in text.splitlines():
         m = REQ.match(line)
         if m:
-            out[m.group(1).lower().replace("_", "-")] = m.group(2)
+            out.add((m.group(1).lower().replace("_", "-"), m.group(2)))
     return out
 
 
 def parse_toml_packages(text):
-    out = {}
+    out = set()
     for pkg in tomllib.loads(text).get("package", []):
         if "name" in pkg and "version" in pkg:
-            out[pkg["name"]] = pkg["version"]
+            out.add((pkg["name"], pkg["version"]))
     return out
 
 
@@ -145,11 +170,11 @@ GOSUM = re.compile(r"^(\S+) (v\S+?) h1:")
 
 
 def parse_go_sum(text):
-    out = {}
+    out = set()
     for line in text.splitlines():
         m = GOSUM.match(line)
         if m and not m.group(2).endswith("/go.mod"):
-            out[m.group(1)] = m.group(2)
+            out.add((m.group(1), m.group(2)))
     return out
 
 
@@ -195,7 +220,7 @@ def direct_names(lockfile, text_at_head):
                     for k in (data.get(sec) or {})}
         if eco == "pypi":
             if base.endswith(".txt"):
-                return set(parse_requirements(text_at_head))  # a requirements file is what someone asked for
+                return {n for n, _ in parse_requirements(text_at_head)}  # a requirements file is what someone asked for
             text = read("pyproject.toml")
             if text is None:
                 return None
@@ -251,7 +276,8 @@ def excluded(path, patterns):
 
 def added_packages(base_sha, ecosystems, exclude):
     """[(ecosystem, name, version, file, line, direct)] for packages only on the head side."""
-    changed = git("diff", "--name-only", "--diff-filter=ACMR", base_sha, "HEAD").split()
+    base_sha = git("merge-base", base_sha, "HEAD").strip()  # only what HEAD changed, not what the base gained
+    changed = git("-c", "core.quotePath=false", "diff", "--name-only", "--diff-filter=ACMR", base_sha, "HEAD").splitlines()
     out = []
     for path in changed:
         base = os.path.basename(path)
@@ -266,16 +292,20 @@ def added_packages(base_sha, ecosystems, exclude):
             except subprocess.CalledProcessError:
                 base_text = ""
             head_pkgs = parse(head_text)
-            base_pkgs = parse(base_text) if base_text.strip() else {}
+            base_pkgs = parse(base_text) if base_text.strip() else set()
         except Exception as exc:  # malformed lockfile: report, keep going
             warn(f"{path}: cannot parse ({exc})")
             continue
+        if head_text.strip() and not head_pkgs:
+            warn(f"{path}: no packages found; lockfile format not supported, nothing checked")
         lines = head_text.splitlines()
-        declared = direct_names(path, head_text)
-        for name, version in sorted(head_pkgs.items()):
-            if base_pkgs.get(name) == version:
-                continue
-            line = next((i for i, l in enumerate(lines, 1) if name in l), 1)
+        # an empty set is a workspace root that declares nothing itself: treat every package as direct
+        declared = direct_names(path, head_text) or None
+        for name, version in sorted(head_pkgs - base_pkgs):
+            token = re.compile(r"(?<![A-Za-z0-9_.-])" + re.escape(name) + r"(?![A-Za-z0-9_-])")
+            hits = [i for i, l in enumerate(lines, 1) if token.search(l)]
+            # the version sits on the name's line or the next one (TOML, yarn)
+            line = next((i for i in hits if version in "\n".join(lines[i - 1:i + 1])), hits[0] if hits else 1)
             key = _pep503(name) if eco == "pypi" else name
             direct = True if declared is None else key in {(_pep503(d) if eco == "pypi" else d) for d in declared}
             out.append((eco, name, version, path, line, direct))
@@ -285,19 +315,27 @@ def added_packages(base_sha, ecosystems, exclude):
 # --- deps.dev client with a file cache --------------------------------------
 
 class DepsDev:
-    def __init__(self, cache_dir, offline):
+    def __init__(self, cache_dir, offline, api=API):
         self.cache_dir = Path(cache_dir)
         self.offline = offline
+        self.api = api
+        self.projects = {}  # one project lookup per source repo per run
 
     def _get(self, url):
         req = urllib.request.Request(url, headers={"User-Agent": "sparkgeo-github-actions dependency-reputation"})
-        try:
-            with urllib.request.urlopen(req, timeout=30) as r:
-                return json.load(r)
-        except urllib.error.HTTPError as exc:
-            if exc.code == 404:
-                return None
-            raise
+        for attempt in range(RETRIES):
+            try:
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    return json.load(r)
+            except urllib.error.HTTPError as exc:
+                if exc.code == 404:
+                    return None
+                if exc.code != 429 and exc.code < 500 or attempt == RETRIES - 1:
+                    raise
+            except urllib.error.URLError:
+                if attempt == RETRIES - 1:
+                    raise
+            time.sleep(2 ** attempt)
 
     def lookup(self, system, name, version):
         """{version, project, latest_published_at} or {missing: true} or None when offline and uncached."""
@@ -307,26 +345,36 @@ class DepsDev:
         path = self.cache_dir / system / f"{q(name, safe='')}@{q(version, safe='')}.json"
         if not path.resolve().is_relative_to(self.cache_dir.resolve()):
             return None
-        if path.is_file():
-            with open(path) as f:
-                return json.load(f)
+        fresh = path.is_file() and (self.offline or time.time() - path.stat().st_mtime < CACHE_TTL_SECONDS)
+        if fresh:
+            try:
+                with open(path) as f:
+                    return json.load(f)
+            except ValueError:  # half-written or corrupt entry: fetch again
+                if self.offline:
+                    return None
         if self.offline:
             return None
-        ver = self._get(f"{API}/systems/{system}/packages/{q(name, safe='')}/versions/{q(version, safe='')}")
+        ver = self._get(f"{self.api}/systems/{system}/packages/{q(name, safe='')}/versions/{q(version, safe='')}")
         if ver is None:
             data = {"missing": True}
         else:
             project = None
             for rel in ver.get("relatedProjects", []):
                 if rel.get("relationType") == "SOURCE_REPO":
-                    project = self._get(f"{API}/projects/{q(rel['projectKey']['id'], safe='')}")
+                    pid = rel["projectKey"]["id"]
+                    if pid not in self.projects:
+                        self.projects[pid] = self._get(f"{self.api}/projects/{q(pid, safe='')}")
+                    project = self.projects[pid]
                     break
-            pkg = self._get(f"{API}/systems/{system}/packages/{q(name, safe='')}") or {}
+            pkg = self._get(f"{self.api}/systems/{system}/packages/{q(name, safe='')}") or {}
             dates = [v.get("publishedAt") for v in pkg.get("versions", []) if v.get("publishedAt")]
             data = {"version": ver, "project": project, "latest_published_at": max(dates) if dates else None}
         path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "w") as f:
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}")
+        with open(tmp, "w") as f:
             json.dump(data, f)
+        os.replace(tmp, path)  # atomic: a parallel lookup or a killed run never leaves half a file
         return data
 
 
@@ -335,6 +383,10 @@ def assess(entry, data, args, now):
     flags, blocking = [], False
     if data is None:
         flags.append("uncached")
+    elif data.get("error"):
+        # No answer means MAL-* cannot be ruled out: fail closed when that gate is on.
+        flags.append("lookup-failed")
+        blocking |= args.fail_on_malicious
     elif data.get("missing"):
         flags.append("unknown")
     else:
@@ -388,8 +440,8 @@ def write_report(path, packages, args):
             flags = ", ".join(("**blocking**: " if p["blocking"] else "") + f for f in p["flags"]) if p["flags"] else "ok"
             repo = p["repository"] or ""
             finding = "Medium: replace or fork" if p["severity"] == "medium" else ""
-            lines.append(f"| `{p['name']}` | {p['version']} | {'yes' if p['direct'] else 'no'} | {'' if p['score'] is None else p['score']} | {checks} "
-                         f"| {last} | {adv} | {flags} | {finding} | {repo} |")
+            lines.append(f"| `{cell(p['name'])}` | {cell(p['version'])} | {'yes' if p['direct'] else 'no'} | {'' if p['score'] is None else p['score']} | {checks} "
+                         f"| {cell(last)} | {cell(adv)} | {cell(flags)} | {finding} | {cell(repo)} |")
     lines.append("")
     lines.append(f"Gates: fail-on-malicious `{str(args.fail_on_malicious).lower()}`, min-scorecard `{args.min_scorecard}`, "
                  f"max-age-days `{args.max_age_days}`, fail-on-unmaintained `{str(args.fail_on_unmaintained).lower()}`. "
@@ -413,6 +465,7 @@ def main():
                     help="comma-separated globs of lockfile paths to ignore")
     ap.add_argument("--cache-dir", default="deps-dev-cache")
     ap.add_argument("--offline", action="store_true")
+    ap.add_argument("--api-url", default=API, help=argparse.SUPPRESS)  # tests point this at a dead port
     ap.add_argument("--now", help="override the clock (ISO 8601 Z), for tests")
     ap.add_argument("--output", required=True)
     ap.add_argument("--report", required=True)
@@ -430,19 +483,25 @@ def main():
     if not args.base_sha:
         print(f"::notice title={TITLE}::no base commit given (not a pull request?); nothing to diff")
     else:
-        client = DepsDev(args.cache_dir, args.offline)
+        client = DepsDev(args.cache_dir, args.offline, args.api_url)
         exclude = [x.strip() for x in args.exclude.split(",") if x.strip()]
-        for eco, name, version, path, line, direct in added_packages(args.base_sha, ecosystems, exclude):
-            system = SYSTEMS[eco]
-            entry = {"system": system, "name": name, "version": version, "file": path, "line": line,
+        added = added_packages(args.base_sha, ecosystems, exclude)
+
+        def fetch(item):
+            eco, name, version = item[:3]
+            try:
+                return client.lookup(SYSTEMS[eco], name, version)
+            except (urllib.error.URLError, OSError, ValueError) as exc:
+                warn(f"deps.dev lookup failed for {name}@{version}: {exc}")
+                return {"error": str(exc)}
+
+        with ThreadPoolExecutor(WORKERS) as pool:
+            results = list(pool.map(fetch, added))
+        for (eco, name, version, path, line, direct), data in zip(added, results):
+            entry = {"system": SYSTEMS[eco], "name": name, "version": version, "file": path, "line": line,
                      "direct": direct, "severity": None, "finding": None,
                      "repository": None, "score": None, "checks": {}, "advisories": [], "malicious": False,
                      "published_at": None, "last_release": None}
-            try:
-                data = client.lookup(system, name, version)
-            except (urllib.error.URLError, OSError) as exc:
-                warn(f"deps.dev lookup failed for {name}@{version}: {exc}")
-                data = None
             assess(entry, data, args, now)
             packages.append(entry)
 
@@ -453,9 +512,9 @@ def main():
         quiet = set(p["flags"]) <= {"stale", "unmaintained"} and not p["direct"]
         level = "error" if p["blocking"] else "notice" if quiet else "warning"
         title = TITLE + (" (Medium)" if p["severity"] == "medium" else "")
-        print(f"::{level} file={p['file']},line={p['line']},title={title}::{p['name']}@{p['version']} "
-              f"{', '.join(p['flags'])}" + (f" (score {p['score']})" if p["score"] is not None else "")
-              + (f"; {p['finding']}" if p["finding"] else "") + ("" if p["direct"] else "; transitive"))
+        print(f"::{level} file={esc_prop(p['file'])},line={p['line']},title={title}::" + esc(
+              f"{p['name']}@{p['version']} {', '.join(p['flags'])}" + (f" (score {p['score']})" if p["score"] is not None else "")
+              + (f"; {p['finding']}" if p["finding"] else "") + ("" if p["direct"] else "; transitive")))
 
     blocking = sum(1 for p in packages if p["blocking"])
     medium = sum(1 for p in packages if p["severity"] == "medium")

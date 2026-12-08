@@ -26,7 +26,7 @@ on:
         default: false
         type: boolean
       fail-on-malicious:
-        description: 'Fail when OSV lists a MAL-* advisory for the added version'
+        description: 'Fail when OSV lists a MAL-* advisory for the added version, or when the lookup fails'
         default: true
         type: boolean
       ecosystems:
@@ -48,6 +48,13 @@ on:
           to, so the whole workflow is immutable.
         default: 'main'
         type: string
+      runs-on:
+        description: >-
+          Runner label. Default: Blacksmith x64. Use ubuntu-latest in repos
+          without the Blacksmith GitHub App (otherwise the job waits for a
+          runner until GitHub cancels it).
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
     outputs:
       added-count:
         description: 'Packages added or changed in the diff'
@@ -65,26 +72,35 @@ on:
 jobs:
   reputation:
     name: Dependency Reputation
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 15
+    # One run per PR at a time, so two runs never both post the comment.
+    concurrency:
+      group: dependency-reputation-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
     outputs:
       added-count: ${{ steps.rep.outputs.added-count }}
       blocking-count: ${{ steps.rep.outputs.blocking-count }}
       medium-count: ${{ steps.rep.outputs.medium-count }}
     steps:
       - name: Checkout repository under test
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
+          fetch-depth: 0  # the lockfile diff reads the merge base with the base branch
+          # The second checkout below shares the Blacksmith git mirror; keep this one's objects its own.
+          dissociate: true
 
       # Load the composite action at the caller-pinned ref into a fixed path,
-      # then invoke it locally. Keeps the action reference immutable (no
-      # mutable cross-repo @main) while honouring the repo's SHA-pin policy.
+      # then invoke it locally. The reference is immutable only when the
+      # caller passes actions-ref as a SHA; the default 'main' floats (#282).
       - name: Checkout sparkgeo composite actions
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           repository: sparkgeo/github-actions
           ref: ${{ inputs.actions-ref }}
           path: .sparkgeo-github-actions
+          sparse-checkout: .github/actions
           persist-credentials: false
 
       - name: Check added dependencies
@@ -102,15 +118,18 @@ jobs:
 
       - name: Upload findings
         if: always() && steps.rep.outputs.report-path != ''
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: dependency-reputation
           path: ${{ runner.temp }}/dependency-reputation/
           if-no-files-found: ignore
 
-      # One comment per PR, found by its marker and edited in place. Fork PRs
-      # get a read-only token and are skipped.
+      # One comment per PR, found by its marker on a github-actions[bot]
+      # comment and edited in place. Fork PRs get a read-only token and are
+      # skipped. A comment error (a caller that did not grant
+      # pull-requests: write) must not fail the run.
       - name: Update PR comment
+        continue-on-error: true
         if: >-
           always() && inputs.comment && github.event_name == 'pull_request'
           && github.event.pull_request.head.repo.full_name == github.repository
@@ -123,8 +142,10 @@ jobs:
           ADDED: ${{ steps.rep.outputs.added-count }}
         run: |
           set -euo pipefail
+          # --jq runs once per page: keep the first id of all pages.
           existing="$(gh api --paginate "repos/${REPO}/issues/${PR}/comments" \
-            --jq '[.[] | select(.body | startswith("<!-- dependency-reputation -->")) | .id] | first // empty')"
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- dependency-reputation -->"))) | .id')"
+          existing="${existing%%$'\n'*}"
           if [ -z "${existing}" ] && [ "${ADDED}" = "0" ]; then
             echo "no added dependencies and no earlier comment; nothing to post"
             exit 0

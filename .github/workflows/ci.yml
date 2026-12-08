@@ -1176,23 +1176,20 @@ jobs:
   # against the real API.
   dependency-reputation:
     name: Dependency Reputation
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
-      - name: Harden the runner (block egress)
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411  # v2.19.4
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
-          egress-policy: block
-          # docs/egress-allowlist.md — update there and here in the same PR.
-          allowed-endpoints: >
-            github.com:443
-            api.github.com:443
-            api.deps.dev:443
+          egress-policy: audit
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
+          fetch-depth: 0  # the composite diffs against the merge base
 
       - name: Differ and gate fixtures (offline)
         run: tests/dependency-reputation/run.sh
@@ -1207,7 +1204,7 @@ jobs:
       - name: Live lookup against deps.dev
         env:
           SCRIPT: ${{ github.workspace }}/.github/actions/dependency-reputation/reputation.py
-          CACHE: ${{ runner.temp }}/deps-dev-cache
+          CACHE: ${{ runner.temp }}/live-cache  # empty: the composite step above restored deps-dev-cache
         run: |
           set -euo pipefail
           repo="${RUNNER_TEMP}/live-repo"

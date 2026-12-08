@@ -14,16 +14,22 @@ trap 'rm -rf "${TMP}"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 # Throwaway repo: base commit holds fixtures/base, head commit holds fixtures/head.
+# Lockfiles are committed as *.fixture so the dependency graph (Dependency
+# Review, License Scan) does not read their placeholder packages.
+put() {  # <fixture dir>: copy into the repo under the real names
+  local f
+  for f in "$1"/*.fixture; do cp "${f}" "${REPO}/$(basename "${f}" .fixture)"; done
+}
 REPO="${TMP}/repo"
 mkdir -p "${REPO}"
 git -C "${REPO}" init -q -b main
 git -C "${REPO}" config user.email t@example.com
 git -C "${REPO}" config user.name t
-cp "${FIX}"/base/* "${REPO}/"
+put "${FIX}/base"
 git -C "${REPO}" add -A && git -C "${REPO}" commit -q -m base
 BASE="$(git -C "${REPO}" rev-parse HEAD)"
 git -C "${REPO}" rm -q -r --cached . >/dev/null && rm -f "${REPO}"/*
-cp "${FIX}"/head/* "${REPO}/"
+put "${FIX}/head"
 git -C "${REPO}" add -A && git -C "${REPO}" commit -q -m head
 
 run() {  # <name> [args]; sets rc, writes $TMP/<name>/{findings.json,report.md,log,out}
@@ -191,5 +197,114 @@ echo "== usage errors exit 2"
 run badeco --base-sha "${BASE}" --ecosystems npm,maven
 [ "${rc}" -eq 2 ] || fail "bad ecosystem rc ${rc}"
 grep -q '^::error title=dependency-reputation::' "${TMP}/badeco/log" || fail "bad ecosystem annotation"
+
+# mini <dir> <file> <base content> <head content>: two-commit repo, sets MBASE
+mini() {
+  mkdir -p "$1"
+  git -C "$1" init -q -b main
+  git -C "$1" config user.email t@example.com
+  git -C "$1" config user.name t
+  printf '%s' "$3" > "$1/$2"
+  git -C "$1" add -A && git -C "$1" commit -q -m base
+  MBASE="$(git -C "$1" rev-parse HEAD)"
+  printf '%s' "$4" > "$1/$2"
+  git -C "$1" add -A && git -C "$1" commit -q -m head
+}
+# rep <dir> <name> [args]: run the script in <dir>; sets rc, writes $TMP/<name>.{json,md,log}
+rep() {
+  local dir="$1" name="$2"; shift 2
+  set +e
+  ( cd "${dir}" && python3 -I "${SCRIPT}" --now "${NOW}" --base-sha "${MBASE}" \
+      --output "${TMP}/${name}.json" --report "${TMP}/${name}.md" "$@" ) > "${TMP}/${name}.log" 2>&1
+  rc=$?
+  set -e
+}
+
+echo "== parsers: scoped yarn v1, yarn berry, pnpm v6 and v9, requirements extras, npm and yarn aliases"
+( cd "${HERE}/../../.github/actions/dependency-reputation" && python3 -I - ) <<'EOF' || fail "parser cases"
+import sys
+sys.path.insert(0, ".")
+import reputation as r
+cases = [
+    (r.parse_yarn_lock, '"@evil/pkg@^1.0.0", "@evil/pkg@^1.0.1":\n  version "1.0.1"\n', {("@evil/pkg", "1.0.1")}),
+    (r.parse_yarn_lock, '__metadata:\n  version: 8\n\n"@evil/berry@npm:^2.0.0":\n  version: 2.0.3\n\n"plain@npm:1.0.0, plain@npm:^1":\n  version: 1.0.0\n',
+     {("@evil/berry", "2.0.3"), ("plain", "1.0.0")}),
+    (r.parse_pnpm_lock, "lockfileVersion: '6.0'\npackages:\n  /@evil/six@1.2.3:\n    resolution: {integrity: x}\n  /plain6@4.5.6(react@18.0.0):\n    resolution: {integrity: y}\n",
+     {("@evil/six", "1.2.3"), ("plain6", "4.5.6")}),
+    (r.parse_pnpm_lock, "lockfileVersion: '9.0'\npackages:\n  '@evil/nine@3.0.0':\n    resolution: {integrity: x}\nsnapshots:\n  '@evil/nine@3.0.0':\n    dependencies: {}\n",
+     {("@evil/nine", "3.0.0")}),
+    (r.parse_package_lock, '{"packages": {"": {}, "node_modules/chalk": {"name": "evil-chalk", "version": "5.3.0"}, "node_modules/x": {"version": "1.0.0"}}}',
+     {("evil-chalk", "5.3.0"), ("x", "1.0.0")}),
+    (r.parse_yarn_lock, '"chalk@npm:evil-chalk@^5.3.0":\n  version "5.3.0"\n\n"@a/b@npm:@evil/c@1":\n  version "1.0.0"\n',
+     {("evil-chalk", "5.3.0"), ("@evil/c", "1.0.0")}),
+    (r.parse_requirements, "cli-kit[extra,more] == 0.1.0\nfoo==1 ; python_version>'3'\n", {("cli-kit", "0.1.0"), ("foo", "1")}),
+]
+for fn, text, want in cases:
+    got = fn(text)
+    assert got == want, (fn.__name__, got, want)
+EOF
+
+echo "== one name at two versions: the added version is checked, not hidden by the old one"
+mini "${TMP}/multi" Cargo.lock $'[[package]]\nname = "serde"\nversion = "1.0.1"\n' \
+  $'[[package]]\nname = "serde"\nversion = "1.0.1"\n\n[[package]]\nname = "serde"\nversion = "1.0.210"\n'
+rep "${TMP}/multi" multi --cache-dir "${FIX}/cache" --offline
+[ "$(jq -r '[.packages[] | "\(.name)@\(.version):\(.line)"] | join(",")' "${TMP}/multi.json")" = "serde@1.0.210:6" ] \
+  || fail "multi-version: $(jq -c '[.packages[] | {name, version, line}]' "${TMP}/multi.json")"
+
+echo "== lookup failure fails closed while fail-on-malicious is on"
+mkdir -p "${TMP}/deadcache"
+rep "${TMP}/multi" dead --cache-dir "${TMP}/deadcache" --api-url http://127.0.0.1:9
+[ "${rc}" -eq 1 ] || fail "dead rc ${rc}: $(cat "${TMP}/dead.log")"
+[ "$(jq -r '.packages[0].flags | join(",")' "${TMP}/dead.json")" = "lookup-failed" ] || fail "dead flags"
+grep -q '^::warning title=dependency-reputation::deps.dev lookup failed for serde@1.0.210' "${TMP}/dead.log" || fail "dead warning"
+rep "${TMP}/multi" deadoff --cache-dir "${TMP}/deadcache" --api-url http://127.0.0.1:9 --fail-on-malicious false
+[ "${rc}" -eq 0 ] || fail "lookup failure with fail-on-malicious false rc ${rc}"
+
+echo "== cache entries older than a day are fetched again online; offline uses them"
+mkdir -p "${TMP}/oldcache/CARGO"
+cp "${FIX}/cache/CARGO/serde@1.0.210.json" "${TMP}/oldcache/CARGO/"
+touch -d '2 days ago' "${TMP}/oldcache/CARGO/serde@1.0.210.json"
+rep "${TMP}/multi" stale --cache-dir "${TMP}/oldcache" --api-url http://127.0.0.1:9
+[ "$(jq -r '.packages[0].flags | join(",")' "${TMP}/stale.json")" = "lookup-failed" ] || fail "an old entry was trusted online"
+rep "${TMP}/multi" staleoff --cache-dir "${TMP}/oldcache" --offline
+[ "$(jq -r '.packages[0].flags | index("lookup-failed")' "${TMP}/staleoff.json")" = "null" ] || fail "offline must use the old entry"
+printf '{' > "${TMP}/oldcache/CARGO/serde@1.0.210.json"
+rep "${TMP}/multi" corrupt --cache-dir "${TMP}/oldcache" --offline
+[ "${rc}" -eq 0 ] && [ "$(jq -r '.packages[0].flags | join(",")' "${TMP}/corrupt.json")" = "uncached" ] || fail "corrupt cache entry: rc ${rc}"
+
+echo "== hostile package names cannot start a workflow command or break the report"
+mini "${TMP}/hostile" package-lock.json '{"packages": {}}' \
+  '{"packages": {"node_modules/x\n::error file=README.md,line=1::pwn": {"version": "1.0.0"}, "node_modules/a|b`c": {"version": "2.0.0"}}}'
+rep "${TMP}/hostile" hostile --cache-dir "${TMP}/emptycache" --offline
+[ "${rc}" -eq 0 ] || fail "hostile rc ${rc}: $(cat "${TMP}/hostile.log")"
+! grep -q '^::error file=README.md' "${TMP}/hostile.log" || fail "package name injected a workflow command"
+grep -q 'x%0A::error file=README.md,line=1::pwn@1.0.0 uncached' "${TMP}/hostile.log" || fail "name not escaped: $(cat "${TMP}/hostile.log")"
+[ "$(grep -c '^| `' "${TMP}/hostile.md")" = "2" ] || fail "report rows: $(cat "${TMP}/hostile.md")"
+grep -qF "| \`a\\|b'c\` |" "${TMP}/hostile.md" || fail "report cell not escaped"
+
+echo "== annotation line: whole package token, preferring the line with the version"
+mini "${TMP}/token" requirements.txt $'terms==1.0\n' $'terms==1.0\nms==2.0\n'
+rep "${TMP}/token" token --cache-dir "${TMP}/emptycache" --offline
+[ "$(jq -r '.packages[0].line' "${TMP}/token.json")" = "2" ] || fail "ms annotated at line $(jq -r '.packages[0].line' "${TMP}/token.json")"
+
+echo "== gate boundaries: min-scorecard is strict, max-age-days moves staleness"
+mini "${TMP}/bound" requirements.txt $'urllib3==2.8.0\n' $'urllib3==2.8.0\nlowscore==1.0.0\n'
+rep "${TMP}/bound" at --cache-dir "${FIX}/cache" --offline --min-scorecard 2.1
+[ "$(jq -r '.packages[0].flags | index("low-score")' "${TMP}/at.json")" = "null" ] || fail "score equal to min-scorecard must pass"
+rep "${TMP}/bound" above --cache-dir "${FIX}/cache" --offline --min-scorecard 2.2
+[ "$(jq -r '.packages[0].flags | index("low-score")' "${TMP}/above.json")" != "null" ] || fail "score below min-scorecard must block"
+run oldok --base-sha "${BASE}" --max-age-days 36500
+[ "$(field oldok '[.packages[] | select(.name == "old-lib") | .flags | index("stale")] | .[0]')" = "null" ] || fail "max-age-days not applied"
+
+echo "== malformed lockfile: warns and keeps going"
+mini "${TMP}/broken" package-lock.json '{"packages": {}}' '{"packages": '
+rep "${TMP}/broken" broken --cache-dir "${TMP}/emptycache" --offline
+[ "${rc}" -eq 0 ] || fail "broken rc ${rc}"
+grep -q '^::warning title=dependency-reputation::package-lock.json: cannot parse' "${TMP}/broken.log" || fail "broken lockfile warning"
+
+echo "== unsupported lockfile format: warns instead of passing silently"
+mini "${TMP}/pnpm5" pnpm-lock.yaml $'lockfileVersion: 5.4\n' $'lockfileVersion: 5.4\npackages:\n  /evil-stream/0.1.1:\n    dev: false\n'
+rep "${TMP}/pnpm5" pnpm5 --cache-dir "${FIX}/cache" --offline
+grep -q '^::warning title=dependency-reputation::pnpm-lock.yaml: no packages found' "${TMP}/pnpm5.log" || fail "pnpm5 warning: $(cat "${TMP}/pnpm5.log")"
 
 echo "all dependency-reputation checks passed"
