@@ -33,6 +33,7 @@ This is enforced at: **Org Settings → Actions → General → Allow selected a
 | `actions/setup-node` | GitHub (org-owned) | `82076278` (v7.0.0) | `node-test`, `playwright` | Node toolchain and package-manager cache for the test gate | 2026-12-07 |
 | `pnpm/action-setup` | pnpm | `ea17c68d` (v6.1.0) | `node-test`, `playwright` (only when `pnpm-lock.yaml` is present) | Install pnpm so `setup-node` can cache its store | 2026-12-07 |
 | `actions/setup-go` | GitHub (org-owned) | `b7ad1dad` (v7.0.0) | `go-test` | Go toolchain and module/build cache for the test gate | 2026-12-07 |
+| `actions/create-github-app-token` | GitHub (org-owned) | `bcd2ba49` (v3.2.0) | `docs/examples/asset-register-rollup.yml` (copied into a private repo) | Mints a short-lived installation token for the read-only asset-register App (`contents: read`, `metadata: read`); nothing else in the roll-up can reach other repositories | 2026-12-07 |
 | `ghcr.io/oxsecurity/megalinter[-<flavor>]` (Docker image, not an action) | OX Security | tag `v9.6.0` (`MEGALINTER_VERSION` in `lint-app.yml`) | `lint-app.yml` | All-language lint/format gate; auto-detects languages, emits SARIF. Run with `docker run` so the `flavor` input selects the image and only one image is pulled; not in the dependency graph, so no licence exemption needed (AGPL-3.0, run in CI only, never redistributed) | 2026-06-10 |
 
 ## Data handling and third-party telemetry
