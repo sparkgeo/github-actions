@@ -8,7 +8,14 @@ description: |
 
     mode: sign    -> cosign sign --yes <image>
     mode: verify  -> cosign verify --certificate-identity-regexp <regexp>
-                                   --certificate-oidc-issuer <issuer> <image>
+                                   --certificate-oidc-issuer <issuer>
+                                   --certificate-github-workflow-repository <repo>
+                                   [--certificate-github-workflow-ref <ref>] <image>
+
+  The certificate identity is the workflow file that ran cosign. When that is
+  a reusable workflow (container-sign.yml), the identity is the reusable
+  workflow, not the caller, so verify also binds the repository (and
+  optionally the ref) the signing run came from.
 
   The image must be a digest reference (registry/repo@sha256:...); tags are
   rejected because a tag can be re-pointed after signing. Registry
@@ -38,6 +45,12 @@ inputs:
   certificate-oidc-issuer:
     description: "verify only: OIDC issuer that must have issued the signing certificate."
     default: "https://token.actions.githubusercontent.com"
+  certificate-github-workflow-repository:
+    description: "verify only, required: owner/repo the signing workflow run belonged to (the caller's repository, also when it signed through container-sign.yml)."
+    default: ""
+  certificate-github-workflow-ref:
+    description: "verify only: git ref the signing run was based on, e.g. refs/heads/main. Empty skips the ref check."
+    default: ""
 outputs:
   identity:
     description: "verify only: the certificate identity that signed the image. Empty for Sigstore bundle-format signatures (the cosign v3 default), where cosign does not report the subject; the identity regexp is enforced either way."
@@ -72,4 +85,6 @@ runs:
         IMAGE: ${{ inputs.image }}
         IDENTITY_REGEXP: ${{ inputs.certificate-identity-regexp }}
         OIDC_ISSUER: ${{ inputs.certificate-oidc-issuer }}
+        CERT_REPOSITORY: ${{ inputs.certificate-github-workflow-repository }}
+        CERT_REF: ${{ inputs.certificate-github-workflow-ref }}
       run: bash "${GITHUB_ACTION_PATH}/cosign.sh"

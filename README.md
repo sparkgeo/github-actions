@@ -50,7 +50,7 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | K8s Scan | [`k8s-scan.yml`](.github/workflows/k8s-scan.yml) | `workflow_call` | Reusable trivy gate for Helm charts and Kustomize overlays — Kubernetes misconfigurations, secrets, and CVEs in every image the rendered manifests reference (CVSS-gated by `severity-gate`); SARIF to Code Scanning. Fails closed on render, scan or image-pull failures. Outputs `max-severity`, `critical-count`, `high-count`, `medium-count`, `low-count` (misconfigurations), `secret-count`, `image-max-severity`. `runs-on` defaults to Blacksmith x64 (use `ubuntu-latest` without the Blacksmith app); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
 | Container Lint | [`container-lint.yml`](.github/workflows/container-lint.yml) | `workflow_call` | Reusable hadolint gate — Dockerfile best practices and shellcheck on `RUN`, inline PR annotations, SARIF to Security tab; blocks on `fail-on-severity` and on any base image not pinned by digest. Outputs `finding-count`, `unpinned-count`. `runs-on` defaults to Blacksmith x64 (arm64 works too; use `ubuntu-latest` without the Blacksmith app); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
 | Container Sign | [`container-sign.yml`](.github/workflows/container-sign.yml) | `workflow_call` | Reusable cosign step — signs a pushed image digest keylessly with the calling workflow's OIDC identity; signature stored in the registry. `runs-on` defaults to Blacksmith x64 (use `ubuntu-latest` without the Blacksmith app); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
-| Container Verify | [`container-verify.yml`](.github/workflows/container-verify.yml) | `workflow_call` | Reusable cosign pre-deploy gate — blocks unless the image digest carries a signature from the expected workflow identity. Output `identity` (empty for bundle-format signatures). `runs-on` defaults to Blacksmith x64; `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
+| Container Verify | [`container-verify.yml`](.github/workflows/container-verify.yml) | `workflow_call` | Reusable cosign pre-deploy gate — blocks unless the image digest carries a signature from the expected workflow identity, repository (`source-repository`, required) and ref (`source-ref`). Output `identity` (empty for bundle-format signatures). `runs-on` defaults to Blacksmith x64; `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
 
 ## Composite Actions
 
@@ -111,7 +111,7 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | Alloy | [`alloy`](.github/actions/alloy/action.yml) | Alloy 6 CLI from the checksum-verified release; every `check` and `run`, with `expect` | `specs-dir` (default: `specs/`), `specs-list`, `alloy-version` (default: `6.2.0`), `alloy-sha256`, `timeout-seconds` (default: `480`), `output-dir`, `gate` (default: `true`) |
 | Lean | [`lean`](.github/actions/lean/action.yml) | elan from the checksum-verified release, the project's toolchain, the Mathlib cache, `lake build --wfail`; annotates errors and `sorry` | `project-dir` (default: `proofs/`), `lean-toolchain`, `use-mathlib-cache` (default: `true`), `elan-version` (default: `4.2.4`), `elan-sha256`, `output-dir`, `gate` (default: `true`) |
 | Kani | [`kani`](.github/actions/kani/action.yml) | Detects `kani::proof` in tracked `.rs` files, installs `kani-verifier` pinned, runs `cargo kani` per crate | `working-directory` (default: `.`), `kani-version` (default: `0.68.0`), `output-dir`, `gate` (default: `true`) |
-| Cosign Sign / Verify | [`cosign`](.github/actions/cosign/action.yml) | Signs (`mode: sign`) or verifies (`mode: verify`) a container image digest with Sigstore keyless signing; rejects tag references. Installs cosign checked against a recorded sha256 (x64 only) | `version` (default: `3.1.6`), `version-sha256` (change with `version`), `mode` (required), `image` (required, digest reference), `certificate-identity-regexp` (default: `""`), `certificate-oidc-issuer` (default: `https://token.actions.githubusercontent.com`) |
+| Cosign Sign / Verify | [`cosign`](.github/actions/cosign/action.yml) | Signs (`mode: sign`) or verifies (`mode: verify`) a container image digest with Sigstore keyless signing; rejects tag references. Installs cosign checked against a recorded sha256 (x64 only) | `version` (default: `3.1.6`), `version-sha256` (change with `version`), `mode` (required), `image` (required, digest reference), `certificate-identity-regexp` (default: `""`), `certificate-oidc-issuer` (default: `https://token.actions.githubusercontent.com`), `certificate-github-workflow-repository` (required for verify), `certificate-github-workflow-ref` (default: `""`) |
 
 ### GitHub Actionlint
 
@@ -1542,15 +1542,18 @@ jobs:
     with:
       actions-ref: <SHA>
       image-digest: ghcr.io/sparkgeo/app@${{ needs.build-and-push.outputs.digest }}
-      # The signer is the workflow that called container-sign.yml, on the branch it ran from.
-      certificate-identity-regexp: '^https://github\.com/sparkgeo/app/\.github/workflows/deploy\.yml@refs/heads/main$'
+      # The certificate identity is the workflow that ran cosign: container-sign.yml at the pinned SHA.
+      certificate-identity-regexp: '^https://github\.com/sparkgeo/github-actions/\.github/workflows/container-sign\.yml@<SHA>$'
+      # Who called it, and from which ref: without these, any repo calling container-sign.yml passes.
+      source-repository: sparkgeo/app
+      source-ref: refs/heads/main
 
   deploy:
     needs: verify
     # ...
 ```
 
-Both workflows log in to GHCR with the job token automatically. For another registry (ECR, Docker Hub) pass `registry-username` and `registry-password` as workflow secrets; for ECR obtain them in a prior job with `aws-oidc-auth` and `aws ecr get-login-password`. Only digest references are accepted; a tag can be re-pointed after signing, so signing a tag proves nothing. Keep the identity regexp anchored to the repo, workflow file, and branch; a bare `.*` accepts any GitHub Actions workflow anywhere. The verify workflow's `identity` output names the signer for legacy-format signatures only; cosign v3 signs in the Sigstore bundle format, for which cosign does not report the subject, so treat the regexp as the record of what was enforced.
+Both workflows log in to GHCR with the job token automatically. For another registry (ECR, Docker Hub) pass `registry-username` and `registry-password` as workflow secrets; for ECR obtain them in a prior job with `aws-oidc-auth` and `aws ecr get-login-password`. Only digest references are accepted; a tag can be re-pointed after signing, so signing a tag proves nothing. Fulcio records the workflow that ran cosign as the certificate identity, so a signature made through `container-sign.yml` carries `container-sign.yml@<SHA>`, not the caller's workflow; the caller's repository and ref are separate certificate claims. `source-repository` is therefore required and `source-ref` recommended: the identity alone matches any repository that calls the same reusable workflow. Keep the identity regexp anchored; a bare `.*` accepts any GitHub Actions workflow anywhere. A workflow that runs the `cosign` composite itself (no reusable workflow) has its own file as the identity. The verify workflow's `identity` output names the signer for legacy-format signatures only; cosign v3 signs in the Sigstore bundle format, for which cosign does not report the subject, so treat the regexp as the record of what was enforced.
 
 ## Consuming repo CI setup
 

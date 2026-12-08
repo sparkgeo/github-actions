@@ -18,8 +18,16 @@ on:
         required: true
         type: string
       certificate-identity-regexp:
-        description: 'Regexp the signing identity must match (e.g. ^https://github\.com/sparkgeo/app/\.github/workflows/deploy\.yml@refs/heads/main$)'
+        description: 'Regexp the signing identity (the workflow file that ran cosign) must match. Signed through container-sign.yml: ^https://github\.com/sparkgeo/github-actions/\.github/workflows/container-sign\.yml@<SHA>$'
         required: true
+        type: string
+      source-repository:
+        description: 'owner/repo the signing run belonged to (the caller of container-sign.yml). Required: the identity alone matches any repo that calls the same workflow'
+        required: true
+        type: string
+      source-ref:
+        description: 'Git ref the signing run was based on (e.g. refs/heads/main); empty skips the ref check'
+        default: ''
         type: string
       certificate-oidc-issuer:
         description: 'OIDC issuer of the signing certificate'
@@ -48,7 +56,7 @@ on:
         required: false
     outputs:
       identity:
-        description: 'The certificate identity that signed the image'
+        description: 'The certificate identity that signed the image; empty for Sigstore bundle-format signatures (the cosign v3 default)'
         value: ${{ jobs.cosign.outputs.identity }}
 
 # No permissions block: a reusable workflow inherits the caller job's granted
@@ -86,6 +94,8 @@ jobs:
         run: |
           set -euo pipefail
           HOST="${IMAGE%%/*}"
+          # Docker Hub short refs (org/app@sha256:...) have no registry host.
+          case "${HOST}" in *.*|*:*|localhost) ;; *) HOST=docker.io ;; esac
           echo "host=${HOST}" >> "${GITHUB_OUTPUT}"
           if [ -n "${REGISTRY_PASSWORD}" ]; then
             echo "method=secrets" >> "${GITHUB_OUTPUT}"
@@ -117,3 +127,5 @@ jobs:
           image: ${{ inputs.image-digest }}
           certificate-identity-regexp: ${{ inputs.certificate-identity-regexp }}
           certificate-oidc-issuer: ${{ inputs.certificate-oidc-issuer }}
+          certificate-github-workflow-repository: ${{ inputs.source-repository }}
+          certificate-github-workflow-ref: ${{ inputs.source-ref }}

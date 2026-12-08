@@ -3021,12 +3021,14 @@ jobs:
   # Sign and verify a throwaway image with cosign (Sigstore keyless) against a
   # registry running on the runner, then run the verify checks under
   # tests/cosign against a public Chainguard image. Keyless signing needs the
-  # job's OIDC token, which fork PRs do not get.
+  # job's OIDC token, which fork PRs and Dependabot runs do not get.
   cosign:
     name: Cosign
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 15
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      github.actor != 'dependabot[bot]' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     permissions:
       contents: read
       id-token: write  # Sigstore keyless signing
@@ -3069,6 +3071,26 @@ jobs:
           mode: verify
           image: ${{ steps.image.outputs.digest }}
           certificate-identity-regexp: '^https://github\.com/sparkgeo/github-actions/\.github/workflows/ci\.yml@'
+          certificate-github-workflow-repository: sparkgeo/github-actions
+
+      # Same identity, another caller: the repository claim must reject it.
+      - name: Verify with the wrong repository (must fail)
+        id: wrong-repo
+        continue-on-error: true
+        uses: ./.github/actions/cosign
+        with:
+          mode: verify
+          image: ${{ steps.image.outputs.digest }}
+          certificate-identity-regexp: '^https://github\.com/sparkgeo/github-actions/\.github/workflows/ci\.yml@'
+          certificate-github-workflow-repository: someone-else/github-actions
+
+      - name: Check the wrong repository was rejected
+        env:
+          OUTCOME: ${{ steps.wrong-repo.outcome }}
+        run: |
+          if [ "${OUTCOME}" != failure ]; then
+            echo "::error title=cosign::verify passed with the wrong source repository (outcome '${OUTCOME}')"; exit 1
+          fi
 
       - name: Script checks against a public signed image
         env:
@@ -3109,6 +3131,8 @@ jobs:
     with:
       image-digest: ${{ needs.container-verify-digest.outputs.image }}
       certificate-identity-regexp: '^https://github\.com/chainguard-images/images/\.github/workflows/release\.yaml@refs/heads/main$'
+      source-repository: chainguard-images/images
+      source-ref: refs/heads/main
       runs-on: blacksmith-2vcpu-ubuntu-2404
       actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
@@ -3124,13 +3148,16 @@ jobs:
         with:
           egress-policy: audit
 
+      # The subject is reported for legacy-format signatures only; a Sigstore
+      # bundle gives an empty identity (the regexp was still enforced).
       - name: Workflow outputs
         env:
           IDENTITY: ${{ needs.container-verify-workflow.outputs.identity }}
         run: |
-          if [ "${IDENTITY}" != "https://github.com/chainguard-images/images/.github/workflows/release.yaml@refs/heads/main" ]; then
-            echo "::error title=cosign::identity output '${IDENTITY}' is not the Chainguard release workflow"; exit 1
-          fi
+          case "${IDENTITY}" in
+            ""|"https://github.com/chainguard-images/images/.github/workflows/release.yaml@refs/heads/main") ;;
+            *) echo "::error title=cosign::identity output '${IDENTITY}' is not the Chainguard release workflow"; exit 1 ;;
+          esac
 
   # Security-scan workflow and action YAML files with zizmor.
   zizmor:

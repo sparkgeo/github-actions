@@ -1,9 +1,13 @@
 name: Container Sign
 
 # Reusable registry-stage step that signs a pushed image digest with cosign
-# (Sigstore keyless). Call it after build-and-push on the deployment branch;
-# the signature identity is the calling workflow's own URI, which is what
-# container-verify.yml checks before deploy. See README.
+# (Sigstore keyless). Call it after build-and-push on the deployment branch.
+# Fulcio names the workflow that ran cosign as the certificate identity, so
+# the identity is THIS file at the ref the caller pinned
+# (https://github.com/sparkgeo/github-actions/.github/workflows/container-sign.yml@<ref>),
+# not the caller. The caller's repository and ref are in the certificate's
+# workflow-repository and workflow-ref claims; container-verify.yml checks
+# both. See README.
 #
 # Deliberately does NOT use step-security/harden-runner: this workflow runs in
 # the caller's context and may be consumed by private repos where third-party
@@ -71,6 +75,8 @@ jobs:
         run: |
           set -euo pipefail
           HOST="${IMAGE%%/*}"
+          # Docker Hub short refs (org/app@sha256:...) have no registry host.
+          case "${HOST}" in *.*|*:*|localhost) ;; *) HOST=docker.io ;; esac
           echo "host=${HOST}" >> "${GITHUB_OUTPUT}"
           if [ -n "${REGISTRY_PASSWORD}" ]; then
             echo "method=secrets" >> "${GITHUB_OUTPUT}"
