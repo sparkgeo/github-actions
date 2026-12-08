@@ -30,6 +30,7 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | Verify (Python) | [`verify-python.yml`](.github/workflows/verify-python.yml) | `workflow_call` | Reusable Python verification rungs: `mypy --strict` on changed files, contract census (icontract, deal, PEP 316, trailing assert; opaque C-extension boundaries reported), CrossHair symbolic execution (counterexample blocks), `pytest -m property`, `crosshair diffbehavior` on the `refactor` label, `mutmut` at tier standard; a read-only verify job and a report job that posts one rolling PR comment (by marker) and SARIF annotations, gate last (#125). Outputs `counterexamples`, `unverified`, `bare-high-risk`, `mutation-score`, `blocking`; `runs-on` defaults to Blacksmith x64 (use `ubuntu-latest` without the Blacksmith app); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
 | Verify (Go) | [`verify-go.yml`](.github/workflows/verify-go.yml) | `workflow_call` | Reusable Go verification rungs: `go vet`, pinned staticcheck/nilaway/errcheck, Fuzz*-target coverage of mapped exported functions (AST), per-PR fuzz with crashers reproduced in the PR comment, rapid/quick properties, corpus hygiene, gremlins at tier standard; a read-only `go` job runs the project and a `report` job that runs no project code posts one rolling PR comment (by marker), gate last; fuzz corpus cache under the `fuzz-go-` prefix, saved from the default branch (#126). Outputs `crashers`, `mutation-score`, `blocking`; `runs-on` defaults to Blacksmith x64 (use `ubuntu-latest` without the Blacksmith app); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
 | Verify (TypeScript) | [`verify-ts.yml`](.github/workflows/verify-ts.yml) | `workflow_call` | Reusable TypeScript verification rungs: `tsc` under the strictest flags (changed files only), typescript-eslint strict, zod/valibot and fast-check census, entry-point schema-parse AST check on mapped paths; XState model-based paths and Stryker at tier standard; a read-only `ts` job runs the project and a `report` job that runs no project code posts one rolling PR comment (by marker), gate last (#127). Outputs `ts-errors-changed`, `mutation-score`, `blocking`; `runs-on` defaults to Blacksmith x64 (use `ubuntu-latest` without the Blacksmith app); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
+| Verify (Dafny) | [`verify-dafny.yml`](.github/workflows/verify-dafny.yml) | `workflow_call` | Reusable Dafny check: `dafny verify` over the tree (pinned, checksum-verified release), then each target (py, go, js) translated and diffed against the committed compiled output so services import the proven code; failed proof or drift blocks; a read-only `dafny` job and a `report` job that posts one rolling PR comment (by marker), gate last (#128). Outputs `dafny`, `drift`, `blocking`; `runs-on` defaults to Blacksmith x64 (use `ubuntu-latest` without the Blacksmith app); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
 | Lint Helm | [`lint-helm.yml`](.github/workflows/lint-helm.yml) | `workflow_call` | Reusable kubeconform gate — renders Helm charts / Kustomize overlays and validates against Kubernetes API schemas; blocks on schema errors |
 | Dependency Scan (App) | [`dep-scan-app.yml`](.github/workflows/dep-scan-app.yml) | `workflow_call` | Reusable osv-scanner gate — scans all lockfiles against the OSV database; blocks on `fail-on-severity` and, with `fail-on-malicious` (default `true`), on any `MAL-*` advisory; SARIF to Security tab; `runs-on` defaults to Blacksmith x64 (#5) |
 | SBOM Generate | [`sbom-generate.yml`](.github/workflows/sbom-generate.yml) | `workflow_call` | Reusable syft build step — generates CycloneDX and SPDX SBOMs, uploads them as a workflow artefact, attaches them to the GitHub release on `release` events; `runs-on` defaults to Blacksmith x64 (#62) |
@@ -89,6 +90,7 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | Verify Python | [`verify-python`](.github/actions/verify-python/action.yml) | Census, CrossHair, mypy, properties, diffbehavior and mutmut over the changed Python files; writes the brief, `summary.json`, `gate.json` and `crosshair.sarif`. Runs the project's code: post the results from a separate job | `working-directory` (default: `.`), `changed-list`, `map-json`, `high-risk-globs`, `crosshair-per-path-timeout` (default: `3`), `crosshair-per-condition-timeout` (default: `45`), `strict-high-risk` (default: `false`), `tier` (default: `baseline`), `mutation-threshold` (default: `0`), `diffbehavior` (default: `false`), `base-ref`, `crosshair-budget` (default: `900`), `mutation-budget` (default: `600`), `output-dir`, `gate` (default: `true`) |
 | Verify Go | [`verify-go`](.github/actions/verify-go/action.yml) | vet, staticcheck, nilaway, errcheck, fuzz-target coverage, per-PR fuzz, properties, corpus hygiene and gremlins over the changed packages; writes `go.json`, the brief, `summary.json`, `gate.json` and `crashers/` | `working-directory` (default: `.`), `go-version`, `changed-list`, `map-json`, `high-risk-globs`, `fuzz-time` (default: `45s`), `tier` (default: `baseline`), `mutation-threshold` (default: `0`), `output-dir`, `gate` (default: `true`) |
 | Verify TypeScript | [`verify-ts`](.github/actions/verify-ts/action.yml) | tsc, ESLint, census, entry points, XState paths and Stryker over the changed TS/JS files with the project's own tools; writes `ts.json`, the brief, `summary.json` and `gate.json` | `working-directory` (default: `.`), `node-version` (default: `22`), `changed-list`, `map-json`, `high-risk-globs`, `strict-high-risk` (default: `false`), `tier` (default: `baseline`), `mutation-threshold` (default: `0`), `xstate-state-limit` (default: `500`), `output-dir`, `gate` (default: `true`) |
+| Dafny | [`dafny`](.github/actions/dafny/action.yml) | Installs the pinned Dafny release, verifies every `.dfy` under a root with annotations, translates to py/go/js and checks drift against the committed output | `mode` (default: `both`), `verify-root` (default: `.`), `source-dir` (default: `verified/`), `targets` (default: `py,go,js`), `output-dirs`, `output-name` (default: `verified`), `dafny-version` (default: `4.11.0`), `dafny-sha256`, `verification-time-limit` (default: `60`), `output-dir`, `gate` (default: `true`) |
 
 ### GitHub Actionlint
 
@@ -228,6 +230,16 @@ jobs:
       actions-ref: <SHA>
       # working-directory: frontend
       # tier: standard            # XState paths, Stryker, blocking on tsc errors and unvalidated entry points
+  verify-dafny:
+    permissions:
+      contents: read
+      pull-requests: write     # the rolling brief comment
+    uses: sparkgeo/github-actions/.github/workflows/verify-dafny.yml@<SHA>
+    with:
+      actions-ref: <SHA>
+      output-dirs: py=src/verified_core,go=internal/verifiedcore,js=web/src/verified-core
+      output-name: verified   # py/go directory suffix and the js file name (verified.js)
+      # runs-on: ubuntu-latest   # default is Blacksmith x64; without the Blacksmith app the job waits until cancelled
 ```
 
 A contracted module with a Hypothesis property and a CrossHair-confirmed postcondition: [`docs/examples/verify/python/`](docs/examples/verify/python/).
@@ -235,6 +247,8 @@ A contracted module with a Hypothesis property and a CrossHair-confirmed postcon
 A Go package with a `Fuzz*` round-trip target and a `rapid` property: [`docs/examples/verify/go/`](docs/examples/verify/go/).
 
 A TypeScript module with a branded `Degrees` type, a zod boundary schema, fast-check properties and an XState machine: [`docs/examples/verify/ts/`](docs/examples/verify/ts/). The workflow uses the project's own `typescript`, `eslint` + `typescript-eslint`, `vitest`, `xstate` + `@xstate/graph` and `@stryker-mutator/core`; a missing one is skipped with a warning.
+
+A Dafny quadkey core proven once (`Decode(Encode(x, y, zoom)) == (x, y, zoom)`) and compiled to Python, Go and JavaScript, each with a consumer test: [`docs/examples/verify/dafny/`](docs/examples/verify/dafny/).
 
 ### Storage Optimizer
 

@@ -1,0 +1,198 @@
+name: Verify (Dafny)
+
+# Reusable PR check (issue #128, plan Step 39): a shared algorithmic core
+# written once in Dafny, proven (pre- and postconditions, loop invariants,
+# termination) and compiled to Python, Go and JavaScript. `dafny verify` on
+# every .dfy under verify-root (the brief verifies the whole tree: a change to
+# one file can break a proof in another); then each target is translated into
+# a temp directory and diffed against the committed output directory, so the
+# code the services import is the code that was proven. The target
+# languages' own test jobs (test-python.yml #71, test-go.yml #73,
+# test-node.yml #72) run the consumers. Verify failure or drift blocks;
+# artefacts (regenerated trees included) 30 days.
+#
+# Two jobs (the asset-inventory.yml split, #165): `dafny` verifies and
+# translates the PR's sources with contents: read only; `report` runs nothing
+# from the PR, posts one rolling PR comment (found by its
+# <!-- verify-dafny --> marker) with the caller's pull-requests: write, and
+# gates last on gate.json. Call it from pull_request (or push), never from
+# pull_request_target.
+#
+# Deliberately does NOT use step-security/harden-runner: this workflow runs in
+# the caller's context and may be consumed by private repos where third-party
+# CI telemetry is not acceptable. Egress: github.com (the Dafny release),
+# proxy.golang.org (goimports, Go target only).
+
+on:
+  workflow_call:
+    inputs:
+      source-dir:
+        description: 'Directory holding the .dfy files to compile'
+        default: 'verified/'
+        type: string
+      verify-root:
+        description: 'Directory whose .dfy files are all verified (the whole tree by default)'
+        default: '.'
+        type: string
+      targets:
+        description: 'Comma-separated: py,go,js'
+        default: 'py,go,js'
+        type: string
+      dafny-version:
+        description: 'Dafny release; versions other than the default need dafny-sha256'
+        default: '4.11.0'
+        type: string
+      dafny-sha256:
+        description: 'SHA-256 of the release zip when dafny-version is not the default'
+        default: ''
+        type: string
+      output-dirs:
+        description: 'Where compiled output is committed per target, e.g. py=src/verified_core,go=internal/verifiedcore,js=src/verified-core'
+        required: true
+        type: string
+      output-name:
+        description: 'Base name of the translation (py and go directory suffix, js file name)'
+        default: 'verified'
+        type: string
+      verification-time-limit:
+        description: 'Seconds per verification condition'
+        default: 60
+        type: number
+      runs-on:
+        description: >-
+          Runner label. Default: Blacksmith x64. Use ubuntu-latest in repos
+          without the Blacksmith GitHub App (otherwise the job waits for a
+          runner until GitHub cancels it).
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      actions-ref:
+        description: >-
+          Ref or commit SHA of sparkgeo/github-actions to load the composites
+          from. Pin this to the SAME SHA you pinned verify-dafny.yml to, so the
+          whole workflow is immutable.
+        default: 'main'
+        type: string
+    outputs:
+      dafny:
+        description: 'dafny verify exit code'
+        value: ${{ jobs.dafny.outputs.dafny }}
+      drift:
+        description: 'Generated files missing from or different in the committed output directories'
+        value: ${{ jobs.dafny.outputs.drift }}
+      blocking:
+        description: 'Blocking findings; the Gate step fails the run on these'
+        value: ${{ jobs.dafny.outputs.blocking }}
+
+# The dafny job processes the PR's sources, so its token is lowered to
+# contents: read. The report job declares no permissions block and inherits the
+# caller's grant (contents: read and pull-requests: write for the comment).
+jobs:
+  dafny:
+    name: Verify Dafny
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      dafny: ${{ steps.dafny.outputs.dafny }}
+      drift: ${{ steps.dafny.outputs.drift }}
+      blocking: ${{ steps.dafny.outputs.blocking }}
+    steps:
+      - name: Checkout repository under test
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+          # Own copy of the objects: the composite checkout below may share the
+          # Blacksmith git mirror and leave this history unreadable.
+          dissociate: true
+
+      # Load the composite action at the caller-pinned ref into a fixed path,
+      # then invoke it locally. Keeps the action reference immutable (no
+      # mutable cross-repo @main) while honouring the repo's SHA-pin policy.
+      - name: Checkout dafny composite
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          # Sparse: the composite only, so this repo's fixtures never join the
+          # caller's tree.
+          sparse-checkout: |
+            .github/actions/dafny
+          persist-credentials: false
+
+      - id: dafny
+        uses: ./.sparkgeo-github-actions/.github/actions/dafny
+        with:
+          mode: both
+          verify-root: ${{ inputs.verify-root }}
+          source-dir: ${{ inputs.source-dir }}
+          targets: ${{ inputs.targets }}
+          output-dirs: ${{ inputs.output-dirs }}
+          output-name: ${{ inputs.output-name }}
+          dafny-version: ${{ inputs.dafny-version }}
+          dafny-sha256: ${{ inputs.dafny-sha256 }}
+          verification-time-limit: ${{ inputs.verification-time-limit }}
+          output-dir: ${{ runner.temp }}/verify-dafny
+          gate: 'false'
+
+      - name: Keep the raw artefacts (regenerated trees included)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: verify-dafny-${{ github.event.pull_request.number || github.run_id }}
+          path: ${{ runner.temp }}/verify-dafny
+          retention-days: 30
+
+  report:
+    name: Verify Dafny report
+    needs: dafny
+    if: always()
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 10
+    steps:
+      - name: Download the artefacts
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: verify-dafny-${{ github.event.pull_request.number || github.run_id }}
+          path: verify
+
+      # One comment per PR, found by its marker among this token's own comments
+      # and edited in place, so another workflow's bot comment is never
+      # overwritten.
+      - name: Post the brief
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BRIEF: verify/verify-brief.md
+        run: |
+          set -euo pipefail
+          [ -f "${BRIEF}" ] || exit 0
+          marker="$(head -n 1 "${BRIEF}")"
+          body="$(jq -n --rawfile r "${BRIEF}" '{body: $r}')"
+          post() {
+            local existing
+            existing="$(gh api --paginate "repos/${REPO}/issues/${PR}/comments" \
+              --jq '.[] | select(.user.login == "github-actions[bot]") | [.id, (.body | split("\n") | .[0])] | @tsv' \
+              | awk -F '\t' -v m="${marker}" '$2 == m && !f { print $1; f = 1 }')" || return 1
+            if [ -n "${existing}" ]; then
+              echo "${body}" | gh api -X PATCH "repos/${REPO}/issues/comments/${existing}" --input - > /dev/null
+            else
+              echo "${body}" | gh api -X POST "repos/${REPO}/issues/${PR}/comments" --input - > /dev/null
+            fi
+          }
+          post || echo "::warning title=verify-dafny::could not post the brief (the caller must grant pull-requests: write); it is in the job summary and the artefact"
+
+      # Last, after the brief is posted, so a red build always arrives with its
+      # explanation attached to the PR.
+      - name: Gate
+        env:
+          GATE: verify/gate.json
+        run: |
+          [ -f "${GATE}" ] || { echo "::error title=verify-dafny::no gate.json; the verify job did not finish"; exit 1; }
+          jq -r '.warn[] | "  warn: " + .' "${GATE}"
+          jq -r '.fail[] | "  FAIL: " + .' "${GATE}"
+          jq -e '.fail | length == 0' "${GATE}" > /dev/null
