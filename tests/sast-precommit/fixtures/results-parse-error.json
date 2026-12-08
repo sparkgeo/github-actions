@@ -1,0 +1,16 @@
+{
+  "version": "1.179.0",
+  "results": [],
+  "errors": [
+    {
+      "type": "Syntax error",
+      "path": "tests/sast-precommit/fixtures/insecure/app.py",
+      "level": "warn"
+    }
+  ],
+  "paths": {
+    "scanned": [
+      "tests/sast-precommit/fixtures/insecure/app.py"
+    ]
+  }
+}

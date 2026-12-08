@@ -2380,6 +2380,93 @@ jobs:
             exit 1
           fi
 
+  # Semgrep on the clean Python fixture at the default gate; the gate script
+  # is unit-tested against recorded output first.
+  semgrep:
+    name: Semgrep
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write  # SARIF upload to the Security tab
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Gate script fixtures
+        shell: bash
+        run: bash tests/sast-precommit/run.sh
+
+      - uses: ./.github/actions/semgrep
+        with:
+          directory: tests/sast-precommit/fixtures/clean
+
+      # Real semgrep on the insecure fixture: the rules still find it, and
+      # the default gate blocks it. Recorded JSON in run.sh cannot show this.
+      - name: Scan the insecure fixture (report only)
+        id: insecure
+        uses: ./.github/actions/semgrep
+        with:
+          directory: tests/sast-precommit/fixtures/insecure
+          fail-on-severity: none
+          sarif-upload: false
+
+      - name: Scan the insecure fixture (default gate, expected to fail)
+        id: insecure-gate
+        continue-on-error: true
+        uses: ./.github/actions/semgrep
+        with:
+          directory: tests/sast-precommit/fixtures/insecure
+          sarif-upload: false
+
+      - name: Insecure fixture outcomes
+        env:
+          REPORT: ${{ steps.insecure.outputs.max-severity }}/${{ steps.insecure.outputs.error-count }}
+          GATE: ${{ steps.insecure-gate.outcome }}
+        run: |
+          if [[ ! "${REPORT}" =~ ^high/[1-9][0-9]*$ ]]; then
+            echo "::error title=semgrep::insecure fixture max-severity/error-count '${REPORT}' (want high/>=1)"; exit 1
+          fi
+          if [ "${GATE}" != "failure" ]; then
+            echo "::error title=semgrep::default gate on the insecure fixture was '${GATE}' (want failure)"; exit 1
+          fi
+
+  # Dogfood the reusable workflow at the PR head on the clean fixture.
+  sast-precommit-workflow:
+    name: SAST Pre-commit (workflow)
+    uses: ./.github/workflows/sast-precommit.yml
+    permissions:
+      contents: read
+    with:
+      directory: tests/sast-precommit/fixtures/clean
+      sarif-upload: false
+      runs-on: blacksmith-2vcpu-ubuntu-2404
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  sast-precommit-workflow-verify:
+    name: SAST Pre-commit (workflow outputs)
+    needs: sast-precommit-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Workflow outputs (clean fixture has no findings)
+        env:
+          OUT: ${{ needs.sast-precommit-workflow.outputs.max-severity }}/${{ needs.sast-precommit-workflow.outputs.error-count }}
+        run: |
+          [ "${OUT}" = "none/0" ] || { echo "::error title=sast-precommit::max-severity/error-count '${OUT}' (want none/0)"; exit 1; }
+
   # Lint the committed Dockerfile fixtures with hadolint and enforce digest
   # pinning; the digest-check script is unit-tested first.
   hadolint:
@@ -2834,8 +2921,11 @@ jobs:
           # tagging test (tests/tagging/cdk/requirements.txt). hypothesis is
           # MPL-2.0, a test tool the verify-python composite installs into its
           # CI venv (.github/actions/verify-python/requirements.txt); never
-          # redistributed.
-          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid
+          # redistributed. semgrep and its certifi (MPL-2.0), cffi, mcp and
+          # protobuf come from the semgrep composite's hash-locked
+          # requirements.txt: a CI tool install, never redistributed. Revisit
+          # when regenerating that lock: new packages may need adding.
+          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf
 
   # Unit and drift checks for the licence gate scripts (#69): the allowlist
   # resolution, the no-licence denial, and the doc and hook lists.
@@ -2871,7 +2961,7 @@ jobs:
       actions-ref: ${{ github.event.pull_request.head.sha }}
       comment-summary-in-pr: never
       # Same exemptions as the dependency-review job above.
-      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid
+      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf
 
   # Verify Terramate and OpenTofu are installed correctly.
   # Terramate stack steps are no-ops in this repo (no stacks defined).
