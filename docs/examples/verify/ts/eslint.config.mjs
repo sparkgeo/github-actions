@@ -7,5 +7,6 @@ export default tseslint.config(
     languageOptions: { parserOptions: { projectService: true, tsconfigRootDir: import.meta.dirname } },
     rules: { "@typescript-eslint/switch-exhaustiveness-check": "error" },
   },
-  { ignores: ["reports/", ".stryker-tmp/"] },
+  // Tool config files sit outside tsconfig.json, so the type-aware rules cannot parse them.
+  { ignores: ["reports/", ".stryker-tmp/", "*.config.*"] },
 );
