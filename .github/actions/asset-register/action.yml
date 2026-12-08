@@ -1,23 +1,39 @@
 name: "Asset Register"
 description: |
-  Merges the per-repository inventory.json files published by
-  asset-inventory.yml into the org-wide register (issue #116): assets.json,
-  owners.md, unowned.md (tag violations or an owner outside
-  policies/tags/teams.yml), data-classes.md (confidential and restricted),
-  register.dot and register.svg, summary.md and SHA256SUMS. Flags any
-  inventory older than stale-days. Never fails on findings.
+  Org-wide asset register (issue #116). With `org`, first collects every
+  repository's asset-inventory-latest release (inventory.json checked against
+  SHA256SUMS) into inventories-dir; then merges the inventories into
+  assets.json, owners.md, unowned.md (tag violations or a team-* owner outside
+  the team list), data-classes.md (confidential and restricted),
+  register.dot/svg, summary.md and SHA256SUMS. Flags inventories that lag
+  their default branch by more than stale-days, and counts every repository
+  it had to skip. Never fails on findings; fails when the repository list
+  cannot be read or the team list cannot be parsed.
 
-  Required permissions on the calling job: contents: read.
+  Run it only in a PRIVATE repository: the register names private
+  repositories and where confidential data lives (docs/asset-inventory.md,
+  "Org-wide register"). Required permissions: a token that reads the org's
+  repositories (an App installation token; GITHUB_TOKEN sees only public
+  repositories).
 inputs:
+  org:
+    description: "Organisation to collect from. Empty: inventories-dir already holds the inventories (no collection)."
+    default: ""
+  token:
+    description: "Token for the collection: an App installation token with contents: read on the org's repositories."
+    default: ""
   inventories-dir:
-    description: "Directory with one subdirectory per repository, each holding a verified inventory.json."
+    description: "One subdirectory per repository, each with inventory.json (written here when org is set)."
     required: true
   teams-file:
-    description: "Team list (policies/tags/teams.yml). Empty uses the bundled file; an empty list accepts any team-* owner."
+    description: "Team list (format: policies/tags/teams.yml). Empty uses the bundled file. An empty list switches the team check off with a warning."
     default: ""
   stale-days:
-    description: "An inventory older than this many days is reported as stale."
+    description: "An inventory more than this many days behind its repository's default branch is stale."
     default: "7"
+  svg:
+    description: "Render register.svg with graphviz (installed with apt when missing; a failure is a warning)."
+    default: "true"
   output-dir:
     description: "Where the register files are written."
     default: "register"
@@ -26,35 +42,59 @@ outputs:
     description: "Repositories merged."
     value: ${{ steps.build.outputs.repo-count }}
   unowned-count:
-    description: "Assets with tag violations or an owner outside the team list."
+    description: "Assets with tag violations or a team-* owner outside the team list."
     value: ${{ steps.build.outputs.unowned-count }}
   stale-count:
-    description: "Repositories whose inventory is older than stale-days."
+    description: "Repositories whose inventory lags the default branch by more than stale-days."
     value: ${{ steps.build.outputs.stale-count }}
+  skipped-count:
+    description: "Repositories whose inventory could not be collected or read."
+    value: ${{ steps.build.outputs.skipped-count }}
+  pending-count:
+    description: "Assets whose owner is known only after apply."
+    value: ${{ steps.build.outputs.pending-count }}
+  teams-checked:
+    description: "true when the team list was non-empty."
+    value: ${{ steps.build.outputs.teams-checked }}
   summary-path:
     description: "Markdown summary for the tracking issue."
     value: ${{ steps.build.outputs.summary-path }}
 runs:
   using: "composite"
   steps:
+    - name: Collect inventories
+      if: inputs.org != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        ORG: ${{ inputs.org }}
+        DIR: ${{ inputs.inventories-dir }}
+      run: bash "${GITHUB_ACTION_PATH}/collect.sh" "${ORG}" "${DIR}"
+
     - name: Install graphviz
+      if: inputs.svg == 'true'
       shell: bash
       run: |
-        set -euo pipefail
-        if ! command -v dot >/dev/null && command -v apt-get >/dev/null; then
-          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends graphviz
+        if ! command -v dot > /dev/null && command -v apt-get > /dev/null; then
+          { sudo apt-get install -y -qq --no-install-recommends graphviz \
+            || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends graphviz; }; } \
+            || echo "::warning title=asset-register::graphviz install failed; register.svg is skipped"
         fi
 
     - name: Build register
       id: build
       shell: bash
       env:
+        ORG: ${{ inputs.org }}
         INVENTORIES: ${{ inputs.inventories-dir }}
         TEAMS: ${{ inputs.teams-file }}
         STALE_DAYS: ${{ inputs.stale-days }}
+        SVG: ${{ inputs.svg }}
         OUTPUT_DIR: ${{ inputs.output-dir }}
         BUNDLED_TEAMS: ${{ github.action_path }}/../../../policies/tags/teams.yml
       run: |
         set -euo pipefail
-        python3 -I "${GITHUB_ACTION_PATH}/rollup.py" --inventories "${INVENTORIES}" --output-dir "${OUTPUT_DIR}" \
-          --teams "${TEAMS:-${BUNDLED_TEAMS}}" --stale-days "${STALE_DAYS}" --svg
+        args=(--inventories "${INVENTORIES}" --output-dir "${OUTPUT_DIR}" --teams "${TEAMS:-${BUNDLED_TEAMS}}" --stale-days "${STALE_DAYS}")
+        if [ -n "${ORG}" ]; then args+=(--org "${ORG}"); fi
+        if [ "${SVG}" = "true" ]; then args+=(--svg); fi
+        python3 -I "${GITHUB_ACTION_PATH}/rollup.py" "${args[@]}"
