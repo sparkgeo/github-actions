@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Checks the DR policy pack with a real checkov run over the pass and fail
-# fixtures, then dr-report.py over the failing run's JSON. Tool path via CHECKOV.
+# Checks the DR policy pack with a real checkov run over the compliant examples
+# in docs/examples/dr and the fail fixture, checks docs/dr-checklist.md against
+# the policy ids, then dr-report.py over the failing run's JSON. Tool path via CHECKOV.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -29,20 +30,53 @@ echo "== every curated id has a fix in dr-report.py"
 nofix="$(tr , '\n' <<< "${CHECKS}" | while read -r id; do grep -q "\"${id}\":" "${REPORT}" || echo "${id}"; done)"
 [ -z "${nofix}" ] || fail "no REMEDIATION entry: ${nofix}"
 
-scan() {  # <fixture> -> $TMP/<fixture>.json
-  "${CHECKOV}" -d "${FIX}/$1" --framework terraform --external-checks-dir "${POLICIES}" \
-    --check "${CHECKS}" --skip-download -o json > "${TMP}/$1.json" 2>/dev/null || true
-  [ -s "${TMP}/$1.json" ] || fail "checkov produced no JSON for $1"
+scan() {  # <dir> <name> -> $TMP/<name>.json
+  "${CHECKOV}" -d "$1" --framework terraform --external-checks-dir "${POLICIES}" \
+    --check "${CHECKS}" --skip-download -o json > "${TMP}/$2.json" 2>/dev/null || true
+  [ -s "${TMP}/$2.json" ] || fail "checkov produced no JSON for $2"
 }
 failed_set() { jq -r '[.results.failed_checks[]? | "\(.check_id) \(.resource)"] | sort | join("\n")' "${TMP}/$1.json"; }
 
-echo "== pass fixture: zero findings"
-scan pass
-[ -z "$(failed_set pass)" ] || fail "pass fixture has findings:
-$(failed_set pass)"
+echo "== docs/examples/dr: every example is the compliant fixture and scans clean"
+EXAMPLES="${ROOT}/docs/examples/dr"
+[ -d "${EXAMPLES}/aws" ] || fail "${EXAMPLES}/aws missing (the clean-report check below reads it)"
+for ex in "${EXAMPLES}"/*/; do
+  name="example-$(basename "${ex}")"
+  scan "${ex}" "${name}"
+  jq -e '.summary.parsing_errors == 0 and .summary.passed > 0' "${TMP}/${name}.json" > /dev/null \
+    || fail "${ex} did not parse or has nothing to check: $(jq -c .summary "${TMP}/${name}.json")"
+  [ -z "$(failed_set "${name}")" ] || fail "${ex} has findings:
+$(failed_set "${name}")"
+done
+# Zero findings proves nothing if a resource was dropped: the AWS example must
+# pass every AWS and SPK_DR id, so each control is shown, not just unflagged.
+want="$(tr , '\n' <<< "${CHECKS}" | grep -E '^(CKV_AWS_|SPK_DR_)' | sort -u)"
+got="$(jq -r '[.results.passed_checks[]?.check_id] | unique[]' "${TMP}/example-aws.json")"
+unshown="$(comm -23 <(echo "${want}") <(echo "${got}"))"
+[ -z "${unshown}" ] || fail "docs/examples/dr/aws does not exercise: ${unshown}"
+
+echo "== docs/dr-checklist.md: one row per policy id, no extra ids"
+CHECKLIST="${ROOT}/docs/dr-checklist.md"
+[ -f "${CHECKLIST}" ] || fail "${CHECKLIST} missing"
+policy_ids="$(tr , '\n' <<< "${CHECKS}" | sort -u)"
+# shellcheck disable=SC2016  # the backticks are literal markdown, not a command substitution
+doc_ids="$(grep -oE '^\| `[A-Z_0-9]+` \|' "${CHECKLIST}" | grep -oE '[A-Z_0-9]+' | sort)"
+dupes="$(uniq -d <<< "${doc_ids}")"
+[ -z "${dupes}" ] || fail "checklist lists an id twice: ${dupes}"
+# The strict-checks lists per tier must match the Tier column.
+# shellcheck disable=SC2016  # literal markdown backticks
+tier_ids() { grep -E "^\| \`[A-Z_0-9]+\` \|.*\| $1 \|\$" "${CHECKLIST}" | grep -oE '^\| `[A-Z_0-9]+`' | grep -oE '[A-Z_0-9]+' | sort; }
+list_b="$(grep -E '^strict-checks: ' "${CHECKLIST}" | head -1 | sed 's/^strict-checks: //' | tr , '\n' | sort)"
+list_a="$(grep -A1 '^# Tier A: the Tier B list plus' "${CHECKLIST}" | tail -1 | sed 's/^#[[:space:]]*//' | tr , '\n' | sort)"
+[ "${list_b}" = "$(tier_ids B)" ] || fail "Tier B strict-checks list differs from the B rows:
+$(diff <(echo "${list_b}") <(tier_ids B) || true)"
+[ "${list_a}" = "$(tier_ids A)" ] || fail "Tier A strict-checks additions differ from the A rows:
+$(diff <(echo "${list_a}") <(tier_ids A) || true)"
+[ "${policy_ids}" = "${doc_ids}" ] || fail "checklist ids differ from policies/dr (< policies, > checklist):
+$(diff <(echo "${policy_ids}") <(echo "${doc_ids}") || true)"
 
 echo "== fail fixture: one finding per control"
-scan fail
+scan "${FIX}/fail" fail
 expected="$(cat <<'EOT'
 CKV_AWS_133 aws_db_instance.main
 CKV_AWS_134 aws_elasticache_cluster.cache
@@ -92,7 +126,7 @@ grep -qF "\`CKV_AWS_21\` on \`aws_s3_bucket.logs\`" "${TMP}/report/report.md" ||
 grep -q 'DR readiness' "${TMP}/report/summary" || fail "step summary"
 grep -q '^::warning title=dr-check::aws_s3_bucket.logs skips CKV_AWS_21 without a reason' "${TMP}/report/log" || fail "skip warning: $(cat "${TMP}/report/log")"
 
-run_report "${TMP}/pass.json"
+run_report "${TMP}/example-aws.json"
 [ "${rc}" -eq 0 ] || fail "clean report rc ${rc}"
 grep -q '^## DR readiness: no findings' "${TMP}/report/report.md" || fail "clean heading: $(head -2 "${TMP}/report/report.md")"
 

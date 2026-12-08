@@ -1,7 +1,7 @@
 # Curated checkov checks for backup and DR readiness (issue #93, plan Steps 8
 # and 19). One id per line; text after # is a comment. Only lines that start
 # with CKV are read. tests/dr-check/run.sh fails when an id is unknown to the
-# pinned checkov. The tier table per id comes with docs/dr-checklist.md (#95).
+# pinned checkov. The tier per id is in docs/dr-checklist.md (#95).
 CKV_AWS_21    # S3 versioning enabled
 CKV_AWS_144   # S3 cross-region replication
 CKV_AWS_133   # RDS backup retention configured

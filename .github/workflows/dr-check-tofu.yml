@@ -5,7 +5,7 @@ name: DR Check (OpenTofu)
 # plus the SPK_DR_* graph policies with the checkov composite: an advisory run
 # over every check feeds one updating PR comment (grouped by resource, with
 # remediation and suppressions that lack a reason), then the strict-checks
-# subset runs as the gate. Tiers per id: docs/dr-checklist.md (#95, planned).
+# subset runs as the gate. Tiers per id: docs/dr-checklist.md (#95).
 #
 # Deliberately does NOT use step-security/harden-runner: this workflow runs in
 # the caller's context and may be consumed by private repos where third-party
