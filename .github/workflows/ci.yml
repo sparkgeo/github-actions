@@ -2344,8 +2344,10 @@ jobs:
           BAD: ${{ steps.bad.outcome }}/${{ steps.bad.outputs.finding-count }}/${{ steps.bad.outputs.unpinned-count }}
           REPORT: ${{ steps.report-only.outcome }}/${{ steps.report-only.outputs.finding-count }}
         run: |
-          [ "${BAD}" = "failure/4/3" ] && [ "${REPORT}" = "success/4" ] \
-            || { echo "::error title=hadolint::bad '${BAD}' (want failure/4/3), report-only '${REPORT}' (want success/4)"; exit 1; }
+          if [ "${BAD}" != "failure/4/3" ] || [ "${REPORT}" != "success/4" ]; then
+            echo "::error title=hadolint::bad '${BAD}' (want failure/4/3), report-only '${REPORT}' (want success/4)"
+            exit 1
+          fi
 
   # Dogfood the reusable workflow at this commit's composite.
   container-lint-workflow:
