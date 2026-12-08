@@ -1,0 +1,12 @@
+# Exact pins for the verify-python tool venv, also used as a constraints file
+# (-c) for the caller's project install so its dev extra cannot move them. A
+# tool that changes its output format silently turns the brief into a liar:
+# bumping crosshair-tool or mutmut needs tests/verify-python/run.sh and the
+# ci.yml outcome checks reviewed.
+crosshair-tool==0.0.111
+icontract==2.7.3
+deal==4.24.6
+hypothesis==6.169.3
+pytest==9.1.1
+mypy==2.4.0
+mutmut==3.8.0

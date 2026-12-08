@@ -1,0 +1,20 @@
+[project]
+name = "verify-example-tiles"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = ["icontract"]
+
+[project.optional-dependencies]
+# versions come from the action's requirements.txt, used as a constraints file (-c)
+dev = ["hypothesis", "pytest", "crosshair-tool", "mypy", "mutmut"]
+
+[tool.pytest.ini_options]
+markers = ["property: property-based test, one per acceptance criterion"]
+pythonpath = ["."]
+
+[tool.mypy]
+strict = true
+
+[tool.mutmut]
+source_paths = ["tiles/"]
+pytest_add_cli_args_test_selection = ["tests/"]

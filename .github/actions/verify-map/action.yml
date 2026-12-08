@@ -14,7 +14,7 @@ inputs:
     description: "verify.yml in the repository."
     default: "verify.yml"
   high-risk-globs:
-    description: "Space-separated fallback globs; empty uses the HIGH_RISK_GLOBS list in check.py (docs/verification.md section 5)."
+    description: "Space-separated fallback globs; empty uses the HIGH_RISK_GLOBS list in riskglobs.py (docs/verification.md section 5)."
     default: ""
   changed-list:
     description: "File listing changed paths; empty derives it from the pull request (merge base...head; needs the history, fetch-depth: 0) or, outside a pull request, lists the whole tree."
