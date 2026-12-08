@@ -35,6 +35,7 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | Verify (Models) | [`verify-models.yml`](.github/workflows/verify-models.yml) | `workflow_call` | Reusable model checking: TLC (optionally Apalache) on every changed `.tla` with a `.cfg` and Alloy on every changed `.als`, plus the specs whose mapped code changed; violations, counterexample instances and vacuous runs block with the trace in the PR comment; a model-drift reminder when covered code changed without its spec (#130). Inputs: `specs` (explicit list), `specs-dir` (default `specs/`), `map-path`, `tlc-workers`, `use-apalache`, `timeout-minutes` (default 30), `artifact-name`. Outputs `tla`, `alloy`, `blocking`. A read-only `models` job and a `report` job that posts one rolling PR comment (by marker), gate last. `runs-on` defaults to Blacksmith x64 (x64 only; use `ubuntu-latest` without the Blacksmith app); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
 | Verify (Lean) | [`verify-lean.yml`](.github/workflows/verify-lean.yml) | `workflow_call` | Reusable machine-checked proof gate: `lake build --wfail` (any `sorry` fails) with the Mathlib cache, `.olean` tree and build log kept as evidence (400 days); a `kani` job runs `cargo kani` when a `kani::proof` harness exists; one comment and gate over both (#131). Inputs: `project-dir` (default `proofs/`), `lean-toolchain`, `use-mathlib-cache`, `retain-artifacts-days` (default 400), `kani-dir`, `kani-version`, `timeout-minutes` (default 60), `artifact-name`, `gate` (default `true`; `false` reports only). Outputs `lean`, `kani`, `blocking`. Read-only `lean` and `kani` jobs and a `report` job that posts one rolling PR comment (by marker), gate last; the Lean cache is saved only from the default branch. `runs-on` defaults to Blacksmith x64 (x64 only; use `ubuntu-latest` without the Blacksmith app); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
 | Lint Helm | [`lint-helm.yml`](.github/workflows/lint-helm.yml) | `workflow_call` | Reusable kubeconform gate — renders Helm charts / Kustomize overlays and validates against Kubernetes API schemas; blocks on schema errors |
+| Container Scan | [`container-scan.yml`](.github/workflows/container-scan.yml) | `workflow_call` | Reusable trivy gate — OS and language-package CVEs plus embedded secrets in a built image (registry ref or `docker save` artifact); SARIF to Security tab; blocks on `fail-on-severity` (CVSS, shared `severity-gate`) and on any secret. Inputs: `image-ref` or `image-artifact` (+ `image-tar`, default `image.tar`), `scanners` (default `vuln,secret`), `fail-on-severity` (default `critical`), `ignore-unfixed` (default `false`), `trivyignore-path` (default `.trivyignore`), `sarif-upload` (default `true`), `sarif-category` (default `trivy-image`), `vex-artifact`, `registry` and `registry-username` with secret `registry-password`. Outputs `max-severity`, `max-score`, `secret-count`, `vex-suppressed-count`. `runs-on` defaults to Blacksmith x64 (x64 only; use `ubuntu-latest` without the Blacksmith app); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
 | Dependency Scan (App) | [`dep-scan-app.yml`](.github/workflows/dep-scan-app.yml) | `workflow_call` | Reusable osv-scanner gate — scans all lockfiles against the OSV database; blocks on `fail-on-severity` and, with `fail-on-malicious` (default `true`), on any `MAL-*` advisory; SARIF to Security tab; `runs-on` defaults to Blacksmith x64 (#5) |
 | SBOM Generate | [`sbom-generate.yml`](.github/workflows/sbom-generate.yml) | `workflow_call` | Reusable syft build step — generates CycloneDX and SPDX SBOMs, uploads them as a workflow artefact, attaches them to the GitHub release on `release` events; `runs-on` defaults to Blacksmith x64 (#62) |
 | SBOM Scan | [`sbom-scan.yml`](.github/workflows/sbom-scan.yml) | `workflow_call` | Reusable grype gate — downloads the SBOM artefact, matches it against the vulnerability database, blocks at or above `fail-on-severity` via the shared severity gate, uploads SARIF to the Security tab; `runs-on` defaults to Blacksmith x64 (#63) |
@@ -75,6 +76,7 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | Syft SBOM | [`syft`](.github/actions/syft/action.yml) | Generates a Software Bill of Materials (CycloneDX JSON, SPDX JSON) from a directory or an image reference; writes `sbom/sbom.cyclonedx.json` and `sbom/sbom.spdx.json`. Installs a checksum-verified syft binary (x64 or arm64) | `version` (default: `1.54.1`), `target` (default: `.`), `formats` (default: `cyclonedx-json,spdx-json`), `output-dir` (default: `sbom`) |
 | Grype SBOM Scan | [`grype`](.github/actions/grype/action.yml) | Matches an SBOM file against the grype vulnerability database; the shared `severity-gate` annotates each affected package and blocks at or above `fail-on-severity`; uploads SARIF. Installs a checksum-verified grype binary (x64 or arm64) | `version` (default: `0.122.1`), `sbom` (default: `sbom/sbom.cyclonedx.json`), `fail-on-severity` (default: `critical`), `only-fixed` (default: `false`), `sarif-upload` (default: `true`), `sarif-category` (default: `grype`), `vex` (default: `""`; merged OpenVEX document whose not-affected matches drop out of the gate) |
 | Trivy Package Scan | [`trivy`](.github/actions/trivy/action.yml) | Scans a directory of unpacked packages (Lambda deployment packages and layers) with `trivy rootfs`, which reads installed packages (`*.dist-info`, `node_modules`, jars); the shared `severity-gate` annotates each affected package and blocks at or above `fail-on-severity`; uploads SARIF. Installs the pinned trivy release verified against a recorded sha256 (x64 only) | `target` (required), `version` (default: `0.75.0`), `version-sha256`, `fail-on-severity` (default: `critical`), `sarif-upload` (default: `true`), `sarif-category` (default: `trivy`) |
+| Trivy Image Scan | [`trivy-image`](.github/actions/trivy-image/action.yml) | Container image vulnerability and secret scan (`trivy image`); step-summary table, SARIF; the shared `severity-gate` annotates each affected package and blocks at or above `fail-on-severity`; a secret always blocks, even at `none`. Installs the pinned trivy release verified against a recorded sha256 (x64 only) | `version` (default: `0.75.0`), `version-sha256`, `image-ref`, `image-artifact`, `image-tar` (default: `image.tar`), `scanners` (default: `vuln,secret`; vuln and/or secret only), `fail-on-severity` (default: `critical`), `ignore-unfixed` (default: `false`), `trivyignore-path` (default: `.trivyignore`), `sarif-upload` (default: `true`), `sarif-category` (default: `trivy-image`), `registry`, `registry-username`, `registry-password` (default: `""`; login to that host only), `vex` (default: `""`; OpenVEX document whose not-affected findings are not gated) |
 | VEX | [`vex`](.github/actions/vex/action.yml) | Checks OpenVEX statements (status, product, justification for `not_affected`, action statement for `affected`), flags statements whose packages are not in the SBOM, merges them with a checksum-verified vexctl and writes a CycloneDX VEX copy | `statements-dir` (default: `vex`), `sbom` (default: `sbom/sbom.cyclonedx.json`), `output-dir` (default: `vex-out`), `version` (default: `0.4.4`) |
 | Pytest Coverage Gate | [`pytest`](.github/actions/pytest/action.yml) | Runs pytest under coverage.py; fails on test failures or line coverage below the threshold. Inline annotations for failed tests, counts and coverage in the step summary, JUnit + coverage XML kept as an artifact. Detects uv.lock (checksum-verified uv, x64 or arm64), poetry.lock (poetry) or requirements*.txt (pip). Outputs `tests-total`, `tests-failed`, `tests-skipped`, `coverage-percent` | `working-directory` (default: `.`), `python-version` (default: `""` — `.python-version`, then `requires-python`, then `3.12`), `coverage-threshold` (default: `80`; `0` disables), `coverage-source` (default: `""`), `extra-args` (default: `""`), `install-command` (default: `""`), `artifact-name` (default: `pytest-results`), `uv-version` (default: `0.12.23`), `uv-sha256` / `uv-sha256-arm64` (defaults match `uv-version`), `poetry-version` (default: `2.5.1`) |
 | Node Test Coverage Gate | [`node-test`](.github/actions/node-test/action.yml) | Runs vitest or jest (auto-detected from package.json) under coverage; fails on test failures or line coverage below the threshold. Inline annotations for failed tests, counts and coverage in the step summary, JUnit + cobertura XML kept as an artifact. Detects pnpm / yarn / npm from the lockfile and caches on it. Outputs `tests-total`, `tests-failed`, `tests-skipped`, `coverage-percent` | `working-directory` (default: `.`), `node-version` (default: `""` — `.nvmrc`, then `.node-version`, then `22`), `coverage-threshold` (default: `80`; `0` disables), `extra-args` (default: `""`), `install-command` (default: `""`), `test-command` (default: `""`), `pnpm-version` (default: `""`), `artifact-name` (default: `node-test-results`) |
@@ -1309,6 +1311,91 @@ IaC declares what should exist; the account shows what does. The `steampipe` and
 The role needs only `tag:GetResources`, `tag:GetTagKeys` and `tag:GetTagValues`, trusted for that repo's default branch: [`docs/oidc-trust-policies.md`](docs/oidc-trust-policies.md#asset-drift-role-read-only). One issue per account ("Asset drift: account 123456789012") is opened or updated while any list is non-empty and closed by the next clean run; `drift.json`, the report and the raw query are kept 90 days in the `asset-drift-<account>` artefact. Matching rules, limits and how to clear each entry: [`docs/asset-inventory.md`](docs/asset-inventory.md#live-drift).
 
 **Egress** for the Steampipe composite: `github.com`, `release-assets.githubusercontent.com` (binary and embedded Postgres), `hub.steampipe.io`, `ghcr.io`, `pkg-containers.githubusercontent.com` (plugins), plus the AWS API endpoints of every queried region. **Other clouds:** the same shape works with the `gcp` and `azure` plugins over `gcp_project`/`azure_resource` tag columns; Turbot's `steampipe-mod-gcp-tags` and `steampipe-mod-azure-tags` carry the equivalent controls. The mods, including `steampipe-mod-aws-tags`, run under Powerpipe since Steampipe 1.0 and are not wired here; the mandatory-tag control they implement is the untagged list above.
+
+### Container Scan (trivy)
+
+The PR/CI gate for built images. [trivy](https://github.com/aquasecurity/trivy) scans OS packages and language dependencies inside the image for known CVEs and finds embedded secrets, in one pass, for any stack. Pairs with `container-lint.yml` (Dockerfile before the build) and, later, `cosign` signing (#15).
+
+Two ways to hand the image over. If the build job pushes to a registry, pass the reference:
+
+```yaml
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.build.outputs.image }}
+    steps:
+      - uses: actions/checkout@<SHA>
+      - id: build
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY}:${GITHUB_SHA}"
+          docker build -t "$IMAGE" . && docker push "$IMAGE"
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+  scan:
+    needs: build
+    uses: sparkgeo/github-actions/.github/workflows/container-scan.yml@<SHA>
+    permissions:
+      contents: read
+      security-events: write
+    with:
+      actions-ref: <SHA>
+      image-ref: ${{ needs.build.outputs.image }}
+```
+
+If the image is not pushed on PRs, save it as an artifact; the scan job downloads it:
+
+```yaml
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@<SHA>
+      - run: docker build -t app:pr . && docker save app:pr -o image.tar
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with: { name: image, path: image.tar, retention-days: 1 }
+  scan:
+    needs: build
+    uses: sparkgeo/github-actions/.github/workflows/container-scan.yml@<SHA>
+    permissions:
+      contents: read
+      actions: read            # download the artifact
+      security-events: write
+    with:
+      actions-ref: <SHA>
+      image-artifact: image
+```
+
+A private image on a registry needs a login. The credentials go only to `registry`, through `trivy registry login`. For ghcr.io the job token is enough with `packages: read`:
+
+```yaml
+  scan:
+    uses: sparkgeo/github-actions/.github/workflows/container-scan.yml@<SHA>
+    permissions:
+      contents: read
+      packages: read           # pull the private image
+      security-events: write
+    with:
+      actions-ref: <SHA>
+      image-ref: ghcr.io/<org>/<app>@sha256:<digest>
+      registry: ghcr.io
+      registry-username: ${{ github.actor }}
+    secrets:
+      registry-password: ${{ secrets.GITHUB_TOKEN }}
+```
+
+Scanning two images in one repo? Give each call its own `sarif-category`, or the second upload replaces the first in the Security tab.
+
+**Severity.** The shared `severity-gate` scores each finding by its highest CVSS v3 or v4 base score, or by trivy's label when no source scores it (docs/gate-policy.md): `critical` (default) blocks at 9.0, `high` at 7.0, `medium` at 4.0, `low` at 0.1, `none` reports only. The job summary counts findings by trivy's label, so a HIGH-labelled finding with an NVD score of 9.8 blocks at `critical`. A secret found in the image always blocks, even at `none` (docs/gate-policy.md: secrets are not configurable). `scanners` takes `vuln`, `secret` or both; trivy's misconfig and license scanners are refused because nothing here would count or gate them. `ignore-unfixed: true` drops findings with no fixed version yet. `sbom-scan.yml` (grype on the SBOM) is the other image gate: pick one per image, or keep `.trivyignore` and `.grype.yaml` in step if you run both.
+
+**Accepted risk.** Put the CVE in a `.trivyignore` at the repo root, one per line, with the reason and an expiry date in a comment; review the file at the expiry. The EPSS/KEV override (#80) adjusts severities ahead of this gate once it lands.
+
+```
+# CVE-2024-12345: only reachable via the admin CLI, not shipped in this image. Review by 2026-12-31.
+CVE-2024-12345
+```
+
+**VEX.** When a finding has been triaged as not affected, record it as an OpenVEX statement rather than a `.trivyignore` line. `vex.yml` (#232) publishes the statements beside the SBOM; pass its artefact as `vex-artifact: vex`. trivy runs with `--vex --show-suppressed`, so a covered finding becomes a "not affected per VEX" notice, is counted in the job summary, and is left out of the gate. Name the package URL as the product (for example `pkg:apk/alpine/busybox@1.36.0-r9`). trivy and grype both match that form, so one statement serves the image scan and the SBOM scan.
+
+**Egress.** The vulnerability DB comes from `ghcr.io` (`aquasecurity/trivy-db`), cached per day; the image registry (`ghcr.io`, ECR, `cgr.dev`, …) when `image-ref` is used.
 
 ## Consuming repo CI setup
 

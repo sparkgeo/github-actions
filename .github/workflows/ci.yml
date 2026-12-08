@@ -2294,6 +2294,92 @@ jobs:
         run: |
           [ "${OUT}" = "failure/failure/2" ] || { echo "::error title=verify-lean::lean/kani/blocking '${OUT}' (want failure/failure/2)"; exit 1; }
 
+  # Scan a digest-pinned Chainguard image with trivy-image (expected clean at
+  # the default gate); the gate scripts are unit-tested against recorded output.
+  trivy-image:
+    name: Trivy Image
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write  # SARIF upload to the Security tab
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Gate script fixtures
+        shell: bash
+        run: bash tests/container-scan/run.sh
+
+      - uses: ./.github/actions/trivy-image
+        with:
+          image-ref: cgr.dev/chainguard/static:latest@sha256:fe55470f22d3259488d9d3739168d8f04da67755f0b69382bc26eda4a7d3d327
+
+      # VEX (issue #232): alpine 3.18.0 with a statement marking busybox
+      # CVE-2022-48174 not_affected; advisory gate, asserts trivy applied it.
+      # alpine 3.18.0 is a deliberate, digest-pinned fixture: do not upgrade
+      # it. run.sh holds the stable offline VEX test; a count other than 1
+      # here means the trivy DB changed.
+      - id: vex
+        uses: ./.github/actions/trivy-image
+        with:
+          image-ref: alpine:3.18.0@sha256:02bb6f428431fbc2809c5d1b41eab5a68350194fb508869a33cb1af4444c9b11
+          fail-on-severity: none
+          sarif-upload: "false"
+          vex: tests/container-scan/fixtures/vex.openvex.json
+
+      - name: Assert the VEX statement was applied
+        env:
+          SUPPRESSED: ${{ steps.vex.outputs.vex-suppressed-count }}
+        run: |
+          if [ "${SUPPRESSED}" != "1" ]; then
+            echo "::error title=trivy::expected 1 finding suppressed by the VEX, got ${SUPPRESSED}"
+            exit 1
+          fi
+
+  # Dogfood the reusable workflow at the PR head and check its outputs.
+  container-scan-workflow:
+    name: Container Scan (workflow)
+    uses: ./.github/workflows/container-scan.yml
+    permissions:
+      contents: read
+    with:
+      image-ref: cgr.dev/chainguard/static:latest@sha256:fe55470f22d3259488d9d3739168d8f04da67755f0b69382bc26eda4a7d3d327
+      sarif-upload: false
+      runs-on: blacksmith-2vcpu-ubuntu-2404
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  container-scan-workflow-verify:
+    name: Container Scan (workflow outputs)
+    needs: container-scan-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      # The trivy DB keeps adding low and medium entries for the pinned
+      # Chainguard image, so max-severity is checked as a valid value below
+      # the default critical gate, not as an exact one. run.sh holds the
+      # exact-value tests on recorded output.
+      - name: Assert outputs
+        env:
+          GOT: ${{ needs.container-scan-workflow.outputs.max-severity }}/${{ needs.container-scan-workflow.outputs.secret-count }}/${{ needs.container-scan-workflow.outputs.vex-suppressed-count }}
+        run: |
+          if ! [[ "${GOT}" =~ ^(none|low|medium|high)/0/0$ ]]; then
+            echo "::error title=container-scan::outputs '${GOT}', want <none|low|medium|high>/0/0"
+            exit 1
+          fi
+
   # Lint the committed Dockerfile fixtures with hadolint and enforce digest
   # pinning; the digest-check script is unit-tested first.
   hadolint:
