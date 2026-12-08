@@ -1,0 +1,27 @@
+{
+  "SchemaVersion": 2,
+  "ArtifactName": "rendered",
+  "ArtifactType": "filesystem",
+  "Results": [
+    {
+      "Target": "kustomize overlay a,b:c\n::warning::forged (rendered)",
+      "Class": "config",
+      "Misconfigurations": [
+        {
+          "ID": "KSV-0001,x:y",
+          "Title": "100% hostile",
+          "Message": "x\n::error title=pwned::boom",
+          "Severity": "HIGH",
+          "Status": "FAIL"
+        },
+        {
+          "ID": "KSV-0002",
+          "Title": "No message",
+          "Message": null,
+          "Severity": "MEDIUM",
+          "Status": "FAIL"
+        }
+      ]
+    }
+  ]
+}
