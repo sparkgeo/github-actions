@@ -26,10 +26,10 @@ for want in "domain example.com has no authorisation" "is not a hostname" "domai
   grep -qF "${want}" "${TMP}/scope.log" || fail "bad scope: missing '${want}': $(cat "${TMP}/scope.log")"
 done
 set +e; python3 -I "${REC}" check-scope --scope "${TMP}/nope.json" > "${TMP}/scope.log" 2>&1; rc=$?; set -e
-[ "${rc}" -eq 1 ] && grep -qF "does not exist" "${TMP}/scope.log" || fail "a missing scope file must fail (rc ${rc})"
+{ [ "${rc}" -eq 1 ] && grep -qF "does not exist" "${TMP}/scope.log"; } || fail "a missing scope file must fail (rc ${rc})"
 echo '{"domains": [], "known_hosts": []}' > "${TMP}/empty-scope.json"
 set +e; python3 -I "${REC}" check-scope --scope "${TMP}/empty-scope.json" > "${TMP}/scope.log" 2>&1; rc=$?; set -e
-[ "${rc}" -eq 1 ] && grep -qF "no domains" "${TMP}/scope.log" || fail "a scope without domains must fail (rc ${rc})"
+{ [ "${rc}" -eq 1 ] && grep -qF "no domains" "${TMP}/scope.log"; } || fail "a scope without domains must fail (rc ${rc})"
 python3 -I "${REC}" check-scope --scope "${HERE}/../../docs/examples/easm-scope.json" || fail "the example scope must pass its own check"
 
 echo "== targets: only hosts under a scoped domain, minus exclusions"
@@ -66,7 +66,7 @@ grep -qF '| old.example.com | team-platform | scope.known_hosts |' "${TMP}/out/r
 # lookalike: registered ones only, original excluded
 [ "$(q '[.findings[] | select(.kind == "lookalike-domain") | .host] | join(",")')" = "examp1e.com,examplea.com" ] || fail "lookalikes: $(q '[.findings[] | select(.kind == "lookalike-domain") | .host]')"
 # ordering: severity then kind
-[ "$(q '.findings[0].kind')" = "nuclei" ] && [ "$(q '.findings[0].severity')" = "high" ] || fail "first finding should be a high nuclei finding (kind order within high: nuclei < takeover < unknown)"
+{ [ "$(q '.findings[0].kind')" = "nuclei" ] && [ "$(q '.findings[0].severity')" = "high" ]; } || fail "first finding should be a high nuclei finding (kind order within high: nuclei < takeover < unknown)"
 [ "$(q '.counts | "\(.["unknown-asset"]) \(.["takeover-candidate"]) \(.nuclei) \(.["lookalike-domain"]) \(.["retired-candidate"])"')" = "4 1 2 2 1" ] || fail "counts $(q '.counts')"
 [ "$(q '.live_hosts')" = "7" ] || fail "live hosts $(q '.live_hosts')"
 [ "$(q '.inventory_review')" = "true" ] || fail "4 unknown is over the threshold of 3"
@@ -99,6 +99,6 @@ python3 -I "${REC}" reconcile --scope "${FIX}/scope.json" --status "${TMP}/statu
 
 echo "== missing inputs are tolerated"
 python3 -I "${REC}" reconcile --scope "${FIX}/scope.json" --now "${NOW}" --out-dir "${TMP}/out" > /dev/null
-[ "$(q '.findings | map(select(.kind != "retired-candidate")) | length')" = "0" ] && [ "$(q '.live_hosts')" = "0" ] || fail "empty run"
+{ [ "$(q '.findings | map(select(.kind != "retired-candidate")) | length')" = "0" ] && [ "$(q '.live_hosts')" = "0" ]; } || fail "empty run"
 
 echo "all easm checks passed"
