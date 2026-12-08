@@ -9,7 +9,8 @@
         "owner": "team-platform",
         "project": "prescient",
         "environment": "prod",
-        "data-class": "confidential"
+        "data-class": "confidential",
+        "exposure": "internal"
       }
     },
     {
@@ -37,7 +38,8 @@
         "owner": "team-platform",
         "project": "prescient",
         "environment": "prod",
-        "data-class": "confidential"
+        "data-class": "confidential",
+        "exposure": "internal"
       }
     },
     {
@@ -49,7 +51,8 @@
         "owner": "team-platform",
         "project": "prescient",
         "environment": "prod",
-        "data-class": "confidential"
+        "data-class": "confidential",
+        "exposure": "internal"
       }
     },
     {
@@ -68,7 +71,8 @@
         "owner": "team-platform",
         "project": "prescient",
         "environment": "prod",
-        "data-class": "internal"
+        "data-class": "internal",
+        "exposure": "internal"
       }
     },
     {
@@ -80,7 +84,8 @@
         "owner": "team-platform",
         "project": "prescient",
         "environment": "prod",
-        "data-class": "internal"
+        "data-class": "internal",
+        "exposure": "internal"
       }
     },
     {
@@ -92,7 +97,8 @@
         "owner": "team-platform",
         "project": "prescient",
         "environment": "prod",
-        "data-class": "internal"
+        "data-class": "internal",
+        "exposure": "internal"
       }
     },
     {
@@ -104,7 +110,8 @@
         "owner": "",
         "project": "prescient",
         "environment": "prod",
-        "data-class": "internal"
+        "data-class": "internal",
+        "exposure": "internal"
       }
     },
     {
@@ -116,7 +123,8 @@
         "owner": "team-platform",
         "project": "prescient",
         "environment": "prod",
-        "data-class": "internal"
+        "data-class": "internal",
+        "exposure": "internal"
       }
     }
   ]

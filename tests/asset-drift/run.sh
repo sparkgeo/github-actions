@@ -33,9 +33,9 @@ run acct --account 123456789012
 [ "${rc}" -eq 0 ] || fail "acct rc ${rc}: $(cat "${TMP}/acct/log")"
 [ "$(d acct '.account')" = "123456789012" ] || fail "account recorded"
 [ "$(d acct '.counts | "\(.live) \(.untagged) \(.unmanaged) \(.orphaned) \(.unmatchable) \(.managed)"')" = "9 3 3 1 4 6" ] || fail "counts $(d acct .counts)"
-[ "$(d acct '.untagged[] | "\(.arn) \(.missing | join(","))"')" = "arn:aws:lambda:us-west-2:123456789012:function:legacy-cron owner,project,environment,data-class
+[ "$(d acct '.untagged[] | "\(.arn) \(.missing | join(","))"')" = "arn:aws:lambda:us-west-2:123456789012:function:legacy-cron owner,project,environment,data-class,exposure
 arn:aws:lambda:us-west-2:123456789012:function:prescient-ingest owner
-arn:aws:s3:::prescient-logs-a project,environment,data-class" ] || fail "untagged (an empty owner value counts as missing): $(d acct '.untagged')"
+arn:aws:s3:::prescient-logs-a project,environment,data-class,exposure" ] || fail "untagged (an empty owner value counts as missing): $(d acct '.untagged')"
 # The function shares its name with a declared bucket: a different service, so unmanaged.
 [ "$(d acct '.unmanaged[].arn')" = "arn:aws:ec2:us-west-2:123456789012:vpc/vpc-0abc123
 arn:aws:lambda:us-west-2:123456789012:function:legacy-cron

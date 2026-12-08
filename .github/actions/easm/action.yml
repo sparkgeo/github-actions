@@ -1,0 +1,202 @@
+name: EASM scan
+description: >-
+  External attack-surface scan (issue #184). Checks the scope file, installs
+  pinned and checksum-verified subfinder, dnsx, httpx, naabu, nuclei (with a
+  pinned nuclei-templates commit) and hash-pinned dnstwist, builds the target
+  list from the scoped domains, known hosts, certificate transparency,
+  subfinder and the register (only hosts under a scoped domain, minus
+  exclusions), discovers, assesses with non-intrusive HTTP template sets and
+  reconciles against the register with reconcile.py. Writes findings.json and
+  the Markdown reports to output-dir. Run it only from a private repository:
+  the output names unclaimed hosts, open ports and template matches
+  (docs/easm.md). Linux x64 runners only.
+
+inputs:
+  scope-file:
+    description: 'Scope JSON (docs/examples/easm-scope.json format). Nothing outside its domains is probed.'
+    required: true
+  register-file:
+    description: 'Org register assets.json (asset-register composite); empty: only scope known_hosts are expected public'
+    required: false
+    default: ''
+  output-dir:
+    description: 'Directory for findings.json, summary.md, unknown-assets.md, retired-candidates.md, public-assets.md and tool output'
+    required: false
+    default: 'easm'
+  unknown-threshold:
+    description: 'More unknown assets than this in one run flags an inventory review'
+    required: false
+    default: '3'
+  rate-limit:
+    description: 'Requests per second for httpx and nuclei (naabu uses four times this)'
+    required: false
+    default: '50'
+
+outputs:
+  findings-path:
+    description: 'Path of findings.json'
+    value: ${{ steps.reconcile.outputs.findings-path }}
+  output-dir:
+    description: 'Directory holding the reports'
+    value: ${{ steps.reconcile.outputs.output-dir }}
+  unknown-count:
+    description: 'Unknown internet-facing assets'
+    value: ${{ steps.reconcile.outputs.unknown-count }}
+  finding-count:
+    description: 'All findings, retired candidates included'
+    value: ${{ steps.reconcile.outputs.finding-count }}
+  degraded:
+    description: "'true' when a tool failed or timed out, or no target answered: an empty result is then not a clean one"
+    value: ${{ steps.reconcile.outputs.degraded }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check the scope file and the runner
+      shell: bash
+      env:
+        SCOPE: ${{ inputs.scope-file }}
+        THRESHOLD: ${{ inputs.unknown-threshold }}
+        RATE: ${{ inputs.rate-limit }}
+      run: |
+        set -euo pipefail
+        python3 -I "${GITHUB_ACTION_PATH}/reconcile.py" check-scope --scope "${SCOPE}"
+        if [ "${RUNNER_OS}" != "Linux" ] || [ "${RUNNER_ARCH}" != "X64" ]; then
+          echo "::error title=easm::the pinned tool builds are linux amd64; this runner is ${RUNNER_OS}/${RUNNER_ARCH}"
+          exit 1
+        fi
+        for v in "${THRESHOLD}" "${RATE}"; do
+          [[ "${v}" =~ ^[0-9]+$ ]] || { echo "::error title=easm::unknown-threshold and rate-limit must be whole numbers"; exit 1; }
+        done
+
+    - name: Install pinned tools
+      shell: bash
+      env:
+        SUBFINDER: '2.17.0 a39c3e5c7a26ef3c430915c4d6cbf7716a00f26769a75e9405aba796142eba37'
+        DNSX: '1.3.1 438b964653056dd51dcfe614b1a16f8bced3cc48a1d27bc07cc6fdf2ef2a9533'
+        HTTPX: '1.12.0 9d8439e8b6c9aa7d1e2314817a392e00d5178da3af5652f7475f88868f418f76'
+        NAABU: '2.6.1 018c4c9884dea971eda860435ede3021d1150732f34cfd245498c6726d8cab90'
+        NUCLEI: '3.11.1 ea63d4ae232808cd7c6bc00d0142428e231fab59dae01042246097d195835ab6'
+        TEMPLATES: 'v10.5.4 e7a2f7f0267cc447568b0463bf398a85685e6793'
+        DNSTWIST: '20250130 41dbe883097696b07f293069cf4c88cca52279d7881d90e53017062cece2ce34'
+      run: |
+        set -euo pipefail
+        BIN="${RUNNER_TEMP}/easm-bin"; mkdir -p "${BIN}"
+        CURL=(curl -sSfL --connect-timeout 10 --max-time 300 --retry 3 --retry-all-errors)
+        get() {  # <name> "<version> <sha256>"
+          local version sum zip
+          read -r version sum <<< "${2}"
+          zip="${RUNNER_TEMP}/${1}.zip"
+          "${CURL[@]}" -o "${zip}" "https://github.com/projectdiscovery/${1}/releases/download/v${version}/${1}_${version}_linux_amd64.zip"
+          echo "${sum}  ${zip}" | sha256sum -c --quiet
+          unzip -qo "${zip}" "${1}" -d "${BIN}"
+        }
+        get subfinder "${SUBFINDER}"
+        get dnsx "${DNSX}"
+        get httpx "${HTTPX}"
+        get naabu "${NAABU}"
+        get nuclei "${NUCLEI}"
+        read -r tag commit <<< "${TEMPLATES}"
+        T="${RUNNER_TEMP}/nuclei-templates"
+        rm -rf "${T}"
+        timeout 300 git -c advice.detachedHead=false clone --quiet --depth 1 --branch "${tag}" \
+          https://github.com/projectdiscovery/nuclei-templates "${T}"
+        [ "$(git -C "${T}" rev-parse HEAD)" = "${commit}" ] \
+          || { echo "::error title=easm::nuclei-templates ${tag} is not commit ${commit}"; exit 1; }
+        # dnstwist has no required dependencies; a venv keeps pip off the system Python (PEP 668)
+        read -r version sum <<< "${DNSTWIST}"
+        python3 -m venv "${RUNNER_TEMP}/dnstwist-venv"
+        echo "dnstwist==${version} --hash=sha256:${sum}" > "${RUNNER_TEMP}/dnstwist-requirements.txt"
+        timeout 300 "${RUNNER_TEMP}/dnstwist-venv/bin/pip" install --quiet --disable-pip-version-check \
+          --require-hashes --no-deps --only-binary :all: -r "${RUNNER_TEMP}/dnstwist-requirements.txt"
+        ln -sf "${RUNNER_TEMP}/dnstwist-venv/bin/dnstwist" "${BIN}/dnstwist"
+
+    - name: Discover and assess
+      shell: bash
+      env:
+        SCOPE: ${{ inputs.scope-file }}
+        REGISTER: ${{ inputs.register-file }}
+        OUT: ${{ inputs.output-dir }}
+        RATE: ${{ inputs.rate-limit }}
+        DISABLE_NUCLEI_TEMPLATES_PUBLIC_DOWNLOAD: 'true'
+      run: |
+        set -euo pipefail
+        export PATH="${RUNNER_TEMP}/easm-bin:${PATH}"  # the pinned tools only, and only for this step
+        W="${OUT}/raw"; mkdir -p "${W}"
+        STATUS="${W}/status.tsv"; : > "${STATUS}"
+        # run_tool <name> <output file> <minutes> <command...>: records exit code and output lines, never aborts
+        run_tool() {
+          local name="$1" out="$2" mins="$3" rc=0
+          shift 3
+          timeout "${mins}m" "$@" || rc=$?
+          printf '%s\t%s\t%s\n' "${name}" "${rc}" "$( [ -f "${out}" ] && wc -l < "${out}" || echo 0)" >> "${STATUS}"
+        }
+        jq -r '.domains[].domain' "${SCOPE}" > "${W}/domains.txt"
+        crt() {
+          set -o pipefail  # bash -c does not inherit it; a curl failure must count
+          local rc=0 d
+          : > "${W}/crtsh.txt"
+          while IFS= read -r d; do
+            curl -sSfL --connect-timeout 10 --max-time 120 --retry 2 "https://crt.sh/?q=%25.${d}&output=json" \
+              | jq -r '.[].name_value' | tr ',' '\n' >> "${W}/crtsh.txt" || rc=1
+          done < "${W}/domains.txt"
+          return "${rc}"
+        }
+        export W; export -f crt
+        run_tool crtsh "${W}/crtsh.txt" 10 bash -c crt  # timeout runs programs, not functions
+        run_tool subfinder "${W}/subfinder.txt" 15 subfinder -dL "${W}/domains.txt" -silent -all -o "${W}/subfinder.txt"
+        targets=(--scope "${SCOPE}" --out "${W}/targets.txt" --hosts "${W}/crtsh.txt" --hosts "${W}/subfinder.txt")
+        [ -n "${REGISTER}" ] && targets+=(--register "${REGISTER}")
+        python3 -I "${GITHUB_ACTION_PATH}/reconcile.py" targets "${targets[@]}"
+        run_tool dnsx "${W}/dnsx.jsonl" 15 dnsx -l "${W}/targets.txt" -silent -a -aaaa -cname -resp -json -o "${W}/dnsx.jsonl"
+        jq -r 'select((.a // []) + (.aaaa // []) | length > 0) | .host' "${W}/dnsx.jsonl" 2>/dev/null | sort -u > "${W}/resolved.txt" || true
+        run_tool httpx "${W}/httpx.jsonl" 20 httpx -l "${W}/resolved.txt" -silent -json -status-code -title -tech-detect \
+          -ports 80,443,8080,8443 -rate-limit "${RATE}" -o "${W}/httpx.jsonl"
+        run_tool naabu "${W}/naabu.jsonl" 20 naabu -list "${W}/resolved.txt" -top-ports 100 -scan-type c \
+          -rate "$((RATE * 4))" -silent -json -o "${W}/naabu.jsonl"
+        jq -r '.url' "${W}/httpx.jsonl" 2>/dev/null | sort -u > "${W}/urls.txt" || true
+        T="${RUNNER_TEMP}/nuclei-templates/http"
+        if [ -s "${W}/urls.txt" ]; then
+          # -ni: no out-of-band interactsh callbacks; -duc: no template or engine download
+          run_tool nuclei "${W}/nuclei.jsonl" 45 nuclei -l "${W}/urls.txt" -silent -duc -ni \
+            -t "${T}/exposures/" -t "${T}/misconfiguration/" -t "${T}/takeovers/" -t "${T}/cves/" \
+            -severity medium,high,critical -rate-limit "${RATE}" -timeout 10 -max-host-error 30 -jsonl -o "${W}/nuclei.jsonl"
+        fi
+        twist() {
+          local rc=0 d i=0
+          while IFS= read -r d; do
+            i=$((i + 1))
+            dnstwist --registered --format json "${d}" > "${W}/dnstwist-${i}.json" || { rc=1; echo '[]' > "${W}/dnstwist-${i}.json"; }
+          done < "${W}/domains.txt"
+          jq -s 'add // []' "${W}"/dnstwist-*.json > "${W}/dnstwist.json"
+          return "${rc}"
+        }
+        export -f twist
+        run_tool dnstwist "${W}/dnstwist.json" 20 bash -c twist
+        jq -Rn '[inputs | split("\t") | {key: .[0], value: {rc: (.[1] | tonumber), lines: (.[2] | tonumber)}}] | from_entries' \
+          "${STATUS}" > "${W}/status.json"
+
+    - name: Reconcile
+      id: reconcile
+      shell: bash
+      env:
+        SCOPE: ${{ inputs.scope-file }}
+        REGISTER: ${{ inputs.register-file }}
+        OUT: ${{ inputs.output-dir }}
+        THRESHOLD: ${{ inputs.unknown-threshold }}
+      run: |
+        set -euo pipefail
+        W="${OUT}/raw"
+        args=(--scope "${SCOPE}" --out-dir "${OUT}" --dnsx "${W}/dnsx.jsonl" --httpx "${W}/httpx.jsonl"
+              --naabu "${W}/naabu.jsonl" --nuclei "${W}/nuclei.jsonl" --dnstwist "${W}/dnstwist.json"
+              --status "${W}/status.json" --unknown-threshold "${THRESHOLD}")
+        [ -n "${REGISTER}" ] && args+=(--register "${REGISTER}")
+        python3 -I "${GITHUB_ACTION_PATH}/reconcile.py" reconcile "${args[@]}"
+        F="${OUT}/findings.json"
+        {
+          echo "findings-path=${F}"
+          echo "output-dir=${OUT}"
+          echo "unknown-count=$(jq '.counts["unknown-asset"]' "${F}")"
+          echo "finding-count=$(jq '.findings | length' "${F}")"
+          echo "degraded=$(jq -r 'if (.degraded | length) > 0 then "true" else "false" end' "${F}")"
+        } >> "${GITHUB_OUTPUT}"

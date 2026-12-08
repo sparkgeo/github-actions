@@ -40,10 +40,10 @@ run tofu tofu "${FIX}/tofu"
 [ "${rc}" -eq 0 ] || fail "tofu rc ${rc}: $(cat "${TMP}/tofu/log")"
 expected="$(cat <<'EOT'
 stacks/dev google_storage_bucket.assets google_storage_bucket assets us-central1 -
-stacks/prod aws_iam_role.app aws_iam_role app us-west-2 data-class,environment,owner,project
+stacks/prod aws_iam_role.app aws_iam_role app us-west-2 data-class,environment,exposure,owner,project
 stacks/prod aws_s3_bucket.ingest aws_s3_bucket ingest us-west-2 -
-stacks/prod aws_s3_bucket.logs["a"] aws_s3_bucket logs us-west-2 data-class,environment,project
-stacks/prod aws_s3_bucket.logs["b"] aws_s3_bucket logs us-west-2 data-class,environment,project
+stacks/prod aws_s3_bucket.logs["a"] aws_s3_bucket logs us-west-2 data-class,environment,exposure,project
+stacks/prod aws_s3_bucket.logs["b"] aws_s3_bucket logs us-west-2 data-class,environment,exposure,project
 stacks/prod module.net.aws_vpc.main aws_vpc main us-west-2 -
 stacks/prod module.net.module.subnets.aws_subnet.private[0] aws_subnet private us-west-2 -
 stacks/prod random_id.suffix random_id suffix null -
@@ -79,12 +79,12 @@ PY
 [ "$(inv tofu '.counts | "\(.resources) \(.taggable) \(.violations)"')" = "8 7 3" ] || fail "tofu counts $(inv tofu '.counts')"
 [ "$(inv tofu '.stack_kind')" = "tofu" ] || fail "stack_kind"
 [ "$(inv tofu '.generated_at')" = "${NOW}" ] || fail "generated_at"
-[ "$(inv tofu '.required_tags | join(",")')" = "owner,project,environment,data-class" ] || fail "required_tags"
+[ "$(inv tofu '.required_tags | join(",")')" = "owner,project,environment,data-class,exposure" ] || fail "required_tags"
 [ "$(output tofu resource-count)" = "8" ] || fail "resource-count output"
 [ "$(output tofu violation-count)" = "3" ] || fail "violation-count output"
 [ "$(output tofu report-path)" = "${TMP}/tofu/report.md" ] || fail "report-path output"
 [ "$(grep -c '^::warning title=asset-inventory::' "${TMP}/tofu/log")" = "3" ] || fail "one warning per resource with violations"
-grep -qF '| `aws_iam_role.app` | `stacks/prod` | owner, project, environment, data-class |  |' "${TMP}/tofu/report.md" || fail "violations table row"
+grep -qF '| `aws_iam_role.app` | `stacks/prod` | owner, project, environment, data-class, exposure |  |' "${TMP}/tofu/report.md" || fail "violations table row"
 grep -q '^<!-- asset-inventory -->' "${TMP}/tofu/report.md" || fail "report marker"
 grep -q 'asset-inventory' "${TMP}/tofu/summary" || fail "step summary"
 
@@ -97,8 +97,8 @@ echo "== cdk: templates, cdk path as source, taggable heuristics"
 run cdk cdk "${FIX}/cdk/cdk.out"
 [ "${rc}" -eq 0 ] || fail "cdk rc ${rc}: $(cat "${TMP}/cdk/log")"
 expected="$(cat <<'EOT'
-Prod AppRole4D5E6F AWS::IAM::Role true Prod/App/Role/Resource data-class,environment,owner,project
-Prod Events7G8H9I AWS::SNS::Topic true Prod/Events/Resource data-class,project
+Prod AppRole4D5E6F AWS::IAM::Role true Prod/App/Role/Resource data-class,environment,exposure,owner,project
+Prod Events7G8H9I AWS::SNS::Topic true Prod/Events/Resource data-class,exposure,project
 Prod EventsPermission AWS::Lambda::Permission false Prod/Events/Permission -
 Prod IngestBucket1A2B3C AWS::S3::Bucket true Prod/Ingest/Resource -
 EOT
@@ -111,7 +111,7 @@ ${actual}"
 [ "$(inv cdk '.resources[] | select(.id == "AppRole4D5E6F") | .identifier')" = "null" ] || fail "cdk identifier null without a *Name property"
 [ "$(inv cdk '.counts | "\(.resources) \(.taggable) \(.violations)"')" = "4 3 2" ] || fail "cdk counts $(inv cdk '.counts')"
 grep -q '^## Asset inventory: 4 resources, 2 with missing tags' "${TMP}/cdk/report.md" || fail "cdk report heading"
-grep -qF '| `AppRole4D5E6F` | `Prod` | owner, project, environment, data-class |  |' "${TMP}/cdk/report.md" || fail "cdk violations row"
+grep -qF '| `AppRole4D5E6F` | `Prod` | owner, project, environment, data-class, exposure |  |' "${TMP}/cdk/report.md" || fail "cdk violations row"
 [ "$(output cdk resource-count)/$(output cdk violation-count)/$(output cdk added-count)" = "4/2/0" ] || fail "cdk outputs"
 
 echo "== tofu edge cases: provider alias, region variable, inherited module provider, unknown tags, flat folder"
@@ -126,7 +126,7 @@ a aws_s3_bucket.pending ca-central-1 - true
 a aws_s3_bucket.west us-west-2 - false
 a aws_sqs_queue.partial ca-central-1 - false
 a module.edge.aws_sns_topic.alerts ca-central-1 - false
-b aws_s3_bucket.home us-east-1 data-class,environment,owner,project false
+b aws_s3_bucket.home us-east-1 data-class,environment,exposure,owner,project false
 EOT
 )"
 actual="$(inv edge '.resources[] | "\(.stack) \(.id) \(.region) \(if .tag_violations == [] then "-" else (.tag_violations | sort | join(",")) end) \(.tags_unknown // false)"')"
@@ -144,7 +144,7 @@ printf '[1, 2]' > "${TMP}/cdk-edge-in/List.template.json"
 run cdkedge cdk "${TMP}/cdk-edge-in"
 [ "${rc}" -eq 0 ] || fail "cdk edge rc ${rc}: $(cat "${TMP}/cdkedge/log")"
 expected="$(cat <<'EOT'
-Nat AWS::EC2::NatGateway true data-class,environment,owner,project
+Nat AWS::EC2::NatGateway true data-class,environment,exposure,owner,project
 Param AWS::SSM::Parameter true -
 Widget AWS::Example::Widget false -
 Zone AWS::Route53::HostedZone true -
