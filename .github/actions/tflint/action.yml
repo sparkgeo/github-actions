@@ -24,10 +24,17 @@ inputs:
   minimum-failure-severity:
     description: "Deprecated: use fail-on-severity. tflint-native value (error, warning, notice); when set it overrides fail-on-severity."
     default: ""
+  require-tags:
+    description: "Also enforce the Sparkgeo tagging standard (policies/tags) as a second pass with the bundled tflint config; the repo's own .tflint.hcl is untouched."
+    default: "true"
+  tags-provider:
+    description: "Which bundled tagging config to run: aws or azurerm (no tflint tag rule exists for google; checkov covers it)."
+    default: "aws"
 runs:
   using: "composite"
   steps:
     - name: Install tflint
+      id: install
       shell: bash
       env:
         TFLINT_VERSION: ${{ inputs.version }}
@@ -72,4 +79,61 @@ runs:
         # none: tflint exit 2 (issues found) passes; exit 1 (tflint could not run) still fails.
         if [ "${ADVISORY}" = "true" ] && [ "${rc}" -eq 2 ]; then rc=0; fi
         echo "::remove-matcher owner=tflint::"
+        exit "${rc}"
+
+    # Second pass with the bundled config from policies/tags/tflint, so the
+    # tagging standard is enforced without editing the consumer's .tflint.hcl.
+    # The rule reports at notice level, but a missing required tag is a policy
+    # violation, so it counts as high (as a k8s-policy deny does): it blocks at
+    # fail-on-severity high, medium and low and only reports at critical and
+    # none. Runs even when the first pass found issues, so both are reported.
+    - name: Enforce tagging standard
+      if: ${{ !cancelled() && inputs.require-tags == 'true' && steps.install.outcome == 'success' }}
+      shell: bash
+      env:
+        DIRECTORY: ${{ inputs.directory }}
+        PROVIDER: ${{ inputs.tags-provider }}
+        FAIL_ON: ${{ inputs.fail-on-severity }}
+        TAGS_DIR: ${{ github.action_path }}/../../../policies/tags/tflint
+        MATCHER: ${{ github.action_path }}/tflint-matcher.json
+        ROOTS_SCRIPT: ${{ github.action_path }}/tag-roots.py
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        case "${PROVIDER}" in
+          aws|azurerm) ;;
+          *) echo "::error title=tflint::tags-provider must be aws or azurerm, got '${PROVIDER}'"; exit 2 ;;
+        esac
+        case "${FAIL_ON}" in
+          high|medium|moderate|low) BLOCK=true ;;
+          critical|none) BLOCK=false ;;
+          *) echo "::error title=tflint::invalid fail-on-severity '${FAIL_ON}'"; exit 1 ;;
+        esac
+        CONFIG="$(cd "${TAGS_DIR}" && pwd)/${PROVIDER}.tflint.hcl"
+        [ -f "${CONFIG}" ] || { echo "::error title=tflint::tagging config ${CONFIG} not found; the checkout of this repo must include policies/tags"; exit 1; }
+        cd "${DIRECTORY}"
+        # Root modules only: a child module linted as its own root misses the
+        # root's provider default_tags, so every resource in it looks untagged.
+        python3 -I "${ROOTS_SCRIPT}" . > "${RUNNER_TEMP}/tflint-tag-roots"
+        mapfile -t ROOTS < "${RUNNER_TEMP}/tflint-tag-roots"
+        "${RUNNER_TEMP}/tflint" --init --config "${CONFIG}"
+        echo "::add-matcher::${MATCHER}"
+        rc=0
+        for root in "${ROOTS[@]}"; do
+          "${RUNNER_TEMP}/tflint" --chdir "${root}" --format compact --config "${CONFIG}" \
+            --only "${PROVIDER}_resource_missing_tags" --minimum-failure-severity=notice \
+            && r=0 || r=$?
+          # 1 (could not run) outranks 2 (issues found).
+          if [ "${r}" -eq 1 ] || { [ "${r}" -eq 2 ] && [ "${rc}" -eq 0 ]; }; then rc="${r}"; fi
+        done
+        echo "::remove-matcher owner=tflint::"
+        # exit 2 = issues found; exit 1 = tflint could not run, which always fails.
+        if [ "${rc}" -eq 2 ]; then
+          if [ "${BLOCK}" = "true" ]; then
+            echo "::error title=tflint::resources are missing required tags (owner, project, environment, data-class); see https://github.com/sparkgeo/github-actions/blob/main/docs/tagging-standard.md"
+          else
+            echo "::warning title=tflint::resources are missing required tags (owner, project, environment, data-class); reported only at fail-on-severity ${FAIL_ON}"
+            rc=0
+          fi
+        fi
         exit "${rc}"

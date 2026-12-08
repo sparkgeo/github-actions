@@ -5,7 +5,9 @@ description: |
   bundled policy set (policies/ next to this action) denies images from
   non-approved registries, unpinned or `latest` images, containers without
   resource requests/limits, containers not running as non-root, privileged
-  containers, and host namespaces, hostPath volumes or added capabilities. Consumers can add their own Rego under `policy-path`
+  containers, host namespaces, hostPath volumes or added capabilities, and
+  (require-tags) workloads or namespaces missing the Sparkgeo tagging
+  standard labels. Consumers can add their own Rego under `policy-path`
   and override the allowed registries through a `data-path` file.
 
   Installs a pinned, checksum-verified conftest binary directly. helm and
@@ -35,6 +37,9 @@ inputs:
   fail-on-severity:
     description: "Lowest severity that fails the step: critical, high, medium, low or none (docs/gate-policy.md). A deny is high and a warn is medium, so high blocks on denies and medium on warnings too; none reports only. A render failure or no targets always fails."
     default: "high"
+  require-tags:
+    description: "Enforce the Sparkgeo tagging standard (policies/tags/standard.yml) as required labels on workloads and namespaces."
+    default: "true"
 outputs:
   deny-count:
     description: "Number of policy denies across all rendered targets."
@@ -139,11 +144,18 @@ runs:
         BUNDLED_POLICIES: ${{ github.action_path }}/policies
         POLICY_PATH: ${{ inputs.policy-path }}
         DATA_PATH: ${{ inputs.data-path }}
+        REQUIRE_TAGS: ${{ inputs.require-tags }}
+        TAGS_STANDARD: ${{ github.action_path }}/../../../policies/tags/standard.yml
       run: |
         set -euo pipefail
         ARGS=(--all-namespaces -p "${BUNDLED_POLICIES}")
         [ -n "${POLICY_PATH}" ] && ARGS+=(-p "${POLICY_PATH}")
         [ -n "${DATA_PATH}" ] && ARGS+=(-d "${DATA_PATH}")
+        # tags.rego stays dormant unless the standard is loaded as data.
+        if [ "${REQUIRE_TAGS}" = "true" ]; then
+          [ -f "${TAGS_STANDARD}" ] || { echo "::error title=k8s-policy::tagging standard ${TAGS_STANDARD} not found; the checkout of this repo must include policies/tags (or set require-tags: false)"; exit 1; }
+          ARGS+=(-d "${TAGS_STANDARD}")
+        fi
         mapfile -t TARGETS < <(find "${RENDER_DIR}" \( -name helm.yaml -o -name kustomize.yaml \) -print | sort)
         # No targets writes an empty result; gate.sh fails on it, so a wrong
         # charts-dir/kustomize-dir cannot pass without checking anything.
