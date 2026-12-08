@@ -56,19 +56,8 @@ runs:
       env:
         TRIVY_VERSION: ${{ inputs.version }}
         TRIVY_SHA256: ${{ inputs.version-sha256 }}
-      run: |
-        set -euo pipefail
-        [ "${RUNNER_ARCH}" = "X64" ] || { echo "::error title=trivy::x64 runners only (got ${RUNNER_ARCH})"; exit 1; }
-        [[ "${TRIVY_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error title=trivy::version must be X.Y.Z"; exit 1; }
-        TMP="$(mktemp -d)"
-        TARBALL="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
-        curl -sSfL --retry 3 --max-time 120 -o "${TMP}/${TARBALL}" \
-          "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/${TARBALL}"
-        echo "${TRIVY_SHA256}  ${TMP}/${TARBALL}" | sha256sum -c -
-        tar -xzf "${TMP}/${TARBALL}" -C "${TMP}" trivy
-        # Install to RUNNER_TEMP and invoke by absolute path; avoids GITHUB_PATH.
-        install "${TMP}/trivy" "${RUNNER_TEMP}/trivy"
-        "${RUNNER_TEMP}/trivy" --version | head -1
+      # Shared with the other trivy composite, by path so it stays at this ref.
+      run: bash "${GITHUB_ACTION_PATH}/install.sh"
 
     - name: Scan packages
       id: scan

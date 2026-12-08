@@ -79,7 +79,7 @@ label names: `CRITICAL` 9.0, `HIGH` 7.0, `MODERATE`/`MEDIUM` 4.0, `LOW` 0.1. A
 group with neither scores 0, and its warning says to review it by hand. A
 findings file the gate cannot read fails the job rather than passing it.
 
-A trivy-json finding (the `trivy` composite, used by `serverless-scan.yml`)
+A trivy-json finding (the `trivy` composite, used by `serverless-scan.yml`, and the `trivy-image` composite, used by `container-scan.yml`)
 scores its highest CVSS v3 or v4 base score from any source trivy reports,
 else its `Severity` label at the same thresholds (`UNKNOWN` scores 0 and asks
 for review). Findings are grouped per package, version and package type.
@@ -91,6 +91,7 @@ which use checkov's own severity mapping (see the `checkov` composite).
 | Workflow / composite | Native gate | How the vocabulary is applied |
 |---|---|---|
 | `dep-scan-app.yml` / `osv-scanner` | no | `severity-gate`, format `osv-json` |
+| `container-scan.yml` / `trivy-image`, `serverless-scan.yml` / `trivy` | no (trivy's `--severity` filters by label only and is not used) | `severity-gate`, format `trivy-json`: highest CVSS v3 or v4 base score from any source, else trivy's label (CRITICAL 9.0, HIGH 7.0, MEDIUM 4.0, LOW 0.1; UNKNOWN 0). `trivy-image` also blocks on any secret found in the image, whatever the threshold (see above) |
 | `sbom-scan.yml` / `grype` | no (grype's `--fail-on` uses labels only and is not used) | `severity-gate`, format `grype-json`: highest CVSS base score on the match or its related vulnerabilities, else grype's label (Critical 9.0, High 7.0, Medium 4.0, Low 0.1; Negligible and Unknown 0) |
 | `iac-scan.yml` / `checkov` | no severities without a Prisma Cloud API key | every finding counts as `high`: `high`, `medium`, `low` block on any finding; `critical` and `none` never block. Unparsable files block like a finding |
 | `lint-iac.yml` / `tflint` | `--minimum-failure-severity` | mapped in the composite; `minimum-failure-severity` input kept as a deprecated alias |
