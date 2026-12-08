@@ -1,7 +1,7 @@
 // k6 load test for a STAC API (issue #74). Copy to tests/load/script.js in
 // the API repo and call load-test.yml with target-url set to the staging
 // root. Thresholds make it a gate: p95 under 800 ms, under 1 % failed
-// requests, every check passing.
+// requests, over 99 % of checks passing.
 //
 // Local run: BASE_URL=https://stac.example.com k6 run --vus 10 --duration 1m stac-search.js
 import http from 'k6/http';

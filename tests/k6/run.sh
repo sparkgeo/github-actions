@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks summary.py against recorded k6 --summary-export files: metrics,
-# thresholds, outputs and exit codes. Needs python3 and jq.
+# thresholds, outputs and exit codes. Needs python3.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -46,6 +46,30 @@ run failed "${FIX}/summary-fail.json"
 [ "$(output failed thresholds-failed)" = "1" ] || fail "fail thresholds-failed $(output failed thresholds-failed)"
 grep -qF '| http_req_duration | p(95)<0.001 | **fail** |' "${TMP}/failed/summary" || fail "failed threshold row: $(grep http_req_duration "${TMP}/failed/summary")"
 grep -q '^::error title=k6::threshold http_req_duration p(95)<0.001 crossed' "${TMP}/failed/log" || fail "failed annotation: $(cat "${TMP}/failed/log")"
+
+echo "== partial summary: median fallback, non-zero error rate"
+run partial "${FIX}/summary-partial.json"
+[ "${rc}" -eq 0 ] || fail "partial rc ${rc}: $(cat "${TMP}/partial/log")"
+[ "$(output partial error-rate)" = "25.0" ] || fail "partial error-rate $(output partial error-rate)"
+[ "$(output partial p95-ms)" = "8.0" ] || fail "partial p95-ms $(output partial p95-ms)"
+[ "$(output partial thresholds-total)" = "0" ] || fail "partial thresholds-total"
+grep -q '| Median latency | 5.0 ms |' "${TMP}/partial/summary" || fail "median row: $(cat "${TMP}/partial/summary")"
+grep -q '| Checks passed | 3 / 4 |' "${TMP}/partial/summary" || fail "partial checks row"
+
+echo "== no HTTP metrics: empty p95"
+printf '{"metrics":{"iterations":{"count":1}}}' > "${TMP}/nohttp.json"
+run nohttp "${TMP}/nohttp.json"
+[ "${rc}" -eq 0 ] || fail "nohttp rc ${rc}"
+grep -qx 'p95-ms=' "${TMP}/nohttp/out" || fail "nohttp p95-ms should be empty"
+[ "$(output nohttp requests)" = "0" ] || fail "nohttp requests"
+
+echo "== malformed summaries exit 2"
+for body in '{' '{}' '[]'; do
+  printf '%s' "${body}" > "${TMP}/bad.json"
+  run bad "${TMP}/bad.json"
+  [ "${rc}" -eq 2 ] || fail "malformed '${body}': rc ${rc}"
+  grep -q '^::error title=k6::cannot read' "${TMP}/bad/log" || fail "malformed '${body}': annotation"
+done
 
 echo "== missing summary exits 2"
 run missing "${TMP}/nope.json"

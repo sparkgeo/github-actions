@@ -26,17 +26,17 @@ inputs:
     description: "Base URL under test; exported to the script as BASE_URL."
     required: true
   vus:
-    description: "Virtual users (k6 --vus). Ignored when the script defines scenarios."
-    default: "10"
+    description: "Virtual users (k6 --vus). Empty leaves the script's options; a value overrides its scenarios and stages."
+    default: ""
   duration:
-    description: "Run duration (k6 --duration), e.g. 1m."
-    default: "1m"
+    description: "Run duration (k6 --duration), e.g. 1m. Empty leaves the script's options; a value overrides its scenarios and stages."
+    default: ""
   extra-args:
-    description: "Extra arguments passed to k6 run."
+    description: "Extra arguments passed to k6 run, split on whitespace; quotes are not honoured, so values cannot contain spaces."
     default: ""
   summary-file:
-    description: "Where the --summary-export JSON is written."
-    default: ${{ runner.temp }}/k6-summary.json
+    description: "Where the --summary-export JSON is written. Empty means $RUNNER_TEMP/k6-summary.json."
+    default: ""
 outputs:
   thresholds-failed:
     description: "Thresholds crossed."
@@ -53,9 +53,12 @@ outputs:
   requests:
     description: "HTTP requests made."
     value: ${{ steps.summary.outputs.requests }}
+  rps:
+    description: "HTTP requests per second."
+    value: ${{ steps.summary.outputs.rps }}
   summary-file:
     description: "Path of the summary JSON."
-    value: ${{ inputs.summary-file }}
+    value: ${{ steps.run.outputs.summary-file }}
 runs:
   using: "composite"
   steps:
@@ -66,8 +69,8 @@ runs:
         K6_SHA256: ${{ inputs.version-sha256 }}
       run: |
         set -euo pipefail
-        if [ "${RUNNER_ARCH}" != "X64" ]; then
-          echo "::error title=k6::x64 runners only (got ${RUNNER_ARCH}); the pinned sha256 is for linux-amd64"; exit 1
+        if [ "${RUNNER_OS}" != "Linux" ] || [ "${RUNNER_ARCH}" != "X64" ]; then
+          echo "::error title=k6::Linux x64 runners only (got ${RUNNER_OS} ${RUNNER_ARCH}); the pinned sha256 is for linux-amd64"; exit 1
         fi
         TMP="$(mktemp -d)"
         ASSET="k6-v${K6_VERSION}-linux-amd64.tar.gz"
@@ -91,12 +94,18 @@ runs:
         K6_NO_USAGE_REPORT: "true"
       run: |
         set -euo pipefail
+        SUMMARY="${SUMMARY:-${RUNNER_TEMP}/k6-summary.json}"
+        echo "summary-file=${SUMMARY}" >> "${GITHUB_OUTPUT}"
         [ -f "${SCRIPT}" ] || { echo "::error title=k6::script ${SCRIPT} not found"; exit 2; }
         read -ra extra <<< "${EXTRA_ARGS}"
+        # --vus/--duration override the script's scenarios, so pass them only when set.
+        args=()
+        [ -n "${VUS}" ] && args+=(--vus "${VUS}")
+        [ -n "${DURATION}" ] && args+=(--duration "${DURATION}")
         # Threshold failures (exit 99) are reported by the summary step so the
         # job summary is always written; any other failure stops here.
         rc=0
-        "${RUNNER_TEMP}/k6" run --vus "${VUS}" --duration "${DURATION}" --summary-export "${SUMMARY}" "${extra[@]}" "${SCRIPT}" || rc=$?
+        "${RUNNER_TEMP}/k6" run "${args[@]}" --summary-export "${SUMMARY}" "${extra[@]}" "${SCRIPT}" || rc=$?
         echo "rc=${rc}" >> "${GITHUB_OUTPUT}"
         if [ "${rc}" -ne 0 ] && [ "${rc}" -ne 99 ]; then
           echo "::error title=k6::k6 exited ${rc}"
@@ -107,12 +116,18 @@ runs:
       id: summary
       shell: bash
       env:
-        SUMMARY: ${{ inputs.summary-file }}
+        SUMMARY: ${{ steps.run.outputs.summary-file }}
         SCRIPT: ${{ inputs.script }}
         K6_RC: ${{ steps.run.outputs.rc }}
       run: |
         set -euo pipefail
         python3 -I "${GITHUB_ACTION_PATH}/summary.py" --summary "${SUMMARY}" --title "${SCRIPT}" && rc=0 || rc=$?
+        if [ "${rc}" -eq 2 ]; then
+          # summary.py already annotated why (missing or unreadable export,
+          # e.g. --summary-mode=disabled in extra-args).
+          echo "::error title=k6::no usable summary export at ${SUMMARY}; the gate cannot be evaluated"
+          exit 1
+        fi
         if [ "${K6_RC}" = "99" ] || [ "${rc}" -ne 0 ]; then
           echo "::error title=k6::thresholds crossed; see the job summary"
           exit 1

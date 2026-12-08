@@ -21,16 +21,20 @@ on:
         required: true
         type: string
       vus:
-        description: 'Virtual users'
-        default: 10
-        type: number
+        description: 'Virtual users (k6 --vus). Empty leaves the script options; a value overrides its scenarios and stages'
+        default: ''
+        type: string
       duration:
-        description: 'Run duration, e.g. 1m'
-        default: '1m'
+        description: 'Run duration, e.g. 1m. Empty leaves the script options; a value overrides its scenarios and stages'
+        default: ''
         type: string
       extra-args:
-        description: 'Extra arguments passed to k6 run'
+        description: 'Extra arguments passed to k6 run, split on whitespace (quotes not honoured)'
         default: ''
+        type: string
+      artifact-name:
+        description: 'Name of the summary artefact; give each call in one run its own'
+        default: 'k6-summary'
         type: string
       actions-ref:
         description: >-
@@ -54,6 +58,15 @@ on:
       error-rate:
         description: 'http_req_failed rate in percent'
         value: ${{ jobs.k6.outputs.error-rate }}
+      requests:
+        description: 'HTTP requests made'
+        value: ${{ jobs.k6.outputs.requests }}
+      thresholds-failed:
+        description: 'Thresholds crossed'
+        value: ${{ jobs.k6.outputs.thresholds-failed }}
+      thresholds-total:
+        description: 'Thresholds declared'
+        value: ${{ jobs.k6.outputs.thresholds-total }}
 
 # No permissions block: a reusable workflow inherits the caller job's granted
 # permissions. The caller grants `contents: read`. See README.
@@ -65,6 +78,9 @@ jobs:
     outputs:
       p95-ms: ${{ steps.k6.outputs.p95-ms }}
       error-rate: ${{ steps.k6.outputs.error-rate }}
+      requests: ${{ steps.k6.outputs.requests }}
+      thresholds-failed: ${{ steps.k6.outputs.thresholds-failed }}
+      thresholds-total: ${{ steps.k6.outputs.thresholds-total }}
     steps:
       - name: Checkout repository under test
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -99,6 +115,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: k6-summary
+          name: ${{ inputs.artifact-name }}
           path: ${{ runner.temp }}/k6-summary.json
           if-no-files-found: ignore
