@@ -25,8 +25,8 @@ prod and public on a client-facing type, or listed in the high-value file.
 kri.json holds the Section 3 key risk indicators the register can count, with
 thresholds and a breached flag; the EASM findings file (easm composite,
 issue #184) supplies the unknown internet-facing asset count.
-Exit 0 unless the team list, the high-value list or the arguments are
-unusable (exit 2).
+Exit 0 unless the team list, the high-value list, the EASM findings or the
+arguments are unusable (exit 2).
 Standard library only; run with python3 -I.
 """
 
@@ -45,14 +45,16 @@ MAX_ROWS = 50  # per summary list; the full lists are in the release assets
 REQUIRED_FIELDS = {"id": str, "type": str, "name": str, "stack": str, "tags": dict, "tag_violations": list}
 CLIENT_FACING = {
     "aws_apigatewayv2_api", "aws_api_gateway_rest_api", "aws_cloudfront_distribution", "aws_lb", "aws_alb",
-    "aws_lambda_function_url", "aws_apprunner_service", "AWS::ApiGateway::RestApi", "AWS::ApiGatewayV2::Api",
-    "AWS::CloudFront::Distribution", "AWS::ElasticLoadBalancingV2::LoadBalancer", "AWS::Lambda::Url",
+    "aws_apprunner_service", "AWS::ApiGateway::RestApi", "AWS::ApiGatewayV2::Api",
+    "AWS::CloudFront::Distribution", "AWS::ElasticLoadBalancingV2::LoadBalancer",
     "google_compute_global_forwarding_rule", "google_cloud_run_service", "google_cloud_run_v2_service",
     "google_api_gateway_gateway", "azurerm_api_management", "azurerm_application_gateway", "azurerm_linux_web_app",
 }
-# Section 3 KRIs the register can count; breached when the value is above the threshold.
+# Section 3 KRIs the register can count; breached when the value is above the threshold. These are the
+# plan's org-level thresholds; the easm composite's unknown-threshold input is a separate per-scan alert.
 KRI_THRESHOLDS = {"unowned_high_value_assets": 0, "unknown_internet_facing_assets": 3, "unowned_assets": 0,
                   "stale_inventories": 0, "agents_without_owner_or_kill_switch": 0}
+EASM_MAX_AGE_DAYS = 14  # the scan is weekly; older findings still count but are flagged
 
 
 def load_inventory_module():
@@ -200,7 +202,8 @@ def load_high_value(path):
 
 
 def load_easm(path):
-    """counts.unknown-asset and generated_at from an EASM findings.json; (None, None) when absent or unreadable."""
+    """counts.unknown-asset and generated_at from an EASM findings.json; (None, None) when not given. A file
+    that is given but unusable is exit 2: an unset KRI is never breached, so it could close the tracking issue."""
     if not path:
         return None, None
     try:
@@ -211,8 +214,17 @@ def load_easm(path):
             raise ValueError("counts.unknown-asset is not an integer")
         return value, easm.get("generated_at")
     except (OSError, ValueError, KeyError, TypeError) as e:
-        warn(f"EASM findings {path} unusable, unknown-asset KRI left unset: {e}")
-        return None, None
+        usage_error(f"EASM findings {path} unusable: {e}")
+
+
+def external_owner_problem(entry, teams):
+    """Same owner rule as unowned_reason, for a high-value entry with no IaC record."""
+    owner = str(entry.get("owner") or "")
+    if not owner:
+        return "no owner"
+    if teams and owner.startswith("team-") and owner not in teams:
+        return f"owner {owner} is not in the team list"
+    return None
 
 
 def high_value_reason(asset, forced):
@@ -224,6 +236,14 @@ def high_value_reason(asset, forced):
     if tags.get("environment") == "prod" and tags.get("exposure") == "public" and asset["type"] in CLIENT_FACING:
         return "production client-facing endpoint"
     return None
+
+
+def build_kri(rows):
+    """(name, value, source) rows to kri.json indicators; every KRI_THRESHOLDS name exactly once."""
+    assert sorted(r[0] for r in rows) == sorted(KRI_THRESHOLDS), "KRI rows and KRI_THRESHOLDS differ"
+    return {name: {"value": value, "threshold": KRI_THRESHOLDS[name],
+                   "breached": value is not None and value > KRI_THRESHOLDS[name], "source": source}
+            for name, value, source in rows}
 
 
 def table(headers, rows):
@@ -295,6 +315,13 @@ def main():
     teams = load_teams(args.teams)
     forced, external = load_high_value(args.high_value)
     unknown_assets, easm_at = load_easm(args.easm_findings)
+    easm_age = None
+    if unknown_assets is not None:
+        easm_ts = parse_ts(easm_at)
+        easm_age = (now - easm_ts).days if easm_ts else None
+        if easm_age is None or easm_age > EASM_MAX_AGE_DAYS:
+            warn(f"EASM findings are {f'{easm_age} days old' if easm_age is not None else 'of unknown age'}"
+                 f" (stale after {EASM_MAX_AGE_DAYS}); the unknown-asset KRI uses them anyway")
     out = Path(args.output_dir)
     out.mkdir(parents=True, exist_ok=True)
 
@@ -314,9 +341,12 @@ def main():
     unowned = [a for a in assets if a["unowned_reason"]]
     pending = [a for a in assets if a["owner_pending"]]
     stale_repos = [r for r in repos if r["stale"]]
+    for repo, rid in sorted(forced - {(a["repo"], a["id"]) for a in assets}):
+        warn(f"high-value file lists {repo} {rid}, which no inventory has")
     high_value = [a for a in assets if a["high_value"]]
-    external_unowned = [e for e in external if not e.get("owner")]
-    unowned_high_value = [a for a in high_value if a["unowned_reason"]]
+    external_unowned = [e for e in external if external_owner_problem(e, teams)]
+    # An owner known only after apply is not an owner yet (see owner_pending).
+    unowned_high_value = [a for a in high_value if a["unowned_reason"] or a["owner_pending"]]
     public_assets = [a for a in assets if a["exposure"] == "public"]
 
     register = {
@@ -371,24 +401,19 @@ def main():
                                                 code(e["owner"]) if e.get("owner") else "**(none)**") for e in external])
            if external else [])))
 
-    kri_values = {
-        "unowned_high_value_assets": len(unowned_high_value) + len(external_unowned),
-        "unknown_internet_facing_assets": unknown_assets,
-        "unowned_assets": len(unowned),
-        "stale_inventories": len(stale_repos),
-        "agents_without_owner_or_kill_switch": None,  # docs/ai-agents.md registry (#102) not wired yet
-    }
-    kri_source = {
-        "unowned_high_value_assets": "assets.json high_value and unowned_reason; high-value file external owners",
-        "unknown_internet_facing_assets": (f"EASM findings.json counts.unknown-asset, generated {easm_at}"
-                                           if unknown_assets is not None else "no EASM findings given"),
-        "unowned_assets": "assets.json unowned_reason",
-        "stale_inventories": f"inventories more than {args.stale_days} days behind their default branch",
-        "agents_without_owner_or_kill_switch": "docs/ai-agents.md registry (#102), not available yet",
-    }
-    kri = {"generated_at": register["generated_at"], "indicators": {
-        k: {"value": v, "threshold": KRI_THRESHOLDS[k], "breached": v is not None and v > KRI_THRESHOLDS[k],
-            "source": kri_source[k]} for k, v in kri_values.items()}}
+    unowned_hv_count = len(unowned_high_value) + len(external_unowned)
+    easm_source = ("no EASM findings given" if unknown_assets is None
+                   else f"EASM findings.json counts.unknown-asset, generated {easm_at}"
+                   + ("" if easm_age is not None and easm_age <= EASM_MAX_AGE_DAYS else " (stale)"))
+    kri = {"generated_at": register["generated_at"], "indicators": build_kri([
+        ("unowned_high_value_assets", unowned_hv_count,
+         "assets.json high_value with unowned_reason or owner_pending; high-value file external owners"),
+        ("unknown_internet_facing_assets", unknown_assets, easm_source),
+        ("unowned_assets", len(unowned), "assets.json unowned_reason"),
+        ("stale_inventories", len(stale_repos), f"inventories more than {args.stale_days} days behind their default branch"),
+        # docs/ai-agents.md registry (#102) not wired yet
+        ("agents_without_owner_or_kill_switch", None, "docs/ai-agents.md registry (#102), not available yet"),
+    ])}
     kri["breached"] = sorted(k for k, i in kri["indicators"].items() if i["breached"])
     with open(out / "kri.json", "w") as f:
         json.dump(kri, f, indent=1)
@@ -404,7 +429,7 @@ def main():
     summary = [f"## Asset register: {len(assets)} assets across {len(repos)} repos, {len(unowned)} unowned, "
                f"{len(stale_repos)} stale {'inventory' if len(stale_repos) == 1 else 'inventories'}, "
                f"{len(skipped)} skipped", "",
-               f"{len(high_value) + len(external)} high-value assets ({kri_values['unowned_high_value_assets']} without an owner), "
+               f"{len(high_value) + len(external)} high-value assets ({unowned_hv_count} without an owner), "
                f"{len(public_assets)} tagged public. "
                + ("KRIs breached: " + ", ".join(kri["breached"]) + "." if kri["breached"] else "No KRI breached."), ""]
     c = register["collection"]

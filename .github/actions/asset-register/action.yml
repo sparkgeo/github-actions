@@ -9,7 +9,7 @@ description: |
   kri.json (Section 3 key risk indicators with thresholds), register.dot/svg, summary.md and SHA256SUMS. Flags inventories that lag
   their default branch by more than stale-days, and counts every repository
   it had to skip. Never fails on findings; fails when the repository list
-  cannot be read, or the team list or high-value file cannot be parsed.
+  cannot be read, or the team list, high-value file or EASM findings cannot be parsed.
 
   Run it only in a PRIVATE repository: the register names private
   repositories and where confidential data lives (docs/asset-inventory.md,

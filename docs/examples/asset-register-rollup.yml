@@ -59,7 +59,8 @@ jobs:
           persist-credentials: false
           sparse-checkout: .github/asset-register
 
-      # Optional input: a missing release leaves the KRI unset; a release that fails its checksum fails the run.
+      # Optional input: a missing release leaves the KRI unset. Any other lookup error, or a findings.json
+      # that SHA256SUMS does not list or does not match, fails the run.
       - name: Download the latest EASM findings
         id: easm
         env:
@@ -69,12 +70,17 @@ jobs:
           set -euo pipefail
           DIR="${RUNNER_TEMP}/easm"
           mkdir -p "${DIR}"
-          if ! gh release view easm-latest -R "${REPO}" --json id > /dev/null 2>&1; then
-            echo "::notice title=asset-register::no easm-latest release; the unknown-asset KRI stays unset"
-            echo "path=" >> "${GITHUB_OUTPUT}"
-            exit 0
+          if ! err="$(gh api "repos/${REPO}/releases/tags/easm-latest" --silent 2>&1)"; then
+            if [[ "${err}" == *"HTTP 404"* ]]; then
+              echo "::notice title=asset-register::no easm-latest release; the unknown-asset KRI stays unset"
+              echo "path=" >> "${GITHUB_OUTPUT}"
+              exit 0
+            fi
+            echo "::error title=asset-register::easm-latest lookup failed: ${err//$'\n'/ }"
+            exit 1
           fi
           gh release download easm-latest -R "${REPO}" -D "${DIR}" -p findings.json -p SHA256SUMS
+          # Only findings.json is downloaded, so --ignore-missing still fails ("no file was verified") when it is unlisted.
           ( cd "${DIR}" && sha256sum -c --ignore-missing --quiet SHA256SUMS )
           echo "path=${DIR}/findings.json" >> "${GITHUB_OUTPUT}"
 
@@ -98,7 +104,8 @@ jobs:
           token: ${{ steps.app.outputs.token }}
           inventories-dir: ${{ runner.temp }}/inventories
           teams-file: .github/asset-register/teams.yml
-          high-value-file: .github/asset-register/high-value.json
+          # Absent until setup step 4: the register then holds the derived high-value assets only.
+          high-value-file: ${{ hashFiles('.github/asset-register/high-value.json') != '' && '.github/asset-register/high-value.json' || '' }}
           easm-findings: ${{ steps.easm.outputs.path }}
           output-dir: ${{ runner.temp }}/register
 
