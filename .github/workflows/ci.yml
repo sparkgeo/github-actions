@@ -212,6 +212,23 @@ jobs:
       directory: tests/iac-scan/fixtures/clean
       sarif-upload: false
 
+  # The ai-services wiring end to end (#189): Resolve, the SPK_AI_* pass and
+  # the SPK_AI_1 script over the compliant AI fixture must all run and pass.
+  # The skipped ids are built-ins outside the AI group that the fixture does
+  # not set up (KMS rotation, Key Vault expiry, VPC-SC and the like).
+  iac-scan-ai:
+    name: IaC Scan (ai-services)
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/iac-scan.yml
+    with:
+      actions-ref: ${{ github.event.pull_request.head.sha }}
+      directory: tests/iac-scan/fixtures/ai/pass
+      ai-services: true
+      skip-checks: CKV_AWS_7,CKV2_AWS_64,CKV2_AWS_68,CKV_AZURE_40,CKV_AZURE_112,CKV2_GCP_24,CKV2_GCP_33
+      sarif-upload: false
+
   # Validate Helm/Kustomize with kubeconform against a one-template fixture
   # chart and overlay, so kubeconform, helm and kustomize all run on each
   # architecture.
