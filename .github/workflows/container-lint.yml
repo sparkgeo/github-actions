@@ -44,8 +44,8 @@ on:
         description: >-
           Runner label. Default: Blacksmith x64. Use ubuntu-latest in repos
           without the Blacksmith GitHub App (otherwise the job waits for a
-          runner until GitHub cancels it). x64 only: the hadolint release
-          binary installed here is linux-x86_64.
+          runner until GitHub cancels it), or blacksmith-2vcpu-ubuntu-2404-arm
+          for arm64.
         default: 'blacksmith-2vcpu-ubuntu-2404'
         type: string
     outputs:

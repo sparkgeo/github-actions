@@ -4,11 +4,12 @@ description: |
   practices, shellcheck on RUN lines) and enforces digest-pinned base images.
   No image build or Docker daemon needed, so it runs at pre-commit speed.
 
-  Installs a pinned, checksum-verified hadolint binary. Produces SARIF
+  Installs a pinned hadolint binary checked against a SHA-256 recorded here
+  (Linux x64 or arm64). Produces SARIF
   (optionally uploaded to the Security tab) and one annotation per finding.
   Gate semantics follow docs/gate-policy.md: fail-on-severity high blocks on
-  hadolint `error` findings, medium on `warning`, low on `info`/`style`,
-  none reports only. Base image digest pinning (require-digest-pin) is a
+  hadolint `error` findings, medium on `warning`, low on `info` and
+  `style`, none reports only. Base image digest pinning (require-digest-pin) is a
   separate check that blocks regardless of severity.
 
   Intentional exceptions use the inline comment above the instruction:
@@ -18,10 +19,13 @@ description: |
   write when sarif-upload is true).
 inputs:
   version:
-    description: "hadolint version to install (no leading 'v')."
+    description: "hadolint version to install (no leading 'v'). Another version than the default needs version-sha256."
     default: "2.15.1"
+  version-sha256:
+    description: "SHA-256 of hadolint-linux-<arch> for a non-default version (the recorded value is used for the default)."
+    default: ""
   dockerfile-pattern:
-    description: "Comma-separated glob patterns of Dockerfiles to lint, relative to the repo root."
+    description: "Comma-separated glob patterns of Dockerfiles to lint, relative to the repo root. Hidden directories are searched; .git, the composite's own checkout and template or ignore files (*.dockerignore, *.j2, *.tmpl, ...) are skipped."
     default: "**/Dockerfile*,**/*.dockerfile"
   fail-on-severity:
     description: "Lowest severity that fails the build: critical, high, medium, low, or none (docs/gate-policy.md)."
@@ -33,7 +37,7 @@ inputs:
     description: "Fail when any FROM references an image without @sha256:... (stage aliases and scratch exempt)."
     default: "true"
   sarif-upload:
-    description: "Upload SARIF results to the GitHub Security tab (needs security-events: write)."
+    description: "Upload SARIF results to the GitHub Security tab. Needs security-events: write on the calling job; set false without it."
     default: "true"
 outputs:
   finding-count:
@@ -49,16 +53,28 @@ runs:
       shell: bash
       env:
         HADOLINT_VERSION: ${{ inputs.version }}
+        HADOLINT_SHA256: ${{ inputs.version-sha256 }}
       run: |
         set -euo pipefail
+        case "$(uname -m)" in
+          x86_64) ARCH=x86_64 ;;
+          aarch64|arm64) ARCH=arm64 ;;
+          *) echo "::error title=hadolint::unsupported runner architecture $(uname -m) (Linux x64 or arm64)"; exit 1 ;;
+        esac
+        # Recorded from the release's checksums.sha256, the GitHub asset digest
+        # and a local download, all three equal. The release's own checksum file
+        # is not used: it comes from the same place as the binary.
+        declare -A KNOWN=(
+          [2.15.1/x86_64]=c7187db94eeeeca956519a6af171adc31453941a1e777961f6e680f697c8c507
+          [2.15.1/arm64]=f6198ef8090f404dbb771abfee086eb8c48ac177f30da7fd3510aca35b344b5d
+        )
+        SHA="${HADOLINT_SHA256:-${KNOWN[${HADOLINT_VERSION}/${ARCH}]:-}}"
+        [ -n "${SHA}" ] || { echo "::error title=hadolint::no recorded SHA-256 for hadolint ${HADOLINT_VERSION} (${ARCH}); pass version-sha256"; exit 1; }
         TMP="$(mktemp -d)"
-        BASE="https://github.com/hadolint/hadolint/releases/download/v${HADOLINT_VERSION}"
-        # Keep the published asset name so the checksum line matches the file.
-        curl -sSfL -o "${TMP}/hadolint-linux-x86_64" "${BASE}/hadolint-linux-x86_64"
-        curl -sSfL -o "${TMP}/checksums.sha256" "${BASE}/checksums.sha256"
-        # Verify the downloaded binary against the published checksum before use.
-        ( cd "${TMP}" && grep ' \*hadolint-linux-x86_64$' checksums.sha256 | sha256sum -c - )
-        install "${TMP}/hadolint-linux-x86_64" "${RUNNER_TEMP}/hadolint"
+        curl -sSfL --retry 3 --connect-timeout 20 -o "${TMP}/hadolint" \
+          "https://github.com/hadolint/hadolint/releases/download/v${HADOLINT_VERSION}/hadolint-linux-${ARCH}"
+        echo "${SHA}  ${TMP}/hadolint" | sha256sum -c --quiet
+        install "${TMP}/hadolint" "${RUNNER_TEMP}/hadolint"
         "${RUNNER_TEMP}/hadolint" --version
 
     - name: Find Dockerfiles
@@ -68,17 +84,22 @@ runs:
         PATTERNS: ${{ inputs.dockerfile-pattern }}
       run: |
         set -euo pipefail
-        shopt -s globstar nullglob
+        # dotglob: .devcontainer/Dockerfile and other hidden directories count
+        shopt -s globstar nullglob dotglob
         IFS=',' read -ra PATS <<< "${PATTERNS}"
         files=()
         for p in "${PATS[@]}"; do
           p="${p## }"; p="${p%% }"
+          # shellcheck disable=SC2086  # the pattern is meant to glob
           for f in ${p}; do [ -f "${f}" ] && files+=("${f}"); done
         done
         : > "${RUNNER_TEMP}/dockerfiles.txt"
         if [ "${#files[@]}" -gt 0 ]; then
-          # De-duplicate; skip anything under .git.
-          printf '%s\n' "${files[@]}" | grep -v '^\.git/' | sort -u > "${RUNNER_TEMP}/dockerfiles.txt"
+          # De-duplicate; skip .git, this composite's checkout, and files that
+          # match Dockerfile* but are not Dockerfiles (ignore files, templates).
+          printf '%s\n' "${files[@]}" \
+            | grep -Ev '(^|/)\.git/|(^|/)\.sparkgeo-github-actions/|\.(dockerignore|j2|jinja2?|tmpl|tpl|template|md|txt|orig|bak|swp)$' \
+            | sort -u > "${RUNNER_TEMP}/dockerfiles.txt" || true
         fi
         COUNT="$(grep -c . "${RUNNER_TEMP}/dockerfiles.txt" || true)"
         echo "count=${COUNT}" >> "${GITHUB_OUTPUT}"
@@ -99,7 +120,7 @@ runs:
         case "${FAIL_ON}" in
           critical|high)   THRESH=error ;;
           medium|moderate) THRESH=warning ;;
-          low)             THRESH=info ;;
+          low)             THRESH=style ;;
           none)            THRESH=none ;;
           *) echo "::error title=hadolint::invalid fail-on-severity '${FAIL_ON}' (critical|high|medium|low|none)"; exit 1 ;;
         esac
@@ -145,4 +166,4 @@ runs:
       run: |
         set -euo pipefail
         mapfile -t files < "${RUNNER_TEMP}/dockerfiles.txt"
-        bash "${GITHUB_ACTION_PATH}/digest-check.sh" "${files[@]}"
+        python3 -I "${GITHUB_ACTION_PATH}/digest-check.py" "${files[@]}"

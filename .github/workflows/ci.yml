@@ -2321,13 +2321,38 @@ jobs:
         with:
           dockerfile-pattern: tests/container-lint/fixtures/good/Dockerfile
 
+      # The gate's failing path: the bad fixture has a hadolint error (DL3000)
+      # and three unpinned FROM lines, so the default high gate must fail.
+      - id: bad
+        continue-on-error: true
+        uses: ./.github/actions/hadolint
+        with:
+          dockerfile-pattern: tests/container-lint/fixtures/bad/Dockerfile
+          sarif-upload: false
+
+      # fail-on-severity none and no digest check: reports only, must pass
+      - id: report-only
+        uses: ./.github/actions/hadolint
+        with:
+          dockerfile-pattern: tests/container-lint/fixtures/bad/Dockerfile
+          fail-on-severity: none
+          require-digest-pin: false
+          sarif-upload: false
+
+      - name: Outcome
+        env:
+          BAD: ${{ steps.bad.outcome }}/${{ steps.bad.outputs.finding-count }}/${{ steps.bad.outputs.unpinned-count }}
+          REPORT: ${{ steps.report-only.outcome }}/${{ steps.report-only.outputs.finding-count }}
+        run: |
+          [ "${BAD}" = "failure/4/3" ] && [ "${REPORT}" = "success/4" ] \
+            || { echo "::error title=hadolint::bad '${BAD}' (want failure/4/3), report-only '${REPORT}' (want success/4)"; exit 1; }
+
   # Dogfood the reusable workflow at this commit's composite.
   container-lint-workflow:
     name: Container Lint (workflow)
     uses: ./.github/workflows/container-lint.yml
     permissions:
       contents: read
-      security-events: write
     with:
       dockerfile-pattern: tests/container-lint/fixtures/good/Dockerfile
       sarif-upload: false
