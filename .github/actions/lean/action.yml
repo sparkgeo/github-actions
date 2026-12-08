@@ -79,6 +79,9 @@ runs:
         set -euo pipefail
         export PATH="${ELAN_HOME}/bin:${PATH}"
         if [ ! -f lakefile.lean ] && [ ! -f lakefile.toml ]; then echo "  no lakefile in $(pwd); skipped"; exit 0; fi
+        PREFIX="$(git rev-parse --show-prefix 2>/dev/null || true)"
+        # a project that must have a result: the brief blocks if lean.json never appears
+        echo "${PREFIX:-.}" > "${ART}/project.txt"
         [ -n "${TOOLCHAIN}" ] && export ELAN_TOOLCHAIN="${TOOLCHAIN}"
         if [ "${MATHLIB_CACHE}" = "true" ] && [ -f lake-manifest.json ] && jq -e '.packages[] | select(.name == "mathlib")' lake-manifest.json > /dev/null; then
           lake exe cache get > "${ART}/cache-get.txt" 2>&1 || lake exe cache get > "${ART}/cache-get.txt" 2>&1 \
@@ -89,12 +92,11 @@ runs:
         lake build --wfail > "${ART}/lake-build.txt" 2>&1 || rc=$?
         if [ "${rc}" -eq 0 ]; then tail -2 "${ART}/lake-build.txt"
         else grep -v '^trace:' "${ART}/lake-build.txt" | tail -80; fi
-        PREFIX="$(git rev-parse --show-prefix 2>/dev/null || true)"
         python3 -I "${GITHUB_ACTION_PATH}/lean.py" lean --log "${ART}/lake-build.txt" --rc "${rc}" --root "${PREFIX}" --output "${ART}/lean.json"
         echo "outcome=$([ "${rc}" -eq 0 ] && echo success || echo failure)" >> "${GITHUB_OUTPUT}"
 
     - id: brief
-      if: inputs.gate == 'true'
+      if: always() && inputs.gate == 'true' && steps.install.outputs.art != ''
       shell: bash
       env:
         ART: ${{ steps.install.outputs.art }}

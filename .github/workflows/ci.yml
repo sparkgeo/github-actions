@@ -2230,6 +2230,35 @@ jobs:
           { [ "${FOUND}" = "true" ] && [ "${KANI}" = "failure" ] && [ "${r}" = "1,1,attempt to multiply with overflow" ]; } \
             || { echo "::error title=verify-kani::expected one verified harness and the multiply overflow; got found=${FOUND} kani=${KANI} result=${r}"; exit 1; }
 
+  verify-lean-workflow:
+    name: Verify Lean (workflow)
+    uses: ./.github/workflows/verify-lean.yml
+    permissions:
+      contents: read
+    with:
+      project-dir: docs/examples/verify/lean
+      kani-dir: docs/examples/verify/lean  # no harness there; the fixture harness fails on purpose
+      runs-on: blacksmith-2vcpu-ubuntu-2404
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  verify-lean-workflow-verify:
+    name: Verify Lean (workflow outputs)
+    needs: verify-lean-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Workflow outputs (example proven, no harness, nothing blocks)
+        env:
+          OUT: ${{ needs.verify-lean-workflow.outputs.lean }}/${{ needs.verify-lean-workflow.outputs.kani }}/${{ needs.verify-lean-workflow.outputs.blocking }}
+        run: |
+          [ "${OUT}" = "success//0" ] || { echo "::error title=verify-lean::lean/kani/blocking '${OUT}' (want success//0)"; exit 1; }
+
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
   # is its exit code, which needs continue-on-error + if:always; those are

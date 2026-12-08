@@ -29,7 +29,10 @@ python3 -I "${PY}" lean --log "${LOGS}/ok.txt" --rc 0 --root tests/verify-lean/f
 [ "$(j "${A}/lean.json" '.outcome + ":" + (.issues | length | tostring)')" = "success:0" ] || fail "ok: $(cat "${A}/lean.json")"
 brief "${A}"
 { [ "${rc}" -eq 0 ] && grep -q '^`lake build --wfail`: proven (0 error(s), 0 unfinished proof(s))$' "${A}/verify-brief.md"; } || fail "ok brief: $(cat "${A}/verify-brief.md")"
-[ "$(j "${A}/summary.json" '[.tool, .lean, (.kani // "null")] | join(",")')" = "verify-lean,success,null" ] || fail "ok summary"
+[ "$(j "${A}/summary.json" '[.tool, .lean, (.kani // "null")] | join(",")')" = "lean,success,null" ] || fail "ok summary"
+[ "$(head -n 1 "${A}/verify-brief.md")" = "<!-- verify-lean -->" ] || fail "brief marker"
+[ "$(j "${A}/summary.json" '[has("counterexamples"), has("unverified"), has("bare_high_risk"), has("gate")] | any')" = "false" ] || fail "summary.json carries fields it does not own"
+[ "$(j "${A}/gate.json" '[.tier, (.fail | length), (.warn | length)] | map(tostring) | join(",")')" = "standard,0,0" ] || fail "gate.json"
 
 echo "== lean: sorry fails under --wfail and is reported as an unfinished proof"
 B="${TMP}/sorry"; mkdir -p "${B}"
@@ -38,7 +41,7 @@ python3 -I "${PY}" lean --log "${LOGS}/sorry.txt" --rc 1 --root tests/verify-lea
 grep -q '^::error file=tests/verify-lean/fixtures/sorry/Fixture.lean,line=2,col=8,title=unfinished proof (sorry)::' "${B}/parse.log" || fail "sorry annotation"
 brief "${B}"
 { [ "${rc}" -eq 1 ] && grep -q 'FAIL: Lean build failed or a proof is unfinished (sorry)' "${B}/brief.log"; } || fail "sorry gate"
-[ "$(j "${B}/summary.json" '.lean + ":" + (.unverified|tostring)')" = "failure:1" ] || fail "sorry summary"
+[ "$(j "${B}/summary.json" '.lean')" = "failure" ] || fail "sorry summary"
 
 echo "== lean: a false statement is an error"
 C="${TMP}/false"; mkdir -p "${C}"
@@ -67,5 +70,35 @@ echo "== kani: non-zero exit with no harness result is a failure"
 printf 'error: could not compile `kani-fixture`\n' > "${TMP}/broken.txt"
 python3 -I "${PY}" kani --log "${TMP}/broken.txt" --rc 101 --crate c --output "${TMP}/kani-broken.json" > /dev/null
 [ "$(j "${TMP}/kani-broken.json" '.failures')" = "1" ] || fail "broken"
+
+echo "== brief: a project or crate with no result, or an unreadable result, blocks"
+N="${TMP}/noresult"; mkdir -p "${N}"; echo "proofs/" > "${N}/project.txt"; printf 'crates/a\n' > "${N}/kani-wanted.txt"
+brief "${N}"
+{ [ "${rc}" -eq 1 ] && grep -q 'FAIL: no Lean result for proofs/: the build step did not finish' "${N}/brief.log" \
+  && grep -q 'FAIL: no Kani result for crates/a: the check step did not finish' "${N}/brief.log" \
+  && [ "$(j "${N}/summary.json" '.lean + "," + .kani')" = "failure,failure" ]; } || fail "no result: $(cat "${N}/brief.log")"
+U="${TMP}/unreadable"; mkdir -p "${U}"; printf '{"outcome": "succ' > "${U}/lean.json"; echo "proofs/" > "${U}/project.txt"
+brief "${U}"
+{ [ "${rc}" -eq 1 ] && grep -q 'FAIL: unreadable artefact(s) lean.json' "${U}/brief.log"; } || fail "unreadable: $(cat "${U}/brief.log")"
+E="${TMP}/empty"; mkdir -p "${E}"
+brief "${E}"
+{ [ "${rc}" -eq 0 ] && grep -q 'No Lean project and no `kani::proof` harness in scope' "${E}/verify-brief.md"; } || fail "empty: $(cat "${E}/brief.log")"
+
+echo "== brief --part: one tool's section, no marker, owned fields only"
+P="${TMP}/part"; mkdir -p "${P}"; cp "${B}/lean.json" "${P}/"; cp "${D}/kani-crate.json" "${P}/"
+GITHUB_OUTPUT="${P}/out.txt" python3 -I "${PY}" brief --art "${P}" --part lean > /dev/null
+{ [ "$(head -n 1 "${P}/verify-brief.md")" = "### Lean 4" ] && ! grep -q '### Kani' "${P}/verify-brief.md" \
+  && [ "$(j "${P}/summary.json" 'has("kani")')" = "false" ] && [ "$(j "${P}/gate.json" '.fail | length')" = "1" ]; } || fail "part lean: $(cat "${P}/verify-brief.md")"
+Q="${TMP}/partk"; mkdir -p "${Q}"
+GITHUB_OUTPUT="${Q}/out.txt" python3 -I "${PY}" brief --art "${Q}" --part kani > /dev/null
+[ ! -s "${Q}/verify-brief.md" ] || fail "part kani with nothing in scope should write an empty section"
+
+echo "== escaping: | and backticks stay inside the cell; annotation properties escaped"
+X="${TMP}/esc"; mkdir -p "${X}"
+printf 'error: a,b.lean:3:1: type mismatch `x | y`\n' > "${X}/log.txt"
+python3 -I "${PY}" lean --log "${X}/log.txt" --rc 1 --output "${X}/lean.json" > "${X}/parse.log"
+grep -q '^::error file=a%2Cb.lean,line=3,col=1,title=Lean error::' "${X}/parse.log" || fail "annotation escaping: $(cat "${X}/parse.log")"
+brief "${X}"
+grep -q "^| \`a,b.lean:3\` | error | type mismatch 'x \\\\| y' |\$" "${X}/verify-brief.md" || fail "cell escaping: $(grep '^| `a' "${X}/verify-brief.md")"
 
 echo "all lean checks passed"

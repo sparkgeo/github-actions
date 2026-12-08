@@ -50,6 +50,9 @@ runs:
           while [ "${d}" != "." ] && [ ! -f "${d}/Cargo.toml" ]; do d="$(dirname "${d}")"; done
           echo "${d}"
         done | sort -u > "${ART}/kani-crates.txt" || true
+        # the crates that must get a result, as the brief names them (repository paths)
+        PREFIX="$(git rev-parse --show-prefix 2>/dev/null || true)"
+        sed "s|^|${PREFIX}|" "${ART}/kani-crates.txt" > "${ART}/kani-wanted.txt"
         found=false; [ -s "${ART}/kani-crates.txt" ] && found=true
         echo "  kani::proof found: ${found} ($(wc -l < "${ART}/kani-crates.txt") crate(s))"
         { echo "found=${found}"; echo "art=${ART}"; } >> "${GITHUB_OUTPUT}"
@@ -74,8 +77,10 @@ runs:
         set -euo pipefail
         PREFIX="$(git rev-parse --show-prefix 2>/dev/null || true)"
         outcome=success
+        i=0
         while IFS= read -r crate; do
-          n="$(echo "${crate}" | tr '/.' '__')"
+          # indexed, so a/b and a_b never share a result file
+          i=$((i + 1)); n="$(printf '%03d' "${i}")-$(printf "%s" "$(basename "${crate}")" | tr -c 'A-Za-z0-9_-' '_')"
           rc=0
           ( cd "${crate}" && cargo kani ) > "${ART}/kani-${n}.txt" 2>&1 || rc=$?
           grep -E '^Complete - ' "${ART}/kani-${n}.txt" || tail -5 "${ART}/kani-${n}.txt"
@@ -86,7 +91,7 @@ runs:
         echo "outcome=${outcome}" >> "${GITHUB_OUTPUT}"
 
     - id: brief
-      if: inputs.gate == 'true'
+      if: always() && inputs.gate == 'true' && steps.detect.outputs.art != ''
       shell: bash
       env:
         ART: ${{ steps.detect.outputs.art }}
