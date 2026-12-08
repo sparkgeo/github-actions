@@ -3018,6 +3018,165 @@ jobs:
             echo "::error title=provenance::verification passed with the wrong signer workflow"; exit 1
           fi
 
+  # Sign and verify a throwaway image with cosign (Sigstore keyless) against a
+  # registry running on the runner, then run the verify checks under
+  # tests/cosign against a public Chainguard image. Keyless signing needs the
+  # job's OIDC token, which fork PRs and Dependabot runs do not get.
+  cosign:
+    name: Cosign
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    if: >-
+      github.actor != 'dependabot[bot]' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    permissions:
+      contents: read
+      id-token: write  # Sigstore keyless signing
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Start a local registry and push a scratch image
+        id: image
+        run: |
+          set -euo pipefail
+          docker run -d --name registry -p 5000:5000 \
+            ghcr.io/distribution/distribution@sha256:4ba3adf47f5c866e9a29288c758c5328ef03396cb8f5f6454463655fa8bc83e2  # 3.0.0
+          curl -sSf --retry 10 --retry-all-errors --retry-delay 1 http://localhost:5000/v2/ > /dev/null
+          BUILD="$(mktemp -d)"
+          printf 'FROM scratch\nCOPY README.md /\n' > "${BUILD}/Dockerfile"
+          cp README.md "${BUILD}/"
+          docker build -q -t localhost:5000/smoke:ci "${BUILD}"
+          docker push -q localhost:5000/smoke:ci
+          DIGEST="$(docker inspect --format '{{index .RepoDigests 0}}' localhost:5000/smoke:ci)"
+          echo "digest=${DIGEST}" >> "${GITHUB_OUTPUT}"
+          echo "Pushed ${DIGEST}"
+
+      # Nothing has signed the scratch image yet: verify must fail.
+      - name: Verify the unsigned image (must fail)
+        id: unsigned
+        continue-on-error: true
+        uses: ./.github/actions/cosign
+        with:
+          mode: verify
+          image: ${{ steps.image.outputs.digest }}
+          certificate-identity-regexp: '^https://github\.com/sparkgeo/github-actions/\.github/workflows/ci\.yml@'
+          certificate-github-workflow-repository: sparkgeo/github-actions
+
+      - name: Sign
+        uses: ./.github/actions/cosign
+        with:
+          mode: sign
+          image: ${{ steps.image.outputs.digest }}
+
+      - name: Verify
+        id: verify
+        uses: ./.github/actions/cosign
+        with:
+          mode: verify
+          image: ${{ steps.image.outputs.digest }}
+          certificate-identity-regexp: '^https://github\.com/sparkgeo/github-actions/\.github/workflows/ci\.yml@'
+          certificate-github-workflow-repository: sparkgeo/github-actions
+          certificate-github-workflow-ref: ${{ github.ref }}
+
+      # Same identity, another caller: the repository claim must reject it.
+      - name: Verify with the wrong repository (must fail)
+        id: wrong-repo
+        continue-on-error: true
+        uses: ./.github/actions/cosign
+        with:
+          mode: verify
+          image: ${{ steps.image.outputs.digest }}
+          certificate-identity-regexp: '^https://github\.com/sparkgeo/github-actions/\.github/workflows/ci\.yml@'
+          certificate-github-workflow-repository: someone-else/github-actions
+
+      - name: Check the unsigned image and the wrong repository were rejected
+        env:
+          UNSIGNED: ${{ steps.unsigned.outcome }}
+          WRONG_REPO: ${{ steps.wrong-repo.outcome }}
+        run: |
+          if [ "${UNSIGNED}" != failure ]; then
+            echo "::error title=cosign::verify passed for an unsigned image (outcome '${UNSIGNED}')"; exit 1
+          fi
+          if [ "${WRONG_REPO}" != failure ]; then
+            echo "::error title=cosign::verify passed with the wrong source repository (outcome '${WRONG_REPO}')"; exit 1
+          fi
+
+      - name: Script checks against a public signed image
+        env:
+          COSIGN: ${{ runner.temp }}/cosign
+        run: bash tests/cosign/run.sh
+
+  # Dogfood container-verify.yml at the PR head on Chainguard's keyless-signed
+  # static image (no OIDC token needed, so fork PRs run it too). Signing
+  # through container-sign.yml needs a registry the reusable job can reach,
+  # so it is covered by the composite in the cosign job above.
+  container-verify-digest:
+    name: Container Verify (resolve digest)
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      image: ${{ steps.resolve.outputs.image }}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      # Deliberately the moving tag: this checks Chainguard's current signing
+      # identity, not a digest pinned by the trivy jobs above.
+      - name: Resolve cgr.dev/chainguard/static:latest to a digest
+        id: resolve
+        run: |
+          set -euo pipefail
+          D="$(docker buildx imagetools inspect cgr.dev/chainguard/static:latest --format '{{json .Manifest}}' | jq -r .digest)"
+          [[ "${D}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error title=cosign::could not resolve the image digest"; exit 1; }
+          echo "image=cgr.dev/chainguard/static@${D}" >> "${GITHUB_OUTPUT}"
+
+  container-verify-workflow:
+    name: Container Verify (workflow)
+    needs: container-verify-digest
+    uses: ./.github/workflows/container-verify.yml
+    permissions:
+      contents: read
+    with:
+      image-digest: ${{ needs.container-verify-digest.outputs.image }}
+      certificate-identity-regexp: '^https://github\.com/chainguard-images/images/\.github/workflows/release\.yaml@refs/heads/main$'
+      source-repository: chainguard-images/images
+      source-ref: refs/heads/main
+      runs-on: blacksmith-2vcpu-ubuntu-2404
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  container-verify-workflow-verify:
+    name: Container Verify (workflow outputs)
+    needs: container-verify-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      # The subject is reported for legacy-format signatures only; a Sigstore
+      # bundle gives an empty identity (the regexp was still enforced).
+      - name: Workflow outputs
+        env:
+          IDENTITY: ${{ needs.container-verify-workflow.outputs.identity }}
+        run: |
+          case "${IDENTITY}" in
+            ""|"https://github.com/chainguard-images/images/.github/workflows/release.yaml@refs/heads/main") ;;
+            *) echo "::error title=cosign::identity output '${IDENTITY}' is not the Chainguard release workflow"; exit 1 ;;
+          esac
+
   # Security-scan workflow and action YAML files with zizmor.
   zizmor:
     name: Zizmor
