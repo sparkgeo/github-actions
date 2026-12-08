@@ -11,3 +11,8 @@ def total(a: int, b: int) -> int:
 
 def _hidden(x: int) -> int:
     return x
+
+
+class Acc:
+    def add(self, x: int) -> int:
+        return x

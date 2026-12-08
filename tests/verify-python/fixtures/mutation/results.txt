@@ -1,0 +1,11 @@
+    pkg.mod.x_changed__mutmut_1: killed
+    pkg.mod.x_changed__mutmut_2: killed
+    pkg.mod.x_changed__mutmut_3: killed
+    pkg.mod.x_changed__mutmut_4: timeout
+    pkg.mod.x_changed__mutmut_5: survived
+    pkg.mod.x_changed__mutmut_6: no tests
+    pkg.mod.x_changed__mutmut_7: not checked
+    pkg.mod.xǁBoxǁopen__mutmut_1: killed
+    pkg.mod.xǁBoxǁopen__mutmut_2: survived
+    pkg.mod.x_untouched__mutmut_1: survived
+    pkg.mod.x_untouched__mutmut_2: survived

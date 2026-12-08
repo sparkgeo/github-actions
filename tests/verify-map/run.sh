@@ -112,7 +112,8 @@ bad = [c for c in cases if glob_match(c[0], c[1]) is not c[2]]
 assert not bad, bad
 PY
 echo "== every fallback glob flags a path"
-python3 - "${CHECK}" > "${TMP}/fallback-paths.txt" <<'PY'
+GLOBS_PY="$(dirname "${CHECK}")/riskglobs.py"
+python3 - "${GLOBS_PY}" > "${TMP}/fallback-paths.txt" <<'PY'
 import re, sys
 src = open(sys.argv[1]).read()
 globs = " ".join(re.findall(r'"([^"]*)"', src[src.index("HIGH_RISK_GLOBS = ("):src.index(")", src.index("HIGH_RISK_GLOBS = ("))])).split()
@@ -123,8 +124,8 @@ PY
 run allfb "${TMP}/fallback-paths.txt" "${TMP}/absent.yml"
 [ "$(j allfb '.bare_high_risk | length')" = "19" ] || fail "each fallback glob must flag its path: $(j allfb '[.files | to_entries[] | select(.value.risk != "high") | .key]')"
 docs="$(sed -n '/^\*\*\/auth\/\*\*/,/quadkey\*$/p' "${ROOT}/docs/verification.md" | tr -s ' \n' ' ' | sed 's/ $//')"
-code="$(python3 -c 'import re,sys; s=open(sys.argv[1]).read(); i=s.index("HIGH_RISK_GLOBS = ("); print(" ".join(" ".join(re.findall(r"\"([^\"]*)\"", s[i:s.index(")", i)])).split()))' "${CHECK}")"
-[ "${docs}" = "${code}" ] || fail "docs/verification.md fallback globs differ from check.py"
+code="$(python3 -c 'import re,sys; s=open(sys.argv[1]).read(); i=s.index("HIGH_RISK_GLOBS = ("); print(" ".join(" ".join(re.findall(r"\"([^\"]*)\"", s[i:s.index(")", i)])).split()))' "${GLOBS_PY}")"
+[ "${docs}" = "${code}" ] || fail "docs/verification.md fallback globs differ from riskglobs.py"
 
 echo "== a broken map always fails"
 run nyaml "${FIX}/changed-mapped.txt" "${FIX}/not-yaml.yml"

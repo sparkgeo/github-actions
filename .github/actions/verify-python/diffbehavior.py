@@ -6,11 +6,14 @@ Usage: diffbehavior.py --changed changed-py.txt --base <git ref> --crosshair <bi
                        [--per-condition-timeout 45] [--basecopy DIR] --output diffbehavior.json
 
 "Does the new implementation agree with the old one on every input?" Answered
-per changed public function that also exists on the base branch, by importing
-the base copy under a throwaway module name. Modules with relative imports
-cannot be loaded that way and are skipped, not guessed. Functions wrapped by
-icontract or deal decorators may come back "unsupported": the wrapper confuses
-the symbolic tracer. Verdicts: differs, agrees (within budget), unsupported.
+per changed public module-level function that also exists on the base, by
+importing the base copy under a throwaway module name. Paths are relative to
+the current directory (the working directory), so the base copy is read with
+`git show <base>:./<path>`. Methods and nested functions are not compared: a
+dotted name for them does not resolve. Modules with relative imports cannot be
+loaded that way and are skipped, not guessed. Functions wrapped by icontract
+or deal decorators may come back "unsupported": the wrapper confuses the
+symbolic tracer. Verdicts: differs, agrees (within budget), unsupported.
 """
 
 import argparse
@@ -20,6 +23,11 @@ import os
 import re
 import subprocess
 import sys
+
+
+def public_functions(src):
+    return {n.name for n in ast.parse(src).body
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and not n.name.startswith("_")}
 
 
 def main():
@@ -38,7 +46,7 @@ def main():
     for f in changed:
         if not os.path.isfile(f):
             continue
-        r = subprocess.run(["git", "show", f"{args.base}:{f}"], capture_output=True, text=True)
+        r = subprocess.run(["git", "show", f"{args.base}:./{f}"], capture_output=True, text=True)
         if r.returncode != 0:
             continue                       # new file: nothing to compare
         if re.search(r"^\s*from\s+\.", r.stdout, re.M):
@@ -47,13 +55,13 @@ def main():
         with open(os.path.join(args.basecopy, alias + ".py"), "w", encoding="utf-8") as fh:
             fh.write(r.stdout)
         try:
-            old = {n.name for n in ast.walk(ast.parse(r.stdout)) if isinstance(n, ast.FunctionDef)}
+            old = public_functions(r.stdout)
             with open(f, encoding="utf-8", errors="ignore") as fh:
-                new = {n.name for n in ast.walk(ast.parse(fh.read())) if isinstance(n, ast.FunctionDef)}
+                new = public_functions(fh.read())
         except SyntaxError:
             continue
         mod = f[:-3].replace("/", ".")
-        for fn in sorted((old & new) - {n for n in old if n.startswith("_")}):
+        for fn in sorted(old & new):
             p = subprocess.run([args.crosshair, "diffbehavior", f"{alias}.{fn}", f"{mod}.{fn}",
                                 "--per_condition_timeout", str(args.per_condition_timeout)],
                                capture_output=True, text=True,

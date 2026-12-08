@@ -3,18 +3,24 @@ name: Verify (Python)
 # Reusable PR check (issue #125, plan Step 39): the Python rungs of the
 # verification ladder. mypy --strict on the changed files (blocking), a
 # contract census of every changed public function (icontract, deal, PEP 316,
-# trailing assert; uncontracted functions on high-risk paths advisory until
-# strict-high-risk), CrossHair symbolic execution over every contract (a
-# counterexample blocks, "Not confirmed" is advisory at baseline and blocks on
-# high-risk paths at standard), pytest -m property (blocking), crosshair
+# trailing assert; uncontracted functions on high-risk paths block at tier
+# standard or with strict-high-risk), CrossHair symbolic execution over every
+# contract (a counterexample or a file it cannot import blocks, "Not
+# confirmed" is advisory at baseline and blocks on high-risk paths at
+# standard unless the function calls a C extension), pytest -m property
+# (blocking), crosshair
 # diffbehavior against base on the `refactor` label (advisory) and mutmut at
 # tier standard (advisory until mutation-threshold). Verdict wording, budgets
 # and gate rules follow the plan's reference verify-brief.yml; one rolling PR
 # comment, SARIF for inline annotations, raw artefacts 30 days, gate last.
 #
+# Call it from pull_request (or push), never from pull_request_target: the
+# verify job installs and runs the PR's code.
+#
 # Deliberately does NOT use step-security/harden-runner: this workflow runs in
 # the caller's context and may be consumed by private repos where third-party
-# CI telemetry is not acceptable. Egress: github.com and PyPI.
+# CI telemetry is not acceptable. Egress: github.com, PyPI, and the cache,
+# artefact and code-scanning endpoints.
 
 on:
   workflow_call:
@@ -48,7 +54,7 @@ on:
         default: ''
         type: string
       tier:
-        description: 'baseline|standard'
+        description: 'baseline or standard; standard runs mutmut and blocks on uncontracted or unconfirmed high-risk functions'
         default: 'baseline'
         type: string
       mutation-threshold:
@@ -82,26 +88,36 @@ on:
       mutation-score:
         description: 'Mutation score in percent; empty when mutmut did not run'
         value: ${{ jobs.python.outputs.mutation-score }}
+      blocking:
+        description: 'Blocking findings; the Gate step fails the run on these'
+        value: ${{ jobs.python.outputs.blocking }}
 
-# No permissions block: a reusable workflow inherits the caller job's granted
-# permissions. The caller grants contents: read, pull-requests: write (the
-# rolling comment) and security-events: write (SARIF annotations).
+# The python job installs and runs the PR's code, so its token is lowered to
+# contents: read (the asset-inventory.yml split, #165). The report job runs no
+# PR code: it downloads the artefact, posts the brief and the SARIF with the
+# caller's grant (pull-requests: write, security-events: write) and gates
+# last. It declares no permissions on purpose: a called job that asks for
+# more than the caller grants fails the whole run at startup. Missing grants
+# degrade to a warning; the brief is always in the job summary and artefact.
 jobs:
   python:
     name: Verify Python
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 30
+    permissions:
+      contents: read
     outputs:
       counterexamples: ${{ steps.verify.outputs.counterexamples }}
       unverified: ${{ steps.verify.outputs.unverified }}
       bare-high-risk: ${{ steps.verify.outputs.bare-high-risk }}
       mutation-score: ${{ steps.verify.outputs.mutation-score }}
+      blocking: ${{ steps.verify.outputs.blocking }}
     steps:
       - name: Checkout repository under test
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
-          fetch-depth: 0  # the base must be reachable for the changed-files diff and diffbehavior
+          fetch-depth: 0  # the merge base must be reachable for the changed-files diff and diffbehavior
           # Own copy of the objects: the composite checkout below may share the
           # Blacksmith git mirror and leave this history unreadable.
           dissociate: true
@@ -129,9 +145,11 @@ jobs:
         with:
           python-version: ${{ inputs.python-version }}
 
-      # Risk per changed file from verify.yml (advisory here; verify-map.yml
-      # owns the map's own gate).
+      # Risk per changed file from verify.yml. A broken verify.yml fails
+      # verify-map.yml, which owns that gate; here the census reads whatever
+      # verify-map.json was written and falls back to HIGH_RISK_GLOBS.
       - id: map
+        continue-on-error: true
         uses: ./.sparkgeo-github-actions/.github/actions/verify-map
         with:
           map-path: ${{ inputs.map-path }}
@@ -139,16 +157,17 @@ jobs:
           output-path: ${{ runner.temp }}/verify-map.json
 
       # mutmut is incremental: mutants/ remembers completed work, which is what
-      # makes it viable per PR rather than nightly (review-brief.yml job mutation).
+      # makes it viable per PR rather than nightly (review-brief.yml job
+      # mutation). Pull requests only restore; the cache is saved from
+      # default-branch runs, so PR code never seeds another run's mutants/.
       - name: Restore mutant cache
         if: inputs.tier == 'standard'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ${{ inputs.working-directory }}/mutants
-          key: mutmut-${{ github.event.pull_request.base.ref || github.ref_name }}-${{ github.run_id }}
+          key: mutmut-${{ inputs.working-directory }}-${{ hashFiles('.sparkgeo-github-actions/.github/actions/verify-python/requirements.txt') }}-${{ github.run_id }}
           restore-keys: |
-            mutmut-${{ github.event.pull_request.base.ref || github.ref_name }}-
-            mutmut-
+            mutmut-${{ inputs.working-directory }}-${{ hashFiles('.sparkgeo-github-actions/.github/actions/verify-python/requirements.txt') }}-
 
       - id: verify
         uses: ./.sparkgeo-github-actions/.github/actions/verify-python
@@ -165,24 +184,14 @@ jobs:
           output-dir: ${{ runner.temp }}/verify-python
           gate: 'false'
 
-      - name: Upload SARIF for inline annotations
-        if: always()
-        continue-on-error: true
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
+      - name: Save mutant cache
+        if: >-
+          always() && inputs.tier == 'standard' && github.event_name != 'pull_request'
+          && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
-          sarif_file: ${{ runner.temp }}/verify-python/crosshair.sarif
-          category: verify-python
-
-      - name: Post the brief
-        if: always() && github.event_name == 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
-          BRIEF: ${{ runner.temp }}/verify-python/verify-brief.md
-        run: |
-          [ -f "${BRIEF}" ] || exit 0
-          gh pr comment "${PR}" --body-file "${BRIEF}" --edit-last --create-if-none \
-            || gh pr comment "${PR}" --body-file "${BRIEF}" || true
+          path: ${{ inputs.working-directory }}/mutants
+          key: mutmut-${{ inputs.working-directory }}-${{ hashFiles('.sparkgeo-github-actions/.github/actions/verify-python/requirements.txt') }}-${{ github.run_id }}
 
       - name: Keep the raw artefacts
         if: always()
@@ -194,14 +203,73 @@ jobs:
             ${{ runner.temp }}/verify-map.json
           retention-days: 30
 
+  report:
+    name: Verify Python report
+    needs: python
+    if: always()
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 10
+    steps:
+      - name: Download the artefacts
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: verify-python-${{ github.event.pull_request.number || github.run_id }}
+          path: verify  # in the (empty) workspace, so hashFiles can see it
+
+      # No checkout here: the SARIF URIs are repository-relative, and ref and
+      # sha come from the event.
+      - name: Upload SARIF for inline annotations
+        id: sarif
+        if: hashFiles('verify/verify-python/crosshair.sarif') != ''
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
+        with:
+          sarif_file: verify/verify-python/crosshair.sarif
+          category: verify-python
+          ref: ${{ github.ref }}
+          sha: ${{ github.sha }}
+
+      - name: Warn when the SARIF was not uploaded
+        if: steps.sarif.outcome == 'failure'
+        run: |
+          echo "::warning title=verify-python::could not upload crosshair.sarif (the caller must grant security-events: write); no inline annotations"
+
+      # One comment per PR, found by its marker among this token's own comments
+      # and edited in place, so another workflow's bot comment is never
+      # overwritten.
+      - name: Post the brief
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BRIEF: verify/verify-python/verify-brief.md
+        run: |
+          set -euo pipefail
+          [ -f "${BRIEF}" ] || exit 0
+          marker="$(head -n 1 "${BRIEF}")"
+          body="$(jq -n --rawfile r "${BRIEF}" '{body: $r}')"
+          post() {
+            local existing
+            existing="$(gh api --paginate "repos/${REPO}/issues/${PR}/comments" \
+              --jq '.[] | select(.user.login == "github-actions[bot]") | [.id, (.body | split("\n") | .[0])] | @tsv' \
+              | awk -F '\t' -v m="${marker}" '$2 == m && !f { print $1; f = 1 }')" || return 1
+            if [ -n "${existing}" ]; then
+              echo "${body}" | gh api -X PATCH "repos/${REPO}/issues/comments/${existing}" --input - > /dev/null
+            else
+              echo "${body}" | gh api -X POST "repos/${REPO}/issues/${PR}/comments" --input - > /dev/null
+            fi
+          }
+          post || echo "::warning title=verify-python::could not post the brief (the caller must grant pull-requests: write); it is in the job summary and the artefact"
+
       # Last, after the brief is posted, so a red build always arrives with its
       # explanation attached to the PR.
       - name: Gate
-        if: always()
         env:
-          SUMMARY: ${{ runner.temp }}/verify-python/summary.json
+          GATE: verify/verify-python/gate.json
         run: |
-          [ -f "${SUMMARY}" ] || { echo "::error title=verify-python::no summary.json; the verify step did not finish"; exit 1; }
-          jq -r '.gate.warn[] | "  warn: " + .' "${SUMMARY}"
-          jq -r '.gate.fail[] | "  FAIL: " + .' "${SUMMARY}"
-          jq -e '.gate.fail | length == 0' "${SUMMARY}" > /dev/null
+          [ -f "${GATE}" ] || { echo "::error title=verify-python::no gate.json; the verify job did not finish"; exit 1; }
+          jq -r '.warn[] | "  warn: " + .' "${GATE}"
+          jq -r '.fail[] | "  FAIL: " + .' "${GATE}"
+          jq -e '.fail | length == 0' "${GATE}" > /dev/null

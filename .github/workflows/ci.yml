@@ -1673,12 +1673,44 @@ jobs:
           SCORE: ${{ steps.self.outputs.mutation-score }}
           BLOCKING: ${{ steps.self.outputs.blocking }}
           SUMMARY: ${{ runner.temp }}/verify-python/summary.json
+          GATE: ${{ runner.temp }}/verify-python/gate.json
         run: |
-          reason="$(jq -r '.gate.fail[0] // ""' "${SUMMARY}")"
+          reason="$(jq -r '.fail[0] // ""' "${GATE}")"
           { [ "${CEX}" = "0" ] && [ "${BARE}" = "0" ] && [ -n "${SCORE}" ] && [ "${BLOCKING}" = "1" ] \
             && [[ "${reason}" == *"on high-risk paths not confirmed within budget (tier standard)" ]] \
             && [ "$(jq '.exhausted' "${SUMMARY}")" -ge 3 ]; } \
             || { echo "::error title=verify-python::expected no counterexample, no bare high-risk function, a mutation score, child() confirmed and only the tier-standard unconfirmed block; got counterexamples=${CEX} bare=${BARE} score=${SCORE} blocking=${BLOCKING} reason=${reason}"; exit 1; }
+
+  # The reusable workflow end to end on the example at tier baseline: the
+  # split verify/report jobs, the map step, the Gate. contents: read only, so
+  # the report job's comment and SARIF upload degrade to warnings here.
+  verify-python-workflow:
+    name: Verify Python (workflow)
+    uses: ./.github/workflows/verify-python.yml
+    permissions:
+      contents: read
+    with:
+      working-directory: docs/examples/verify/python
+      runs-on: blacksmith-2vcpu-ubuntu-2404
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  verify-python-workflow-verify:
+    name: Verify Python (workflow outputs)
+    needs: verify-python-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Workflow outputs (baseline passes; nothing blocks)
+        env:
+          OUT: ${{ needs.verify-python-workflow.outputs.counterexamples }}/${{ needs.verify-python-workflow.outputs.blocking }}
+        run: |
+          [ "${OUT}" = "0/0" ] || { echo "::error title=verify-python::counterexamples/blocking '${OUT}' (want 0/0)"; exit 1; }
 
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
