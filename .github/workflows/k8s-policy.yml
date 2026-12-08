@@ -41,6 +41,10 @@ on:
           for arm64.
         default: 'blacksmith-2vcpu-ubuntu-2404'
         type: string
+      require-tags:
+        description: 'Enforce the Sparkgeo tagging standard as required labels (owner, project, environment, data-class)'
+        default: true
+        type: boolean
       actions-ref:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the k8s-policy
@@ -86,7 +90,10 @@ jobs:
           repository: sparkgeo/github-actions
           ref: ${{ inputs.actions-ref }}
           path: .sparkgeo-github-actions
-          sparse-checkout: .github/actions
+          # policies/tags holds the tagging standard that require-tags loads.
+          sparse-checkout: |
+            .github/actions
+            policies/tags
           persist-credentials: false
 
       - id: policy
@@ -97,3 +104,4 @@ jobs:
           policy-path: ${{ inputs.policy-path }}
           data-path: ${{ inputs.data-path }}
           fail-on-severity: ${{ inputs.fail-on-severity }}
+          require-tags: ${{ inputs.require-tags }}
