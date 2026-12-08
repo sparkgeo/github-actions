@@ -52,6 +52,13 @@ on:
         description: 'Seconds per verification condition'
         default: 60
         type: number
+      runs-on:
+        description: >-
+          Runner label. Default: Blacksmith x64. Use ubuntu-latest in repos
+          without the Blacksmith GitHub App (otherwise the job waits for a
+          runner until GitHub cancels it).
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
       actions-ref:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the composites
@@ -73,26 +80,33 @@ on:
 jobs:
   dafny:
     name: Verify Dafny
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 30
     outputs:
       dafny: ${{ steps.dafny.outputs.dafny }}
       drift: ${{ steps.dafny.outputs.drift }}
     steps:
       - name: Checkout repository under test
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
+          # Own copy of the objects: the composite checkout below may share the
+          # Blacksmith git mirror and leave this history unreadable.
+          dissociate: true
 
       # Load the composite action at the caller-pinned ref into a fixed path,
       # then invoke it locally. Keeps the action reference immutable (no
       # mutable cross-repo @main) while honouring the repo's SHA-pin policy.
       - name: Checkout dafny composite
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           repository: sparkgeo/github-actions
           ref: ${{ inputs.actions-ref }}
           path: .sparkgeo-github-actions
+          # Sparse: the composite only, so this repo's fixtures never join the
+          # caller's tree.
+          sparse-checkout: |
+            .github/actions/dafny
           persist-credentials: false
 
       - id: dafny
@@ -123,7 +137,7 @@ jobs:
 
       - name: Keep the raw artefacts (regenerated trees included)
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: verify-dafny-${{ github.event.pull_request.number || github.run_id }}
           path: ${{ runner.temp }}/verify-dafny
