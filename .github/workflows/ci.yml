@@ -2583,6 +2583,24 @@ jobs:
           charts-dir: tests/k8s-scan/fixtures/charts/hardened
           kustomize-dir: tests/k8s-scan/fixtures/kustomize/overlays
 
+      # Fail closed: an image trivy cannot pull must fail the composite.
+      - name: Unpullable image (must fail)
+        id: unpullable
+        continue-on-error: true
+        uses: ./.github/actions/k8s-scan
+        with:
+          charts-dir: ""
+          kustomize-dir: tests/k8s-scan/fixtures/kustomize/unpullable
+          sarif-upload: "false"
+
+      - name: Check the unpullable image failed the scan
+        env:
+          OUTCOME: ${{ steps.unpullable.outcome }}
+        run: |
+          if [ "${OUTCOME}" != failure ]; then
+            echo "::error title=k8s-scan::an unpullable image passed the scan (outcome '${OUTCOME}')"; exit 1
+          fi
+
   # Dogfood the reusable workflow at the PR head on the hardened fixtures,
   # without the SARIF upload.
   k8s-scan-workflow:
@@ -2597,8 +2615,9 @@ jobs:
       runs-on: blacksmith-2vcpu-ubuntu-2404
       actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
-  # Image CVE counts move with the trivy DB, so the outputs are checked as
-  # valid values below the default high gate, not as exact ones.
+  # The hardened fixtures' misconfigurations are fixed (max medium, none
+  # critical or high); image CVEs move with the trivy DB, so the image
+  # severity is checked as a range below the default high gate.
   k8s-scan-workflow-verify:
     name: K8s Scan (workflow outputs)
     needs: k8s-scan-workflow
@@ -2613,10 +2632,10 @@ jobs:
 
       - name: Workflow outputs
         env:
-          OUT: ${{ needs.k8s-scan-workflow.outputs.max-severity }}/${{ needs.k8s-scan-workflow.outputs.critical-count }}/${{ needs.k8s-scan-workflow.outputs.high-count }}/${{ needs.k8s-scan-workflow.outputs.secret-count }}
+          OUT: ${{ needs.k8s-scan-workflow.outputs.max-severity }}/${{ needs.k8s-scan-workflow.outputs.critical-count }}/${{ needs.k8s-scan-workflow.outputs.high-count }}/${{ needs.k8s-scan-workflow.outputs.medium-count }}/${{ needs.k8s-scan-workflow.outputs.secret-count }}/${{ needs.k8s-scan-workflow.outputs.image-max-severity }}
         run: |
-          if [[ ! "${OUT}" =~ ^(none|low|medium)/0/0/0$ ]]; then
-            echo "::error title=k8s-scan::max-severity/critical/high/secrets '${OUT}' (want <none|low|medium>/0/0/0)"; exit 1
+          if [[ ! "${OUT}" =~ ^medium/0/0/[1-9][0-9]*/0/(none|low|medium)$ ]]; then
+            echo "::error title=k8s-scan::max-severity/critical/high/medium/secrets/image-max-severity '${OUT}' (want medium/0/0/<at least 1>/0/<none|low|medium>)"; exit 1
           fi
 
   # Lint the committed Dockerfile fixtures with hadolint and enforce digest

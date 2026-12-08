@@ -1,10 +1,11 @@
 name: K8s Scan
 
 # Reusable PR gate for Helm charts and Kustomize overlays. Runs trivy for
-# Kubernetes misconfigurations, secrets in chart sources, and CVEs in every
-# image the rendered manifests reference. Findings are annotated, summarised
-# and uploaded as SARIF; the job blocks per fail-on-severity. Schema
-# validation of the same charts is lint-helm.yml (kubeconform, #11).
+# Kubernetes misconfigurations, secrets in chart sources and rendered
+# overlays, and CVEs in every image the rendered manifests reference (gated on
+# CVSS by the shared severity-gate). Findings are annotated, summarised and
+# uploaded as SARIF; the job blocks per fail-on-severity. Schema validation of
+# the same charts is lint-helm.yml (kubeconform, #11).
 #
 # Private registries: a reusable workflow is a whole job, so a caller cannot
 # insert a registry login before the scan. Use the composite directly in a
@@ -30,7 +31,7 @@ on:
         default: 'high'
         type: string
       scan-images:
-        description: 'Scan every container image referenced by the rendered manifests'
+        description: 'Scan every container image referenced by the rendered manifests; an image that cannot be pulled fails the job'
         default: true
         type: boolean
       ignore-unfixed:
@@ -41,6 +42,10 @@ on:
         description: 'Upload SARIF to the Security tab (needs security-events: write)'
         default: true
         type: boolean
+      sarif-category:
+        description: 'Code Scanning category; give each call its own when a repo calls this more than once'
+        default: 'trivy-k8s'
+        type: string
       actions-ref:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the k8s-scan
@@ -57,17 +62,26 @@ on:
         type: string
     outputs:
       max-severity:
-        description: 'Highest severity found: critical, high, medium, low, or none'
+        description: 'Highest severity across misconfigurations and image vulnerabilities: critical, high, medium, low, or none'
         value: ${{ jobs.trivy.outputs.max-severity }}
       critical-count:
-        description: 'Number of CRITICAL findings'
+        description: 'Number of CRITICAL misconfigurations'
         value: ${{ jobs.trivy.outputs.critical-count }}
       high-count:
-        description: 'Number of HIGH findings'
+        description: 'Number of HIGH misconfigurations'
         value: ${{ jobs.trivy.outputs.high-count }}
+      medium-count:
+        description: 'Number of MEDIUM misconfigurations'
+        value: ${{ jobs.trivy.outputs.medium-count }}
+      low-count:
+        description: 'Number of LOW misconfigurations'
+        value: ${{ jobs.trivy.outputs.low-count }}
       secret-count:
-        description: 'Number of secrets found in chart or overlay sources'
+        description: 'Number of secrets found in chart sources or rendered overlays'
         value: ${{ jobs.trivy.outputs.secret-count }}
+      image-max-severity:
+        description: 'Highest image vulnerability severity by CVSS score; empty when scan-images is false'
+        value: ${{ jobs.trivy.outputs.image-max-severity }}
 
 # No permissions block: a reusable workflow inherits the caller job's granted
 # permissions. The caller grants `contents: read` and `security-events:
@@ -82,7 +96,10 @@ jobs:
       max-severity: ${{ steps.scan.outputs.max-severity }}
       critical-count: ${{ steps.scan.outputs.critical-count }}
       high-count: ${{ steps.scan.outputs.high-count }}
+      medium-count: ${{ steps.scan.outputs.medium-count }}
+      low-count: ${{ steps.scan.outputs.low-count }}
       secret-count: ${{ steps.scan.outputs.secret-count }}
+      image-max-severity: ${{ steps.scan.outputs.image-max-severity }}
     steps:
       - name: Checkout repository under test
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -92,8 +109,9 @@ jobs:
 
       # Load the composite action at actions-ref into a fixed path, then invoke
       # it locally. Immutable only when the caller pins actions-ref to a SHA;
-      # the default main floats (#282). The trivy directory holds the shared
-      # install script the composite calls.
+      # the default main floats (#282). The trivy and severity-gate
+      # directories hold the shared install script and image gate the
+      # composite calls.
       - name: Checkout k8s-scan composite action
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
@@ -104,6 +122,7 @@ jobs:
           dissociate: true
           sparse-checkout: |
             .github/actions/k8s-scan
+            .github/actions/severity-gate
             .github/actions/trivy
 
       - id: scan
@@ -115,3 +134,4 @@ jobs:
           scan-images: ${{ inputs.scan-images }}
           ignore-unfixed: ${{ inputs.ignore-unfixed }}
           sarif-upload: ${{ inputs.sarif-upload }}
+          sarif-category: ${{ inputs.sarif-category }}

@@ -87,7 +87,7 @@ runs:
         # so gate.sh can recover the chart/overlay path from the conftest filename.
         # A target that fails to render is reported and skipped; the others are
         # still evaluated and the gate step fails at the end (render-failed).
-        # Discovery mirrors .github/actions/kubeconform/action.yml: keep both in step.
+        # Discovery mirrors .github/actions/kubeconform and .github/actions/k8s-scan: keep all three in step.
         if [ -n "${CHARTS_DIR}" ] && [ -d "${CHARTS_DIR}" ]; then
           while IFS= read -r chart; do
             dir="$(dirname "${chart}")"

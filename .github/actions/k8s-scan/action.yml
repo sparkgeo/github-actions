@@ -9,16 +9,21 @@ description: |
 
   Helm charts are scanned in place by trivy (it renders them itself, so
   findings annotate the template line). Kustomize overlays are rendered with
-  `kustomize build` and scanned as plain manifests (job-level annotations).
-  Image references are collected from `helm template` / `kustomize build`
-  output and each unique image is scanned with `trivy image`.
+  `kustomize build` and the output is scanned for misconfigurations and
+  secrets (job-level annotations). Charts and overlays are found the same way
+  as the k8s-policy and kubeconform composites. Image references are
+  collected from `helm template` / `kustomize build` output and each unique
+  image is scanned with `trivy image`.
 
   Installs trivy with the shared .github/actions/trivy/install.sh (sha256
   pinned) and restores the vulnerability database cached by default-branch
   runs. helm and kustomize must be on PATH (GitHub-hosted and Blacksmith
-  images ship both). Gate semantics follow docs/gate-policy.md
-  (trivy severities map 1:1; `none` reports only); a secret always blocks
-  unless the gate is `none`. Accepted risks go in a `.trivyignore` file.
+  images ship both). Gates (docs/gate-policy.md): image CVEs go through the
+  shared severity-gate on CVSS score, as in trivy-image; misconfigurations
+  have only trivy's label, which maps 1:1. A secret blocks unless the gate is
+  `none`. A failed render or scan, or an image trivy cannot pull, always
+  fails; finding nothing to scan fails unless the gate is `none`. Accepted
+  risks go in a `.trivyignore` file.
 
   Required permissions on calling job: contents: read (plus security-events:
   write when sarif-upload is true).
@@ -30,16 +35,16 @@ inputs:
     description: "sha256 of trivy_<version>_Linux-64bit.tar.gz. The default matches the default version (same value as the trivy and trivy-image composites)."
     default: "c6e65abddb348e25f10549df887045629cf28cc72453cd1c63acb717316b3f3f"
   charts-dir:
-    description: "Directory of Helm charts (each a dir with Chart.yaml), or a single chart directory. Empty to skip."
+    description: "Directory searched for Helm charts (any Chart.yaml below it; vendored subcharts skipped), or a single chart directory. Empty or missing to skip."
     default: "charts"
   kustomize-dir:
-    description: "Directory of Kustomize overlays (each a dir with kustomization.yaml), or a single overlay. Empty to skip."
+    description: "Directory searched for Kustomize overlays (kustomization.yaml, .yml or Kustomization; Components skipped), or a single overlay. Empty to skip."
     default: ""
   fail-on-severity:
     description: "Lowest severity that fails the build: critical, high, medium, low, or none (docs/gate-policy.md)."
     default: "high"
   scan-images:
-    description: "Scan every container image referenced by the rendered manifests for vulnerabilities."
+    description: "Scan every container image referenced by the rendered manifests for vulnerabilities. An image that cannot be pulled fails the job: log in to the registry first, or set false."
     default: "true"
   ignore-unfixed:
     description: "Ignore image vulnerabilities that have no fixed version yet."
@@ -55,16 +60,25 @@ inputs:
     default: "trivy-k8s"
 outputs:
   max-severity:
-    description: "Highest severity found: critical, high, medium, low, or none."
+    description: "Highest severity found across misconfigurations and image vulnerabilities: critical, high, medium, low, or none."
     value: ${{ steps.gate.outputs.max-severity }}
   critical-count:
-    description: "Number of CRITICAL findings (misconfigurations and image vulnerabilities)."
+    description: "Number of CRITICAL misconfigurations."
     value: ${{ steps.gate.outputs.critical-count }}
   high-count:
-    description: "Number of HIGH findings."
+    description: "Number of HIGH misconfigurations."
     value: ${{ steps.gate.outputs.high-count }}
+  medium-count:
+    description: "Number of MEDIUM misconfigurations."
+    value: ${{ steps.gate.outputs.medium-count }}
+  low-count:
+    description: "Number of LOW misconfigurations."
+    value: ${{ steps.gate.outputs.low-count }}
+  image-max-severity:
+    description: "Highest image vulnerability severity by CVSS score (severity-gate): critical, high, medium, low, or none. Empty when scan-images is false."
+    value: ${{ steps.images.outputs.max-severity }}
   secret-count:
-    description: "Number of secrets found in chart or overlay sources."
+    description: "Number of secrets found in chart sources or rendered overlays."
     value: ${{ steps.gate.outputs.secret-count }}
 runs:
   using: "composite"
@@ -106,88 +120,157 @@ runs:
       run: |
         set -euo pipefail
         TRIVY="${RUNNER_TEMP}/trivy"
-        OUT="${RUNNER_TEMP}/k8s-scan"; RESULTS="${OUT}/results"; RENDER="${OUT}/rendered"
-        mkdir -p "${RESULTS}" "${RENDER}"
+        OUT="${RUNNER_TEMP}/k8s-scan"; RESULTS="${OUT}/results"; IMAGES="${OUT}/images"; RENDER="${OUT}/rendered"
+        # Start clean: a second call in the same job must not gate on the first one's files.
+        rm -rf "${OUT}"
+        mkdir -p "${RESULTS}" "${IMAGES}" "${RENDER}"
         common=(--format json --quiet)
         [ -f "${TRIVYIGNORE}" ] && common+=(--ignorefile "${TRIVYIGNORE}")
-        images="${OUT}/images.txt"; : > "${images}"
-        collect_images() { grep -hoE '^[[:space:]]*(- )?image:[[:space:]]*["'"'"']?[^"'"'"' ]+' "$1" | sed -E 's/^.*image:[[:space:]]*["'"'"']?//' >> "${images}" || true; }
+        refs="${OUT}/images.txt"; : > "${refs}"
+        errors=0
+        # Paths and image refs come from the scanned repo: escape them in workflow commands.
+        esc() { local v="${1//%/%25}"; v="${v//$'\r'/%0D}"; printf '%s' "${v//$'\n'/%0A}"; }
+        err() { echo "::error title=trivy::$(esc "$1")"; errors=$((errors+1)); }
+        # Block (`image: x`, `- image: x`) and flow (`{image: x}`) styles; CR
+        # stripped so CRLF templates do not yield refs trivy cannot pull.
+        collect_images() { tr -d '\r' < "$1" | grep -oE '(^|[[:space:]{,])image:[[:space:]]*["'"'"']?[^"'"'"'[:space:],}]+' | sed -E 's/^.*image:[[:space:]]*["'"'"']?//' >> "${refs}" || true; }
 
-        if [ -n "${CHARTS_DIR}" ]; then
-          if [ -f "${CHARTS_DIR}/Chart.yaml" ]; then charts=("${CHARTS_DIR}")
-          else mapfile -t charts < <(find "${CHARTS_DIR}" -mindepth 2 -maxdepth 2 -name Chart.yaml -printf '%h\n' | sort); fi
-          [ "${#charts[@]}" -gt 0 ] || echo "::warning title=trivy::no Chart.yaml found under ${CHARTS_DIR}"
-          for dir in "${charts[@]}"; do
-            echo "::group::helm chart ${dir}"
-            if [ -f "${dir}/Chart.lock" ] || grep -q '^dependencies:' "${dir}/Chart.yaml"; then helm dependency build "${dir}"; fi
-            helm template release "${dir}" > "${RENDER}/$(basename "${dir}").helm.yaml"
-            collect_images "${RENDER}/$(basename "${dir}").helm.yaml"
+        # Discovery mirrors .github/actions/k8s-policy and .github/actions/kubeconform: keep all three in step.
+        # charts-dir defaults to `charts`, so a missing one only warns; a set
+        # kustomize-dir that is missing is a mistake. Nothing found at all
+        # fails in gate.sh unless the gate is none.
+        if [ -n "${CHARTS_DIR}" ] && [ ! -d "${CHARTS_DIR}" ]; then
+          echo "::warning title=trivy::charts-dir $(esc "${CHARTS_DIR}") does not exist; no charts scanned"
+        fi
+        if [ -n "${KUSTOMIZE_DIR}" ] && [ ! -d "${KUSTOMIZE_DIR}" ]; then
+          err "kustomize-dir ${KUSTOMIZE_DIR} does not exist"
+        fi
+        if [ -n "${CHARTS_DIR}" ] && [ -d "${CHARTS_DIR}" ]; then
+          charts=0
+          while IFS= read -r chart; do
+            dir="$(dirname "${chart}")"
+            # Skip vendored subcharts (<chart>/charts/<sub>): the parent renders them.
+            parent="$(dirname "${dir}")"
+            if [ "$(basename "${parent}")" = charts ] && [ -f "$(dirname "${parent}")/Chart.yaml" ]; then
+              continue
+            fi
+            charts=$((charts+1))
+            echo "::group::helm chart $(esc "${dir}")"
+            mkdir -p "${RENDER}/${dir}"
+            if grep -qE '^[[:space:]]*dependencies:' "${chart}" && ! helm dependency build "${dir}"; then
+              err "helm dependency build failed for chart ${dir}"
+            elif helm template release "${dir}" > "${RENDER}/${dir}/helm.yaml"; then
+              collect_images "${RENDER}/${dir}/helm.yaml"
+            else
+              err "helm template failed for chart ${dir}"
+            fi
             echo "::endgroup::"
-          done
+          done < <(find "${CHARTS_DIR}" -name Chart.yaml -print | sort)
+          [ "${charts}" -gt 0 ] || echo "::warning title=trivy::no Chart.yaml found under $(esc "${CHARTS_DIR}")"
           # trivy renders charts itself; targets are relative to the scanned
           # directory, so prefix them back to repo-relative paths for inline
           # annotations.
-          "${TRIVY}" fs --scanners misconfig,secret "${common[@]}" -o "${OUT}/charts.raw.json" "${CHARTS_DIR}"
-          jq --arg p "${CHARTS_DIR%/}/" '.Results[]?.Target |= $p + .' "${OUT}/charts.raw.json" > "${RESULTS}/charts.json"
+          if [ "${charts}" -gt 0 ]; then
+            if "${TRIVY}" fs --scanners misconfig,secret "${common[@]}" -o "${OUT}/charts.raw.json" "${CHARTS_DIR}"; then
+              jq --arg p "${CHARTS_DIR%/}/" '.Results[]?.Target |= $p + .' "${OUT}/charts.raw.json" > "${RESULTS}/charts.json"
+            else
+              err "trivy fs failed on ${CHARTS_DIR}"
+            fi
+          fi
         fi
 
-        if [ -n "${KUSTOMIZE_DIR}" ]; then
-          if [ -f "${KUSTOMIZE_DIR}/kustomization.yaml" ]; then overlays=("${KUSTOMIZE_DIR}")
-          else mapfile -t overlays < <(find "${KUSTOMIZE_DIR}" -mindepth 2 -maxdepth 2 -name 'kustomization.y*ml' -printf '%h\n' | sort); fi
-          [ "${#overlays[@]}" -gt 0 ] || echo "::warning title=trivy::no kustomization.yaml found under ${KUSTOMIZE_DIR}"
-          for dir in "${overlays[@]}"; do
-            name="$(basename "${dir}")"
-            echo "::group::kustomize overlay ${dir}"
-            mkdir -p "${RENDER}/kustomize-${name}"
-            kustomize build "${dir}" > "${RENDER}/kustomize-${name}/manifests.yaml"
-            collect_images "${RENDER}/kustomize-${name}/manifests.yaml"
-            "${TRIVY}" config "${common[@]}" -o "${OUT}/kustomize-${name}.raw.json" "${RENDER}/kustomize-${name}"
-            jq --arg t "kustomize overlay ${dir} (rendered)" '.Results[]?.Target = $t' "${OUT}/kustomize-${name}.raw.json" > "${RESULTS}/kustomize-${name}.json"
+        if [ -n "${KUSTOMIZE_DIR}" ] && [ -d "${KUSTOMIZE_DIR}" ]; then
+          k=0
+          while IFS= read -r kfile; do
+            dir="$(dirname "${kfile}")"
+            # A Component is only valid inside another kustomization.
+            if grep -qE '^kind:[[:space:]]*Component' "${kfile}"; then
+              continue
+            fi
+            k=$((k+1))
+            echo "::group::kustomize overlay $(esc "${dir}")"
+            mkdir -p "${RENDER}/kustomize-${k}"
+            if ! kustomize build "${dir}" > "${RENDER}/kustomize-${k}/manifests.yaml"; then
+              err "kustomize build failed for overlay ${dir}"
+            elif "${TRIVY}" fs --scanners misconfig,secret "${common[@]}" -o "${OUT}/kustomize-${k}.raw.json" "${RENDER}/kustomize-${k}"; then
+              collect_images "${RENDER}/kustomize-${k}/manifests.yaml"
+              jq --arg t "kustomize overlay ${dir} (rendered)" '.Results[]?.Target = $t' "${OUT}/kustomize-${k}.raw.json" > "${RESULTS}/kustomize-${k}.json"
+            else
+              err "trivy fs failed on rendered overlay ${dir}"
+            fi
             echo "::endgroup::"
-          done
+          done < <(find "${KUSTOMIZE_DIR}" \( -name kustomization.yaml -o -name kustomization.yml -o -name Kustomization \) -print | sort)
+          [ "${k}" -gt 0 ] || err "no kustomization found under kustomize-dir ${KUSTOMIZE_DIR}"
         fi
 
         if [ "${SCAN_IMAGES}" = "true" ]; then
-          sort -u "${images}" -o "${images}"
-          echo "images referenced: $(wc -l < "${images}")"
+          sort -u "${refs}" -o "${refs}"
+          # Fetch the DB once, so a failed download is reported as such, not per image.
+          if [ -s "${refs}" ] && ! "${TRIVY}" image --download-db-only --quiet < /dev/null; then
+            err "trivy vulnerability DB download failed; no image was scanned"
+            : > "${refs}"
+          fi
           n=0
-          while read -r ref; do
+          while IFS= read -r ref; do
             [ -n "${ref}" ] || continue
             n=$((n+1))
-            echo "::group::image ${ref}"
-            args=(image --scanners vuln "${common[@]}" -o "${RESULTS}/image-${n}.json")
+            echo "::group::image $(esc "${ref}")"
+            args=(image --scanners vuln --skip-db-update --timeout 15m "${common[@]}" -o "${IMAGES}/image-${n}.json")
             [ "${IGNORE_UNFIXED}" = "true" ] && args+=(--ignore-unfixed)
-            "${TRIVY}" "${args[@]}" "${ref}" || echo "::warning title=trivy::could not scan image ${ref} (not found or no registry access)"
+            "${TRIVY}" "${args[@]}" -- "${ref}" < /dev/null || err "could not scan image ${ref} (not found or no registry access): log in to the registry first, or set scan-images: false"
             echo "::endgroup::"
-          done < "${images}"
+          done < "${refs}"
+          echo "images scanned: ${n}"
         fi
-        echo "results-dir=${RESULTS}" >> "${GITHUB_OUTPUT}"
+        # One trivy JSON of every image, for the shared severity-gate and SARIF.
+        shopt -s nullglob
+        imgs=("${IMAGES}"/*.json)
+        if [ "${#imgs[@]}" -gt 0 ]; then
+          jq -n '{SchemaVersion: 2, ArtifactName: "k8s-scan images", ArtifactType: "container_image", Results: [inputs | .Results[]?]}' "${imgs[@]}" > "${OUT}/images.json"
+        else
+          echo '{"SchemaVersion":2,"ArtifactName":"k8s-scan images","ArtifactType":"container_image","Results":[]}' > "${OUT}/images.json"
+        fi
+        { echo "results-dir=${RESULTS}"; echo "images-json=${OUT}/images.json"; echo "scan-errors=${errors}"; } >> "${GITHUB_OUTPUT}"
 
     - name: Convert results to SARIF
       if: ${{ inputs.sarif-upload != 'false' }}
       shell: bash
       env:
         RESULTS: ${{ steps.scan.outputs.results-dir }}
+        IMAGES_JSON: ${{ steps.scan.outputs.images-json }}
       # upload-sarif accepts one run per category, so merge every stage's
       # Results into a single trivy JSON before converting.
       run: |
         set -euo pipefail
         shopt -s nullglob
-        files=("${RESULTS}"/*.json)
+        files=("${RESULTS}"/*.json "${IMAGES_JSON}")
         merged="${RUNNER_TEMP}/k8s-scan/merged.json"
-        if [ "${#files[@]}" -gt 0 ]; then
-          jq -n '{SchemaVersion: 2, ArtifactName: "k8s-scan", ArtifactType: "filesystem", Results: [inputs | .Results[]?]}' "${files[@]}" > "${merged}"
-        else
-          echo '{"SchemaVersion":2,"ArtifactName":"k8s-scan","ArtifactType":"filesystem","Results":[]}' > "${merged}"
-        fi
+        jq -n '{SchemaVersion: 2, ArtifactName: "k8s-scan", ArtifactType: "filesystem", Results: [inputs | .Results[]?]}' "${files[@]}" > "${merged}"
         "${RUNNER_TEMP}/trivy" convert --format sarif -o "${RUNNER_TEMP}/k8s-scan/results.sarif" "${merged}"
 
-    - name: Annotate and enforce gate
+    # Image CVEs: the shared CVSS gate, by path so it stays at this action's
+    # ref (as trivy-image does). One annotation per affected package.
+    - name: Gate image vulnerabilities
+      id: images
+      if: ${{ !cancelled() && steps.scan.outcome == 'success' && inputs.scan-images == 'true' }}
+      shell: bash
+      env:
+        FINDINGS_FILE: ${{ steps.scan.outputs.images-json }}
+        FORMAT: trivy-json
+        FAIL_ON: ${{ inputs.fail-on-severity }}
+        TOOL: trivy image
+      run: bash "${GITHUB_ACTION_PATH}/../severity-gate/gate.sh"
+
+    # Misconfigurations, secrets and scan failures; runs when the image gate fails too.
+    - name: Gate misconfigurations and secrets
       id: gate
+      if: ${{ !cancelled() && steps.scan.outcome == 'success' }}
       shell: bash
       env:
         RESULTS_DIR: ${{ steps.scan.outputs.results-dir }}
         FAIL_ON: ${{ inputs.fail-on-severity }}
+        SCAN_ERRORS: ${{ steps.scan.outputs.scan-errors }}
+        IMAGE_MAX: ${{ steps.images.outputs.max-severity }}
       run: bash "${GITHUB_ACTION_PATH}/gate.sh"
 
     - name: Save vulnerability database
