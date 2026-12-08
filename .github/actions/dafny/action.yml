@@ -40,8 +40,11 @@ inputs:
   verification-time-limit:
     description: "Seconds per verification condition."
     default: "60"
+  verify-timeout:
+    description: "Seconds the whole dafny verify may take; kept below the job timeout so the brief still says what happened."
+    default: "1500"
   output-dir:
-    description: "Where dafny.txt, dafny.json, drift-*.json, the brief and summary.json go."
+    description: "Where dafny.txt, dafny.json, drift-*.json, the brief, summary.json and gate.json go."
     default: "verify-dafny-artifacts"
   gate:
     description: "Exit 1 on a failed verification or drift."
@@ -70,14 +73,15 @@ runs:
         OUT: ${{ inputs.output-dir }}
       run: |
         set -euo pipefail
-        # the release publishes no checksum file; recorded from the download
+        # the release publishes no checksum file; recorded from the download.
+        # Bump with the dafny-version default above (and verify-dafny.yml's).
         declare -A KNOWN=([4.11.0]=a46a9ff7cdd720f7955854c78e95df13f4cfe6b80691b05f8654fe19e8267179)
         SHA="${SHA:-${KNOWN[${VERSION}]:-}}"
         [ -n "${SHA}" ] || { echo "::error title=dafny::no recorded checksum for Dafny ${VERSION}; set dafny-sha256"; exit 1; }
         D="${RUNNER_TEMP}/dafny-${VERSION}"
         if [ ! -x "${D}/dafny/dafny" ]; then
           mkdir -p "${D}"
-          curl -fsSL -o "${D}/dafny.zip" "https://github.com/dafny-lang/dafny/releases/download/v${VERSION}/dafny-${VERSION}-x64-ubuntu-22.04.zip"
+          curl -fsSL --retry 3 --retry-all-errors --connect-timeout 20 --max-time 300 -o "${D}/dafny.zip" "https://github.com/dafny-lang/dafny/releases/download/v${VERSION}/dafny-${VERSION}-x64-ubuntu-22.04.zip"
           echo "${SHA}  ${D}/dafny.zip" | sha256sum -c --quiet
           unzip -q -o "${D}/dafny.zip" -d "${D}"
         fi
@@ -90,15 +94,21 @@ runs:
       env:
         ROOT: ${{ inputs.verify-root }}
         LIMIT: ${{ inputs.verification-time-limit }}
+        BUDGET: ${{ inputs.verify-timeout }}
         ART: ${{ steps.install.outputs.art }}
         DAFNY_BIN: ${{ steps.install.outputs.bin }}
       run: |
         set -euo pipefail
         export PATH="${DAFNY_BIN}:${PATH}"
-        mapfile -d '' FILES < <(find "${ROOT}" -name '*.dfy' -not -path '*/.git/*' -not -path '*/node_modules/*' -print0 | sort -z)
-        if [ "${#FILES[@]}" -eq 0 ]; then echo "  no .dfy files under ${ROOT}"; exit 0; fi
+        # a wrong verify-root must not pass with no proofs run (find inside a
+        # process substitution would fail without tripping set -e)
+        [ -d "${ROOT}" ] || { echo "::error title=dafny::verify-root '${ROOT}' is not a directory"; exit 1; }
+        find "${ROOT}" -name '*.dfy' -not -path '*/.git/*' -not -path '*/node_modules/*' -print0 | sort -z > "${ART}/dfy.list"
+        mapfile -d '' FILES < "${ART}/dfy.list"
+        if [ "${#FILES[@]}" -eq 0 ]; then echo "  no .dfy files under ${ROOT}"; : > "${ART}/verify-skipped"; exit 0; fi
         rc=0
-        dafny verify --verification-time-limit "${LIMIT}" "${FILES[@]}" > "${ART}/dafny.txt" 2>&1 || rc=$?
+        # rc 124: the whole run hit verify-timeout (reported as such by the brief)
+        timeout "${BUDGET}" dafny verify --verification-time-limit "${LIMIT}" "${FILES[@]}" > "${ART}/dafny.txt" 2>&1 || rc=$?
         tail -20 "${ART}/dafny.txt"
         python3 -I "${GITHUB_ACTION_PATH}/dafny.py" report --log "${ART}/dafny.txt" --rc "${rc}" --output "${ART}/dafny.json"
 
@@ -115,17 +125,24 @@ runs:
       run: |
         set -euo pipefail
         export PATH="${DAFNY_BIN}:${PATH}"
-        mapfile -d '' FILES < <(find "${SRC}" -name '*.dfy' -print0 | sort -z)
-        [ "${#FILES[@]}" -gt 0 ] || { echo "::error title=dafny::no .dfy files under ${SRC}"; exit 1; }
+        # every failure is written to build-error.txt, so the brief (which runs
+        # whatever happens here) blocks instead of reading the missing target as clean
+        die() { echo "::error title=dafny::$1"; echo "$1" >> "${ART}/build-error.txt"; exit 1; }
+        trap 'echo "build step failed at line ${LINENO}" >> "${ART}/build-error.txt"' ERR
+        [ -d "${SRC}" ] || die "source-dir '${SRC}' is not a directory"
+        find "${SRC}" -name '*.dfy' -print0 | sort -z > "${ART}/src.list"
+        mapfile -d '' FILES < "${ART}/src.list"
+        [ "${#FILES[@]}" -gt 0 ] || die "no .dfy files under ${SRC}"
         declare -A DIR=()
         IFS=',' read -ra PAIRS <<< "${DIRS}"
         for p in "${PAIRS[@]}"; do p="$(echo "${p}" | xargs)"; [ -n "${p}" ] && DIR["${p%%=*}"]="${p#*=}"; done
         IFS=',' read -ra TS <<< "${TARGETS}"
-        GEN="${RUNNER_TEMP}/dafny-gen"; mkdir -p "${GEN}"
+        # a fresh directory per run: a second call in the same job must not see the first one's output
+        GEN="$(mktemp -d "${RUNNER_TEMP}/dafny-gen.XXXXXX")"
         for t in "${TS[@]}"; do
           t="$(echo "${t}" | xargs)"
           dir="${DIR[${t}]:-}"
-          [ -n "${dir}" ] || { echo "::error title=dafny::no output directory for target ${t} in output-dirs"; exit 1; }
+          [ -n "${dir}" ] || die "no output directory for target ${t} in output-dirs"
           ARGS=(--no-verify --output "${GEN}/${t}/${NAME}")
           # py and js carry the runtime as source; go imports
           # github.com/dafny-lang/DafnyRuntimeGo/v4, required in the committed
@@ -133,33 +150,45 @@ runs:
           # does not build in module mode)
           [ "${t}" = "go" ] || ARGS+=(--include-runtime)
           if [ "${t}" = "go" ]; then
-            command -v goimports >/dev/null || GOTOOLCHAIN=auto GOBIN="${RUNNER_TEMP}/dafny-gobin" go install golang.org/x/tools/cmd/goimports@v0.52.0
+            if ! command -v goimports >/dev/null; then
+              for i in 1 2 3; do
+                GOTOOLCHAIN=auto GOBIN="${RUNNER_TEMP}/dafny-gobin" go install golang.org/x/tools/cmd/goimports@v0.52.0 && break
+                [ "${i}" -lt 3 ] || die "go install goimports failed"
+                sleep $((i * 10))
+              done
+            fi
             export PATH="${RUNNER_TEMP}/dafny-gobin:${PATH}"
             mod="$(sed -n 's/^module[[:space:]]\+//p' "${dir}/go.mod" 2>/dev/null | head -1)"
-            [ -n "${mod}" ] || { echo "::error title=dafny::${dir}/go.mod with a module line is required for the go target"; exit 1; }
+            [ -n "${mod}" ] || die "${dir}/go.mod with a module line is required for the go target"
             ARGS+=(--go-module-name "${mod}")
           fi
           echo "dafny translate ${t} ${ARGS[*]/${GEN}\/${t}\//<out>/} ${SRC}" >> "${ART}/commands.txt"
           dafny translate "${t}" "${ARGS[@]}" "${FILES[@]}" > "${ART}/translate-${t}.txt" 2>&1 \
-            || { cat "${ART}/translate-${t}.txt"; echo "::error title=dafny::translation to ${t} failed"; exit 1; }
+            || { cat "${ART}/translate-${t}.txt"; die "translation to ${t} failed (see translate-${t}.txt)"; }
           case "${t}" in
             py|go) out="${GEN}/${t}/${NAME}-${t}" ;;
             *)     out="${GEN}/${t}" ;;
           esac
-          python3 -I "${GITHUB_ACTION_PATH}/dafny.py" drift --generated "${out}" --committed "${dir}" --target "${t}" --output "${ART}/drift-${t}.json"
+          python3 -I "${GITHUB_ACTION_PATH}/dafny.py" drift --generated "${out}" --committed "${dir}" --target "${t}" --output "${ART}/drift-${t}.json" \
+            || die "translation to ${t} produced no files under ${out}"
           # the regenerated tree, so a drift fix is a copy from the artefact
-          mkdir -p "${ART}/generated" && cp -r "${out}" "${ART}/generated/${t}"
+          mkdir -p "${ART}/generated" && rm -rf "${ART}/generated/${t}" && cp -r "${out}" "${ART}/generated/${t}"
         done
 
+    # whatever verify and build did, so a failed step still writes a red brief
+    # and gate.json instead of leaving the PR's last (green) brief in place
     - id: brief
+      if: always() && steps.install.outcome == 'success'
       shell: bash
       env:
         ART: ${{ steps.install.outputs.art }}
         GATE: ${{ inputs.gate }}
+        MODE: ${{ inputs.mode }}
       run: |
         set -euo pipefail
         ARGS=(--art "${ART}")
         [ "${GATE}" = "true" ] && ARGS+=(--gate)
+        [ "${MODE}" = "build" ] || ARGS+=(--expect-verify)
         rc=0
         python3 -I "${GITHUB_ACTION_PATH}/dafny.py" brief "${ARGS[@]}" || rc=$?
         cat "${ART}/verify-brief.md" >> "${GITHUB_STEP_SUMMARY}"

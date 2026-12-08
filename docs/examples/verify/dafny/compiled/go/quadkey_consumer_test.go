@@ -16,6 +16,17 @@ func TestEncode(t *testing.T) {
 	}
 }
 
+func TestParent(t *testing.T) {
+	key := Quadkey.Companion_Default___.EncodeChecked(_dafny.IntOf(3), _dafny.IntOf(5), _dafny.IntOf(3))
+	if got := _dafny.SequenceVerbatimString(Quadkey.Companion_Default___.Parent(key), false); got != "21" {
+		t.Fatalf("Parent(213) = %q, want 21", got)
+	}
+	root := Quadkey.Companion_Default___.EncodeChecked(_dafny.IntOf(0), _dafny.IntOf(0), _dafny.IntOf(0))
+	if got := _dafny.SequenceVerbatimString(Quadkey.Companion_Default___.Parent(root), false); got != "" {
+		t.Fatalf("Parent(zoom 0 key) = %q, want empty", got)
+	}
+}
+
 func TestRoundTrip(t *testing.T) {
 	for zoom := 0; zoom < 6; zoom++ {
 		for x := 0; x < 1<<zoom; x++ {

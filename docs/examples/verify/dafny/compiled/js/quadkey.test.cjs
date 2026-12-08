@@ -30,6 +30,12 @@ test("round trip", () => {
   }
 });
 
-test("runtime loaded", () => {
-  assert.ok(_dafny);
+test("parent and zoom 0", () => {
+  // the parent of an encoded key, and the empty key at zoom 0 (its own parent)
+  const key = Quadkey.__default.EncodeChecked(n(3), n(5), n(3));
+  assert.equal(text(Quadkey.__default.Parent(key)), "21");
+  const root = Quadkey.__default.EncodeChecked(n(0), n(0), n(0));
+  assert.equal(text(root), "");
+  assert.equal(text(Quadkey.__default.Parent(root)), "");
+  assert.ok(_dafny.Seq, "runtime namespace loaded");
 });
