@@ -37,9 +37,24 @@ on:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the hadolint
           composite from. Pin this to the SAME SHA you pinned
-          container-lint.yml to, so the whole workflow is immutable.
+          container-lint.yml to, so the whole workflow is immutable (#282).
         default: 'main'
         type: string
+      runs-on:
+        description: >-
+          Runner label. Default: Blacksmith x64. Use ubuntu-latest in repos
+          without the Blacksmith GitHub App (otherwise the job waits for a
+          runner until GitHub cancels it). x64 only: the hadolint release
+          binary installed here is linux-x86_64.
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+    outputs:
+      finding-count:
+        description: 'hadolint findings at any severity'
+        value: ${{ jobs.hadolint.outputs.finding-count }}
+      unpinned-count:
+        description: 'FROM lines without a digest'
+        value: ${{ jobs.hadolint.outputs.unpinned-count }}
 
 # No permissions block: a reusable workflow inherits the caller job's granted
 # permissions. The caller grants `contents: read` (always) and adds
@@ -48,25 +63,33 @@ on:
 jobs:
   hadolint:
     name: Hadolint
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 15
+    outputs:
+      finding-count: ${{ steps.hadolint.outputs.finding-count }}
+      unpinned-count: ${{ steps.hadolint.outputs.unpinned-count }}
     steps:
       - name: Checkout repository under test
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
+          dissociate: true
 
-      # Load the composite action at the caller-pinned ref into a fixed path,
-      # then invoke it locally. Keeps the action reference immutable (no mutable
-      # cross-repo @main) while honouring the repo's SHA-pin policy.
+      # Load the composite action at actions-ref into a fixed path, then invoke
+      # it locally. Immutable only when the caller pins actions-ref to a SHA;
+      # the default main floats (#282). Sparse: this repo's deliberately bad
+      # Dockerfile fixtures must not be linted as the caller's.
       - name: Checkout hadolint composite action
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           repository: sparkgeo/github-actions
           ref: ${{ inputs.actions-ref }}
           path: .sparkgeo-github-actions
+          sparse-checkout: .github/actions/hadolint
           persist-credentials: false
 
-      - uses: ./.sparkgeo-github-actions/.github/actions/hadolint
+      - id: hadolint
+        uses: ./.sparkgeo-github-actions/.github/actions/hadolint
         with:
           dockerfile-pattern: ${{ inputs.dockerfile-pattern }}
           fail-on-severity: ${{ inputs.fail-on-severity }}
