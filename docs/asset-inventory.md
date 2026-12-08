@@ -66,6 +66,49 @@ On a push to the default branch, `asset-inventory.yml` uploads `inventory.json`,
 
 The release is as visible as the repository. On a public repository it publishes resource ids, regions, account ids (when given) and owner tags to anyone; leave `publish: false` there unless that is intended. The org-wide roll-up (#166) reads each repository's release.
 
+## Org-wide register
+
+The `asset-register` composite merges every repository's `asset-inventory-latest` inventory into the org register (issue #116). It runs once a day from [`docs/examples/asset-register-rollup.yml`](examples/asset-register-rollup.yml), copied into a **private** repository such as the org's security tracker. Never run it in a public repository: the register names private repositories and their resources, owners and unowned assets, and `data-classes.md` says where confidential and restricted data lives. A public repository's releases, issues, run logs and job summaries are readable by anyone.
+
+| File | Content |
+|---|---|
+| `assets.json` | `generated_at`, `stale_days`, `teams_checked`, `collection` (`org`, `listed`, `collected`, `no_release`), `skipped` (`repo`, `reason`), `repos` (one row per repository: `generated_at`, `head_committed_at`, `stack_kind`, `resources`, `violations`, `age_days`, `lag_days`, `stale`), `counts` (`repos`, `assets`, `unowned`, `owner_pending`, `stale_repos`, `skipped`) and `assets`: every resource record with `repo`, `unowned_reason` and `owner_pending` added |
+| `owners.md` | assets per owner, project and environment |
+| `unowned.md` | assets with tag violations or a `team-*` owner that is not in the team list, then assets whose owner is known only after apply |
+| `data-classes.md` | confidential and restricted assets with type, owner, stack and region |
+| `register.dot`, `register.svg` | the org diagram, grouped project, environment, owner, nodes labelled with their repository |
+| `summary.md` | the text posted to the tracking issue: collection counts, one row per repository, skipped repositories, unowned assets (first 50) |
+| `SHA256SUMS` | checksums of the files above |
+
+**Collection.** `collect.sh` lists the org's non-archived repositories, downloads each `asset-inventory-latest` release and checks `inventory.json` against its `SHA256SUMS`. The checksum catches corruption, not forgery: both files come from the same release. A repository without the release is counted, not skipped. Any other download error or a checksum mismatch skips the repository and is listed under "Skipped". If the repository list cannot be read or is empty, the run fails before anything is published. A record's `repo` is always `<org>/<repository name>`, never the inventory's own `repo` field, so one repository cannot file assets under another's name. A malformed inventory (a record without `id`, `type`, `name`, `stack`, `tags` or `tag_violations`) is skipped with a warning.
+
+**Ownership rule.** An asset is unowned when it has tag violations (a required tag is missing) or its `owner` is a `team-*` value that is not in the team list. Other owner values, such as `<user>@sparkgeo.com`, are not checked here; the tagging gates check the owner pattern. The shipped `policies/tags/teams.yml` is empty, and an empty list switches the team check off: every run warns, the summary says so, and `teams-checked` is `false`. List the real teams in the private repository's copy (`teams-file`). A resource whose tags are known only after apply (`tags_unknown`) and has no owner tag is `owner_pending`: listed in `unowned.md`, not counted as unowned.
+
+**Staleness.** An inventory is refreshed by a push to its repository's default branch, so a quiet repository is not stale. The roll-up compares `generated_at` with the default branch's last commit (`head_committed_at`): an inventory more than `stale-days` (7) behind it is stale. When the commit time is unavailable, the inventory's age from now is used instead. An inventory without `generated_at` is stale.
+
+**Releases and the tracking issue.** The private repository keeps `asset-register-latest` (rolling, updated in place) and `asset-register-YYYY-MM-DD` (90 retained). The tracking issue "Asset register: unowned or stale assets" is opened or commented on while any asset is unowned, any inventory is stale or any repository was skipped. It is closed only by a run that merged at least one repository and found none of these.
+
+**Clearing the register.**
+
+| Entry | Fix |
+|---|---|
+| unowned: `missing <tags>` | add the tags to the resource (or its provider `default_tags`) and merge; the next inventory clears it |
+| unowned: `owner team-x is not in the team list` | correct the owner tag, or add the team to the private repository's team list |
+| stale | rerun `asset-inventory.yml` on the default branch of that repository; check that its `publish` input is on |
+| skipped: download failed | check that the App is installed on the repository; a transient API error clears on the next run |
+| skipped: checksum mismatch | rerun `asset-inventory.yml` on the default branch so the release is republished |
+| skipped: malformed inventory | the producer is out of date or the file was edited by hand; rerun with the current `asset-inventory` composite |
+| owner known after apply | nothing; the inventory after the next default-branch push lists the applied tags |
+
+**Auditors.** A dated snapshot in the private repository is the evidence for that day (the date is an example):
+
+```bash
+gh release download asset-register-2026-10-12 -R <org>/<private repo> -D register-2026-10-12
+cd register-2026-10-12 && sha256sum -c SHA256SUMS
+```
+
+**App setup (org admin).** Create a GitHub App with repository permissions `Contents: read` and `Metadata: read`, and install it on all repositories. In the private repository, create an environment `asset-register` whose deployment branch rule allows only the default branch, and store the App id and private key there as `ASSET_REGISTER_APP_ID` and `ASSET_REGISTER_APP_PRIVATE_KEY`. Repository secrets would be readable by a workflow pushed on any branch; the key reads every repository in the org. The workflow mints a short-lived token per run with `actions/create-github-app-token`.
+
 ## Topology add-ons (not wired)
 
 The register is a flat list grouped by tags; it does not draw dependencies. When a topology view is needed, two tools produce one from the same inputs and can run as an extra step in the caller:

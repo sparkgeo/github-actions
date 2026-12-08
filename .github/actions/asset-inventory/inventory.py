@@ -91,7 +91,7 @@ def read_json(path):
         return None
 
 
-def resource_key(r):
+def resource_key(r):  # also the DOT node id; asset-register/rollup.py prefixes the repo onto stack to keep repos apart
     return f'{r["stack"]}:{r["id"]}'
 
 
