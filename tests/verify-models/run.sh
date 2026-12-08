@@ -64,8 +64,58 @@ set -e
 grep -q 'warn: 1 model(s) whose covered code changed without them' "${A}/brief.log" || fail "stale warning"
 grep -q '^| 6 | Receive | `inflight = {<<k1, 2>>}`<br>`applied = (k1 :> 2 @@ k2 :> 0)` |$' "${A}/verify-brief.md" || fail "trace row: $(grep '^| 6' "${A}/verify-brief.md")"
 grep -q '^> \*\*Model drift review.\*\* Code a model covers changed but the model did not: `specs/authz/\*.als` covers `src/authz/policy.py`' "${A}/verify-brief.md" || fail "drift note"
-grep -q '^```text$' "${A}/verify-brief.md" || fail "alloy instance block"
-[ "$(j "${A}/summary.json" '[.tool, .tla, .alloy, .apalache, .counterexamples] | join(",")')" = "verify-models,1,1,1,2" ] || fail "summary.json: $(cat "${A}/summary.json")"
+grep -q '^````text$' "${A}/verify-brief.md" || fail "alloy instance block"
+[ "$(head -n 1 "${A}/verify-brief.md")" = "<!-- verify-models -->" ] || fail "brief marker"
+[ "$(j "${A}/summary.json" '[.tool, .tla, .alloy, .apalache] | join(",")')" = "models,1,1,1" ] || fail "summary.json: $(cat "${A}/summary.json")"
+[ "$(j "${A}/summary.json" '[has("counterexamples"), has("unverified"), has("bare_high_risk"), has("gate"), has("stale_models")] | any')" = "false" ] || fail "summary.json carries fields it does not own"
+[ "$(j "${A}/gate.json" '[.tier, (.fail | length), (.warn | length)] | map(tostring) | join(",")')" = "standard,4,1" ] || fail "gate.json: $(cat "${A}/gate.json")"
 grep -q '^blocking=4$' "${A}/out.txt" || fail "outputs"
+
+brief() {  # <art> [args]; sets rc
+  set +e
+  GITHUB_OUTPUT="$1/out.txt" python3 -I "${PY}" brief --art "$1" "${@:2}" > "$1/brief.log" 2>&1
+  rc=$?
+  set -e
+}
+
+echo "== brief: specs that held pass; nothing in scope passes"
+H="${TMP}/held"; mkdir -p "${H}"; cp "${TMP}/tla-ok.json" "${H}/tla-001-Ok.json"; printf 'specs/Ok.tla\n' > "${H}/tla-specs.txt"
+brief "${H}" --gate
+{ [ "${rc}" -eq 0 ] && grep -q '^tla=0$' "${H}/out.txt" && grep -q '^blocking=0$' "${H}/out.txt" && [ "$(j "${H}/gate.json" '.fail | length')" = "0" ]; } || fail "held: $(cat "${H}/brief.log")"
+E="${TMP}/empty"; mkdir -p "${E}"
+brief "${E}" --gate
+{ [ "${rc}" -eq 0 ] && grep -q '^tla=$' "${E}/out.txt" && grep -q 'No TLA+ or Alloy spec in scope' "${E}/verify-brief.md"; } || fail "empty scope: $(cat "${E}/brief.log")"
+
+echo "== brief: a listed spec with no result, a scope error or an unreadable result blocks; no .cfg warns"
+N="${TMP}/noresult"; mkdir -p "${N}"; printf 'specs/Ok.tla\nspecs/Gone.tla\nspecs/Draft.tla\n' > "${N}/tla-specs.txt"; printf 'specs/Draft.tla\n' > "${N}/skipped.txt"
+cp "${TMP}/tla-ok.json" "${N}/tla-001-Ok.json"; printf 'specs/m.als\n' > "${N}/als-specs.txt"
+brief "${N}" --gate
+{ [ "${rc}" -eq 1 ] && grep -q 'FAIL: no result for specs/Gone.tla, specs/m.als: the check step did not finish' "${N}/brief.log" \
+  && grep -q 'warn: 1 .tla spec(s) with no sibling .cfg, not checked: specs/Draft.tla' "${N}/brief.log" \
+  && [ "$(j "${N}/summary.json" '[.tla, .alloy] | map(tostring) | join(",")')" = "1,1" ]; } || fail "no result: $(cat "${N}/brief.log")"
+X="${TMP}/scope"; mkdir -p "${X}"; printf 'specs/x.tla: no such file\n' > "${X}/scope-error.txt"
+brief "${X}" --gate
+{ [ "${rc}" -eq 1 ] && grep -q 'FAIL: scope: specs/x.tla: no such file' "${X}/brief.log"; } || fail "scope error: $(cat "${X}/brief.log")"
+U="${TMP}/unreadable"; mkdir -p "${U}"; printf '{"spec": "specs/a.tla", "kind"' > "${U}/tla-001-a.json"
+brief "${U}" --gate
+{ [ "${rc}" -eq 1 ] && grep -q 'FAIL: unreadable artefact(s) tla-001-a.json' "${U}/brief.log"; } || fail "unreadable: $(cat "${U}/brief.log")"
+
+echo "== escaping: TLA+ records (|->) and newlines stay inside their cell and annotation"
+R="${TMP}/esc"; mkdir -p "${R}"
+cat > "${R}/log.txt" <<'LOG'
+Error: Invariant Safe is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ m = [a |-> 1]
+
+State 2: <Step line 9, col 3 to line 9, col 20 of module X>
+/\ m = [a |-> 2]
+
+4 states generated, 2 distinct states found, 0 states left on queue.
+LOG
+python3 -I "${PY}" tlc --log "${R}/log.txt" --spec 'specs/a,b:c.tla' --rc 12 --output "${R}/tla-001-x.json" > "${R}/tlc.log"
+grep -q '^::error file=specs/a%2Cb%3Ac.tla,title=TLC invariant::Safe$' "${R}/tlc.log" || fail "annotation escaping: $(cat "${R}/tlc.log")"
+brief "${R}"
+grep -q '^| 2 | Step | `m = \[a \\|-> 2\]` |$' "${R}/verify-brief.md" || fail "cell escaping: $(grep '^| 2' "${R}/verify-brief.md")"
 
 echo "all model checks passed"

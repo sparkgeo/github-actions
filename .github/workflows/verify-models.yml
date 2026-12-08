@@ -8,7 +8,14 @@ name: Verify (Models)
 # or instance rendered in the PR comment. When mapped code changed but its
 # spec did not, the comment asks the reviewer to confirm the model still
 # matches. Tools: checksum-verified tla2tools.jar and Alloy release, pinned
-# Temurin JDK. One rolling comment, artefacts 30 days, gate last.
+# Temurin JDK. Artefacts 30 days.
+#
+# Two jobs (the asset-inventory.yml split, #165): `models` runs TLC, Apalache
+# and Alloy on the PR's specs with contents: read only; `report` runs nothing
+# from the PR, posts one rolling PR comment (found by its
+# <!-- verify-models --> marker) with the caller's pull-requests: write, and
+# gates last on gate.json. Call it from pull_request (or push), never from
+# pull_request_target.
 #
 # Deliberately does NOT use step-security/harden-runner: this workflow runs in
 # the caller's context and may be consumed by private repos where third-party
@@ -21,6 +28,10 @@ on:
       specs-dir:
         description: 'Directory holding .tla/.cfg and .als specs'
         default: 'specs/'
+        type: string
+      specs:
+        description: 'Comma- or space-separated .tla/.als paths to check; empty selects from the diff (every spec on push or schedule)'
+        default: ''
         type: string
       map-path:
         description: 'verify.yml in the repository'
@@ -38,6 +49,13 @@ on:
         description: 'Job time limit; each spec gets 480 s as in verify-brief.yml'
         default: 30
         type: number
+      runs-on:
+        description: >-
+          Runner label. Default: Blacksmith x64. Use ubuntu-latest in repos
+          without the Blacksmith GitHub App (otherwise the job waits for a
+          runner until GitHub cancels it).
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
       actions-ref:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the composites
@@ -52,34 +70,50 @@ on:
       alloy:
         description: '0 when every Alloy command met its expectation, 1 otherwise; empty when none ran'
         value: ${{ jobs.models.outputs.alloy }}
+      blocking:
+        description: 'Blocking findings; the Gate step fails the run on these'
+        value: ${{ jobs.models.outputs.blocking }}
 
-# No permissions block: a reusable workflow inherits the caller job's granted
-# permissions. The caller grants contents: read and pull-requests: write (the
-# rolling comment).
+# The models job processes the PR's specs, so its token is lowered to
+# contents: read. The report job declares no permissions block and inherits the
+# caller's grant (contents: read and pull-requests: write for the comment).
 jobs:
   models:
     name: Verify models
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
     outputs:
       tla: ${{ steps.brief.outputs.tla }}
       alloy: ${{ steps.brief.outputs.alloy }}
+      blocking: ${{ steps.brief.outputs.blocking }}
     steps:
       - name: Checkout repository under test
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
           fetch-depth: 0  # the base must be reachable for the changed-files diff
+          # Own copy of the objects: the composite checkout below may share the
+          # Blacksmith git mirror and leave this history unreadable.
+          dissociate: true
 
       # Load the composite actions at the caller-pinned ref into a fixed path,
       # then invoke them locally. Keeps the action reference immutable (no
       # mutable cross-repo @main) while honouring the repo's SHA-pin policy.
       - name: Checkout verify composites
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           repository: sparkgeo/github-actions
           ref: ${{ inputs.actions-ref }}
           path: .sparkgeo-github-actions
+          # Sparse: the composites and the map schema only, so this repo's
+          # fixtures never join the caller's tree.
+          sparse-checkout: |
+            .github/actions/verify-map
+            .github/actions/tlaplus
+            .github/actions/alloy
+            policies/verification
           persist-credentials: false
 
       - id: map
@@ -93,12 +127,27 @@ jobs:
       - name: Select specs
         env:
           EVENT: ${{ github.event_name }}
+          SPECS: ${{ inputs.specs }}
           SPECS_DIR: ${{ inputs.specs-dir }}
           ART: ${{ runner.temp }}/verify-models
           MAP: ${{ runner.temp }}/verify-map.json
         run: |
           set -euo pipefail
           mkdir -p "${ART}"
+          # any failure here blocks in the brief, never reads as "no spec in scope"
+          trap 'echo "spec selection failed (line ${LINENO})" >> "${ART}/scope-error.txt"' ERR
+          if [ -n "${SPECS}" ]; then
+            : > "${ART}/specs.txt"
+            for spec in ${SPECS//,/ }; do
+              case "${spec}" in /*|../*|*/../*) echo "${spec}: outside the repository" >> "${ART}/scope-error.txt"; continue ;; esac
+              case "${spec}" in *.tla|*.als) ;; *) echo "${spec}: not a .tla or .als file" >> "${ART}/scope-error.txt"; continue ;; esac
+              [ -f "${spec}" ] || { echo "${spec}: no such file" >> "${ART}/scope-error.txt"; continue; }
+              echo "${spec}" >> "${ART}/specs.txt"
+            done
+            echo "[]" > "${ART}/stale.json"
+            echo "  $(wc -l < "${ART}/specs.txt") spec(s) from the specs input"
+            exit 0
+          fi
           ARGS=(--specs-dir "${SPECS_DIR}" --map "${MAP}" --output "${ART}/specs.txt" --stale-output "${ART}/stale.json")
           if [ "${EVENT}" = "pull_request" ]; then
             jq -r '.files | keys[]' "${MAP}" > "${ART}/changed.txt"
@@ -127,36 +176,67 @@ jobs:
         env:
           ART: ${{ runner.temp }}/verify-models
         run: |
+          mkdir -p "${ART}"
           python3 -I .sparkgeo-github-actions/.github/actions/tlaplus/models.py brief --art "${ART}" || true
           cat "${ART}/verify-brief.md" >> "${GITHUB_STEP_SUMMARY}"
 
-      - name: Post the brief
-        if: always() && github.event_name == 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
-          BRIEF: ${{ runner.temp }}/verify-models/verify-brief.md
-        run: |
-          [ -f "${BRIEF}" ] || exit 0
-          gh pr comment "${PR}" --body-file "${BRIEF}" --edit-last --create-if-none \
-            || gh pr comment "${PR}" --body-file "${BRIEF}" || true
-
       - name: Keep the raw artefacts (traces and instances included)
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: verify-models-${{ github.event.pull_request.number || github.run_id }}
           path: ${{ runner.temp }}/verify-models
           retention-days: 30
 
+  report:
+    name: Verify Models report
+    needs: models
+    if: always()
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 10
+    steps:
+      - name: Download the artefacts
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: verify-models-${{ github.event.pull_request.number || github.run_id }}
+          path: verify
+
+      # One comment per PR, found by its marker among this token's own comments
+      # and edited in place, so another workflow's bot comment is never
+      # overwritten.
+      - name: Post the brief
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BRIEF: verify/verify-brief.md
+        run: |
+          set -euo pipefail
+          [ -f "${BRIEF}" ] || exit 0
+          marker="$(head -n 1 "${BRIEF}")"
+          body="$(jq -n --rawfile r "${BRIEF}" '{body: $r}')"
+          post() {
+            local existing
+            existing="$(gh api --paginate "repos/${REPO}/issues/${PR}/comments" \
+              --jq '.[] | select(.user.login == "github-actions[bot]") | [.id, (.body | split("\n") | .[0])] | @tsv' \
+              | awk -F '\t' -v m="${marker}" '$2 == m && !f { print $1; f = 1 }')" || return 1
+            if [ -n "${existing}" ]; then
+              echo "${body}" | gh api -X PATCH "repos/${REPO}/issues/comments/${existing}" --input - > /dev/null
+            else
+              echo "${body}" | gh api -X POST "repos/${REPO}/issues/${PR}/comments" --input - > /dev/null
+            fi
+          }
+          post || echo "::warning title=verify-models::could not post the brief (the caller must grant pull-requests: write); it is in the job summary and the artefact"
+
       # Last, after the brief is posted, so a red build always arrives with its
       # explanation attached to the PR.
       - name: Gate
-        if: always()
         env:
-          SUMMARY: ${{ runner.temp }}/verify-models/summary.json
+          GATE: verify/gate.json
         run: |
-          [ -f "${SUMMARY}" ] || { echo "::error title=verify-models::no summary.json; the check steps did not finish"; exit 1; }
-          jq -r '.gate.warn[] | "  warn: " + .' "${SUMMARY}"
-          jq -r '.gate.fail[] | "  FAIL: " + .' "${SUMMARY}"
-          jq -e '.gate.fail | length == 0' "${SUMMARY}" > /dev/null
+          [ -f "${GATE}" ] || { echo "::error title=verify-models::no gate.json; the verify job did not finish"; exit 1; }
+          jq -r '.warn[] | "  warn: " + .' "${GATE}"
+          jq -r '.fail[] | "  FAIL: " + .' "${GATE}"
+          jq -e '.fail | length == 0' "${GATE}" > /dev/null

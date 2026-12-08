@@ -32,6 +32,7 @@
     "dafny_timeouts": {"type": ["integer", "null"], "description": "Verification conditions the solver timed out on (verify-dafny). Part of a failed verify; not a counterexample."},
     "dafny_drift": {"type": ["integer", "null"], "description": "Generated files missing from or different in the committed compiled output (verify-dafny). Any blocks."},
     "tla": {"type": ["integer", "null"], "description": "TLC exit code over specs with a sibling .cfg; non-zero blocks."},
+    "apalache": {"type": ["integer", "null"], "description": "Apalache over the same specs when use-apalache is on (verify-models, #130): 1 on a violation or an error such as a missing type annotation; blocks."},
     "lean": {"type": ["string", "null"], "enum": ["success", "failure", "skipped", "cancelled", null], "description": "lean-action outcome with --wfail; failure blocks."},
     "kani": {"type": ["string", "null"], "enum": ["success", "failure", "skipped", "cancelled", null], "description": "Kani outcome when a kani::proof exists; failure blocks."},
     "gobra": {"type": ["integer", "null"], "description": "Gobra exit code (#129, not in the brief); non-zero blocks at Standard."},

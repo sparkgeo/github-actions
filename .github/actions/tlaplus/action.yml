@@ -58,7 +58,7 @@ outputs:
 runs:
   using: "composite"
   steps:
-    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6  # v6.0.1
+    - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880  # v6.3.0
       with:
         distribution: temurin
         java-version: ${{ inputs.java-version }}
@@ -78,15 +78,16 @@ runs:
         SHA="${SHA:-${KNOWN[${VERSION}]:-}}"
         [ -n "${SHA}" ] || { echo "::error title=tlaplus::no recorded checksum for tla2tools ${VERSION}; set tla-sha256"; exit 1; }
         D="${RUNNER_TEMP}/tlaplus-${VERSION}"; mkdir -p "${D}"
-        [ -f "${D}/tla2tools.jar" ] || curl -fsSL -o "${D}/tla2tools.jar" "https://github.com/tlaplus/tlaplus/releases/download/v${VERSION}/tla2tools.jar"
+        C=(curl -fsSL --retry 3 --retry-all-errors --connect-timeout 20 --max-time 300)
+        [ -f "${D}/tla2tools.jar" ] || "${C[@]}" -o "${D}/tla2tools.jar" "https://github.com/tlaplus/tlaplus/releases/download/v${VERSION}/tla2tools.jar"
         echo "${SHA}  ${D}/tla2tools.jar" | sha256sum -c --quiet
         AP=""
         if [ "${APALACHE}" = "true" ]; then
           A="${RUNNER_TEMP}/apalache-${AP_VERSION}"; mkdir -p "${A}"
           if [ ! -x "${A}/apalache-${AP_VERSION}/bin/apalache-mc" ]; then
             base="https://github.com/apalache-mc/apalache/releases/download/v${AP_VERSION}"
-            curl -fsSL -o "${A}/sha256sum.txt" "${base}/sha256sum.txt"
-            curl -fsSL -o "${A}/apalache-${AP_VERSION}.tgz" "${base}/apalache-${AP_VERSION}.tgz"
+            "${C[@]}" -o "${A}/sha256sum.txt" "${base}/sha256sum.txt"
+            "${C[@]}" -o "${A}/apalache-${AP_VERSION}.tgz" "${base}/apalache-${AP_VERSION}.tgz"
             ( cd "${A}" && grep " apalache-${AP_VERSION}.tgz\$" sha256sum.txt | sha256sum -c --quiet )
             tar -xzf "${A}/apalache-${AP_VERSION}.tgz" -C "${A}"
           fi
@@ -112,10 +113,13 @@ runs:
         else python3 -I "${GITHUB_ACTION_PATH}/models.py" select --specs-dir "${SPECS_DIR}" --output "${ART}/all-specs.txt" > /dev/null
              grep -E '\.tla$' "${ART}/all-specs.txt" > "${ART}/tla-specs.txt" || true
         fi
+        : > "${ART}/skipped.txt"
+        i=0
         while IFS= read -r spec; do
           cfg="${spec%.tla}.cfg"
-          [ -f "${cfg}" ] || { echo "  ${spec}: no sibling .cfg, skipped"; continue; }
-          n="$(echo "${spec%.tla}" | tr '/.' '__')"
+          [ -f "${cfg}" ] || { echo "  ${spec}: no sibling .cfg, skipped"; echo "${spec}" >> "${ART}/skipped.txt"; continue; }
+          # indexed, so a/b.tla and a.b.tla never share a result file
+          i=$((i + 1)); n="$(printf '%03d' "${i}")-$(printf "%s" "$(basename "${spec%.tla}")" | tr -c 'A-Za-z0-9_-' '_')"
           rc=0
           ( cd "$(dirname "${spec}")" && timeout "${TIMEOUT}" java -XX:+UseParallelGC -cp "${JAR}" tlc2.TLC -workers "${WORKERS}" \
               -metadir "${RUNNER_TEMP}/tlc-states/${n}" -config "$(basename "${cfg}")" "$(basename "${spec}")" ) > "${ART}/tlc-${n}.txt" 2>&1 || rc=$?
@@ -130,7 +134,7 @@ runs:
         done < "${ART}/tla-specs.txt"
 
     - id: brief
-      if: inputs.gate == 'true'
+      if: always() && inputs.gate == 'true' && steps.install.outputs.art != ''
       shell: bash
       env:
         ART: ${{ steps.install.outputs.art }}

@@ -23,16 +23,40 @@ instance, so every check passes trivially). An `expect` clause overrides
 both (`expect 1` on a check documents a known flaw, `expect 0` on a run an
 intended impossibility). The counterexample's rendered instance is kept.
 brief: merges tla-*.json, apalache-*.json, alloy-*.json and stale.json
-into verify-brief.md and summary.json (tool "verify-models"; `tla` and
-`alloy` are 0 or 1) and gates on any violation, vacuous run, error or time
-out. Stdlib only.
+into verify-brief.md (first line the <!-- verify-models --> marker the
+report job finds its comment by), summary.json (only the fields this
+workflow owns per policies/verification/summary.schema.json: tla, apalache,
+alloy (0 or 1, null when none ran), strict, tool "models") and gate.json
+(tier, fail, warn), and gates on any violation, vacuous run, error or time
+out. A spec listed in tla-specs.txt / als-specs.txt with no result, or a
+result that does not parse, blocks; a .tla with no sibling .cfg
+(skipped.txt) warns. Stdlib only.
 """
 
 import argparse
+import html
 import json
 import os
 import re
 import sys
+
+
+MARKER = "<!-- verify-models -->"
+
+
+def esc(text):
+    """Workflow-command data: one line, so a message cannot start a command."""
+    return str(text).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def prop(text):
+    """Workflow-command property value (file=...): also escape ':' and ','."""
+    return esc(text).replace(":", "%3A").replace(",", "%2C")
+
+
+def cell(text):
+    """A markdown table cell: '|' (TLA+ records use |->) would end it."""
+    return str(text).replace("|", "\\|").replace("\r", " ").replace("\n", " ")
 
 
 def glob_match(path, pattern):
@@ -143,7 +167,7 @@ def tlc(a):
     what = ("time out" if out["timeout"] else f"{out['kind']} {out['violation']}" if out["kind"] else "no error")
     print(f"  {a.spec}: {what}; {out['distinct']} distinct state(s)")
     if out["kind"] or out["timeout"]:
-        print(f"::error file={a.spec},title=TLC {out['kind'] or 'time out'}::{out['violation'] or 'model checking did not finish within the time limit'}")
+        print(f"::error file={prop(a.spec)},title=TLC {out['kind'] or 'time out'}::{esc(out['violation'] or 'model checking did not finish within the time limit')}")
     return 0
 
 
@@ -161,7 +185,7 @@ def apalache(a):
         json.dump(out, fh, indent=1)
     print(f"  {a.spec} (apalache): {out['outcome']} {out['detail']}")
     if out["outcome"] in ("violation", "error"):
-        print(f"::error file={a.spec},title=Apalache {out['outcome']}::{out['detail'] or out['exitcode']}")
+        print(f"::error file={prop(a.spec)},title=Apalache {out['outcome']}::{esc(out['detail'] or out['exitcode'])}")
     return 0
 
 
@@ -191,7 +215,7 @@ def alloy(a):
     for c in cmds:
         print(f"  {a.spec} {c['type']} {c['name']}: {c['verdict']}" + (" (FAIL)" if c["failed"] else ""))
         if c["failed"]:
-            print(f"::error file={a.spec},title=Alloy {c['verdict']}::{c['source']}")
+            print(f"::error file={prop(a.spec)},title=Alloy {c['verdict']}::{esc(c['source'])}")
     return 0
 
 
@@ -200,50 +224,66 @@ def trace_table(trace):
     for s in trace[:40]:
         diff = {k: v for k, v in s["vars"].items() if prev.get(k) != v}
         prev = {**prev, **s["vars"]}
-        cells = "<br>".join(f"`{k} = {v[:80]}`" for k, v in diff.items()) or "(unchanged)"
-        rows.append(f"| {s['n']} | {s['action']} | {cells} |")
+        cells = "<br>".join(f"`{cell(k)} = {cell(v[:80]).replace('`', chr(39))}`" for k, v in diff.items()) or "(unchanged)"
+        rows.append(f"| {s['n']} | {cell(s['action'])} | {cells} |")
     return ["| State | Action | Changed variables |", "|---|---|---|"] + rows
 
 
 def brief(a):
     art = a.art
+    unreadable = []
+
+    def jload(path):
+        """Present but unparseable -> None, recorded so the gate fails closed."""
+        try:
+            with open(path, encoding="utf-8") as fh:
+                return json.load(fh)
+        except (OSError, ValueError):
+            unreadable.append(os.path.basename(path))
+            return None
+
     def load(prefix):
-        res = []
-        for f in sorted(os.listdir(art)):
-            if f.startswith(prefix) and f.endswith(".json"):
-                with open(os.path.join(art, f)) as fh:
-                    res.append(json.load(fh))
-        return res
+        names = sorted(f for f in os.listdir(art) if f.startswith(prefix) and f.endswith(".json")) if os.path.isdir(art) else []
+        return [x for x in (jload(os.path.join(art, f)) for f in names) if isinstance(x, dict)]
     tla, ap, al = load("tla-"), load("apalache-"), load("alloy-")
-    stale = []
-    if os.path.isfile(f"{art}/stale.json"):
-        with open(f"{art}/stale.json") as fh:
-            stale = json.load(fh)
-    M = ["## Verification brief (models)", ""]
-    if not (tla or ap or al):
+    stale = (jload(f"{art}/stale.json") or []) if os.path.isfile(f"{art}/stale.json") else []
+    skipped = lines(f"{art}/skipped.txt")
+    # listed for a run but no result: the check step did not finish
+    want_tla = [x for x in lines(f"{art}/tla-specs.txt") if x not in skipped]
+    no_result = sorted(set(x for x in want_tla if x not in {t.get("spec") for t in tla})
+                       | set(x for x in lines(f"{art}/als-specs.txt") if x not in {x.get("spec") for x in al}))
+    M = [MARKER, "## Verification brief (models)", ""]
+    if not (tla or ap or al or no_result or lines(f"{art}/scope-error.txt")):
         M += ["No TLA+ or Alloy spec in scope.", ""]
+    scope_errors = lines(f"{art}/scope-error.txt")
+    if scope_errors:
+        M += ["**Scope error:** " + "; ".join(cell(e) for e in scope_errors), ""]
+    if no_result:
+        M += ["**No result** for " + ", ".join(f"`{cell(x)}`" for x in no_result) + ": the check step did not finish.", ""]
     if tla:
         M += ["### TLA+ (TLC)", "", "| Spec | Result | Distinct states |", "|---|---|---|"]
-        M += [f"| `{t['spec']}` | " + ("**time out**" if t["timeout"] else f"**{t['kind']}: {t['violation']}**" if t["kind"] else "invariants hold")
+        M += [f"| `{cell(t['spec'])}` | " + ("**time out**" if t["timeout"] else f"**{t['kind']}: {cell(t['violation'])}**" if t["kind"] else "invariants hold")
               + f" | {t['distinct'] if t['distinct'] is not None else '-'} |" for t in tla]
         M += [""]
         for t in tla:
             if t["trace"]:
-                M += [f"<details><summary>Counterexample for <code>{t['violation']}</code> in <code>{t['spec']}</code> ({len(t['trace'])} states)</summary>", ""]
+                M += [f"<details><summary>Counterexample for <code>{html.escape(str(t['violation']))}</code> in <code>{html.escape(t['spec'])}</code> ({len(t['trace'])} states)</summary>", ""]
                 M += trace_table(t["trace"]) + ["", "</details>", ""]
     if ap:
         M += ["### TLA+ (Apalache)", "", "| Spec | Outcome | Detail |", "|---|---|---|"]
-        M += [f"| `{x['spec']}` | {x['outcome']}" + (f" (length {x['length']})" if x["length"] else "") + f" | {x['detail'][:140]} |" for x in ap]
+        M += [f"| `{cell(x['spec'])}` | {x['outcome']}" + (f" (length {x['length']})" if x["length"] else "") + f" | {cell(x['detail'][:140])} |" for x in ap]
         M += [""]
     if al:
         M += ["### Alloy", "", "| Spec | Command | Scope | Result |", "|---|---|---|---|"]
-        M += [f"| `{x['spec']}` | `{c['source']}` | {c['scope']} | " + (f"**{c['verdict']}**" if c["failed"] else c["verdict"]) + " |"
+        M += [f"| `{cell(x['spec'])}` | `{cell(c['source'])}` | {cell(c['scope'])} | " + (f"**{c['verdict']}**" if c["failed"] else c["verdict"]) + " |"
               for x in al for c in x["commands"]]
         M += [""]
         for x in al:
             for c in x["commands"]:
                 if c["failed"] and c["instance"]:
-                    M += [f"<details><summary>{c['verdict']}: <code>{c['name']}</code></summary>", "", "```text", c["instance"], "```", "", "</details>", ""]
+                    M += [f"<details><summary>{c['verdict']}: <code>{html.escape(c['name'])}</code></summary>", "", "````text", c["instance"].replace("````", "``\u200b``"), "````", "", "</details>", ""]
+    if skipped:
+        M += ["Skipped (no sibling `.cfg`): " + ", ".join(f"`{cell(x)}`" for x in skipped), ""]
     if stale:
         M += ["> **Model drift review.** Code a model covers changed but the model did not: "
               + "; ".join(f"`{s['model']}` covers {', '.join(f'`{c}`' for c in s['code'][:3])}" for s in stale)
@@ -266,25 +306,37 @@ def brief(a):
         for c in x["commands"]:
             if c["failed"]:
                 fail.append(f"Alloy {c['verdict']} in {x['spec']}: {c['source']}")
+    for e in lines(f"{art}/scope-error.txt"):
+        fail.append(f"scope: {e}")
+    if no_result:
+        fail.append(f"no result for {', '.join(no_result)}: the check step did not finish")
+    if unreadable:
+        fail.append(f"unreadable artefact(s) {', '.join(sorted(unreadable))}: a result that does not parse cannot pass")
+    if skipped:
+        warn.append(f"{len(skipped)} .tla spec(s) with no sibling .cfg, not checked: {', '.join(skipped)}")
     if stale:
         warn.append(f"{len(stale)} model(s) whose covered code changed without them")
-    summary = {"tla": None if not tla else int(any(t["kind"] or t["timeout"] for t in tla)),
-               "alloy": None if not al else int(any(c["failed"] for x in al for c in x["commands"])),
+    tla_bad = any(t.get("kind") or t.get("timeout") for t in tla) or any(x.endswith(".tla") for x in no_result)
+    al_bad = any(c.get("failed") for x in al for c in x.get("commands", [])) or any(x.endswith(".als") for x in no_result)
+    summary = {"tla": None if not (tla or tla_bad) else int(tla_bad),
                "apalache": None if not ap else int(any(x["outcome"] in ("violation", "error") for x in ap)),
-               "counterexamples": sum(1 for t in tla if t["kind"] in ("invariant", "property")) + sum(1 for x in al for c in x["commands"] if c["failed"] and c["type"] == "check"),
-               "unverified": sum(1 for t in tla if t["timeout"]), "bare_high_risk": 0, "strict": True,
-               "tool": "verify-models", "stale_models": len(stale), "gate": {"fail": fail, "warn": warn}}
+               "alloy": None if not (al or al_bad) else int(al_bad),
+               "strict": True, "tool": "models"}
     with open(f"{art}/summary.json", "w") as fh:
         json.dump(summary, fh, indent=2)
+        fh.write("\n")
+    # the workflow posts the brief first and gates on gate.json last
+    with open(f"{art}/gate.json", "w") as fh:
+        json.dump({"tier": "standard", "fail": fail, "warn": warn}, fh, indent=2)
         fh.write("\n")
     gh_out = os.environ.get("GITHUB_OUTPUT")
     if gh_out:
         with open(gh_out, "a") as fh:
             fh.write(f"tla={'' if summary['tla'] is None else summary['tla']}\nalloy={'' if summary['alloy'] is None else summary['alloy']}\n"
-                     f"counterexamples={summary['counterexamples']}\nblocking={len(fail)}\n")
+                     f"blocking={len(fail)}\n")
     for w in warn:
         print(f"  warn: {w}")
-        print(f"::warning title=verify-models::{w}")
+        print(f"::warning title=verify-models::{esc(w)}")
     for f in fail:
         print(f"  FAIL: {f}")
     print(f"\n{len(fail)} blocking, {len(warn)} advisory")
