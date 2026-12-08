@@ -17,6 +17,7 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | Cost Diff (OpenTofu) | [`cost-diff-tofu.yml`](.github/workflows/cost-diff-tofu.yml) | `workflow_call` | Reusable PR cost gate — plans changed Terramate stacks (or one OpenTofu root) on base and head with a read-only OIDC role, prices both with Infracost, keeps one updating PR comment with the diff and the cost gate line, fails above the thresholds |
 | Threat Feeds Mirror | [`threat-feeds-mirror.yml`](.github/workflows/threat-feeds-mirror.yml) | `schedule` (daily), `workflow_dispatch` | Mirrors CISA KEV, EPSS, Feodo Tracker, the CISA advisories RSS and the Vulnrichment SSVC records of recent KEV entries (plus ThreatFox and URLhaus when `ABUSECH_AUTH_KEY` is set) into one normalised, checksummed snapshot per day, published as release assets (`threat-feeds-latest` and dated tags) for the `threat-feeds` composite |
 | IOC Check | [`ioc-check.yml`](.github/workflows/ioc-check.yml) | `workflow_call` | Reusable gate — matches IPs, CIDRs, domains and URLs in IaC, container and dependency sources against the Feodo Tracker (default), ThreatFox and URLhaus C2 and malware feeds; advisory by default; changed files only on PRs, one updating PR comment; `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#110) |
+| Dependency Reputation | [`dependency-reputation.yml`](.github/workflows/dependency-reputation.yml) | `workflow_call` | Reusable gate — for every dependency added in a PR, asks deps.dev for OSV malicious-package advisories, the upstream OpenSSF Scorecard and release recency; blocks on `MAL-*` and on a score below `min-scorecard`; one updating PR comment |
 | Secrets Pre-commit | [`secrets-precommit.yml`](.github/workflows/secrets-precommit.yml) | `workflow_call` | Reusable Gitleaks gate — call from a consuming repo's PR workflow to block secrets in CI |
 | Secrets PR Scan | [`secrets-scan.yml`](.github/workflows/secrets-scan.yml) | `workflow_call` | Reusable TruffleHog gate — verifies matched credentials are live; hard-blocks on verified secrets; uploads SARIF to the Security tab |
 | Lint Pre-commit | [`lint-precommit.yml`](.github/workflows/lint-precommit.yml) | `workflow_call` | Reusable gate that runs the consuming repo's `.pre-commit-config.yaml` hooks in CI; language-agnostic; shared across app/IaC/Helm lint stages |
@@ -75,6 +76,7 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | Verification Map | [`verify-map`](.github/actions/verify-map/action.yml) | Validates `verify.yml` with jsonschema, maps the changed files, checks the PR body table, writes `verify-map.json` | `map-path` (default: `verify.yml`), `high-risk-globs`, `changed-list`, `pr-body-path`, `require-table` (default: `false`), `strict-high-risk` (default: `false`), `output-path` |
 | Threat Feeds | [`threat-feeds`](.github/actions/threat-feeds/action.yml) | Downloads the daily threat-intelligence snapshot from this repo's releases, checks each file against `SHA256SUMS` and the envelope `schema_version`, warns when stale, caches per snapshot; exposes `feeds-dir` with one JSON per feed. GitHub is the only egress | `feeds` (default: `kev,epss,feodo`), `ref` (default: `latest`), `repository` (default: `sparkgeo/github-actions`), `token` (default: `github.token`), `max-age-days` (default: `3`) |
 | IOC Check | [`ioc-check`](.github/actions/ioc-check/action.yml) | Matches IPs, CIDRs, domains and URLs in source files against the threat-feeds snapshot; `c2-ip`, `c2-domain`, `malware-url` categories; malware URLs redacted to `<feed>#<id>`; inline annotations, `findings.json` and a markdown report | `feeds-dir` (required), `paths`, `exclude`, `base-sha` (files the PR changed since the merge base; check out with `fetch-depth: 0`), `block-on` (default: `""`, advisory), `output-dir` (default: `ioc-check`) |
+| Dependency Reputation | [`dependency-reputation`](.github/actions/dependency-reputation/action.yml) | Diffs changed lockfiles (npm, pnpm, yarn, `requirements*.txt`, poetry, uv, `go.sum`, `Cargo.lock`) against `base-sha` and checks each added `package@version` on deps.dev: `MAL-*` advisories, Scorecard score and checks, latest release; responses cached per package across runs | `base-sha`, `ecosystems` (default: `npm,pypi,go,cargo`), `min-scorecard` (default: `0`), `max-age-days` (default: `365`), `fail-on-malicious` (default: `true`), `fail-on-unmaintained` (default: `false`), `exclude`, `cache-dir` (default: `$RUNNER_TEMP/deps-dev-cache`), `output-dir` |
 
 ### GitHub Actionlint
 
@@ -1005,6 +1007,49 @@ git ls-files -z > /tmp/files
 python3 -I .github/actions/ioc-check/ioc_check.py --feeds-dir /tmp/feeds --root . \
   --files-from /tmp/files --block-on c2-ip,c2-domain,malware-url \
   --output /tmp/ioc-findings.json --report /tmp/ioc-report.md
+```
+
+### Dependency Reputation (deps.dev and Scorecard)
+
+`dependency-review` and `osv-scanner` answer "does this version have a known vulnerability?". This gate answers "should we trust this package at all?" for every dependency a pull request adds (SecOps plan Step 27, issue #111). For each `package@version` that is on the head side of a changed lockfile and not on the base side, [deps.dev](https://docs.deps.dev/api/v3/) supplies the OSV advisories (a `MAL-*` id means the [malicious-packages](https://github.com/ossf/malicious-packages) catalogue lists it), the upstream repository with its [OpenSSF Scorecard](https://github.com/ossf/scorecard#scorecard-checks) score and the Maintained, Dangerous-Workflow, Binary-Artifacts and Signed-Releases checks, and the date of the latest upstream release.
+
+```yaml
+# .github/workflows/dependency-reputation.yml in the consuming repo
+on:
+  pull_request:
+jobs:
+  reputation:
+    permissions:
+      contents: read
+      pull-requests: write   # PR comment; drop it and set comment: false if not wanted
+    uses: sparkgeo/github-actions/.github/workflows/dependency-reputation.yml@<SHA>
+    with:
+      actions-ref: <SHA>     # same SHA as the uses: line
+      min-scorecard: 0       # 0 only reports the score; 5 blocks anything below it
+```
+
+| Gate | Default | Outcome |
+|---|---|---|
+| `fail-on-malicious` | `true` | OSV `MAL-*` advisory on the added version: error, job fails |
+| `min-scorecard` | `0` | Scorecard overall score below the threshold: error, job fails. `0` disables the gate; a package without a Scorecard only warns |
+| `max-age-days` | `365` | no upstream release in this many days (plan Step 3: 12 months). On a **direct** dependency: a **Medium** finding for the Step 25 queue, naming a replacement or an owned fork; on a transitive one: a notice |
+| Scorecard `Maintained` = 0 | | same as above: Medium on a direct dependency, a notice on a transitive one |
+| `fail-on-unmaintained` | `false` | `true` makes a Medium abandonware finding fail the job instead of only reporting it |
+| unknown package | | deps.dev returns 404 (private registry, typo, very new): warning |
+| lookup failed | | deps.dev unreachable or still failing after 3 tries (429, 5xx, timeout): flag `lookup-failed`. With `fail-on-malicious: true` the job fails, because the advisory could not be checked; with `false`, a warning |
+
+**Lockfiles.** `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock` (v1 and berry), `requirements*.txt` (`==` pins only, extras allowed), `poetry.lock`, `uv.lock`, `go.sum`, `Cargo.lock`. A version bump counts as an added package, and so does a second version of a name already in the lockfile; removals are ignored. npm and yarn aliases (`"x": "npm:real@1"`) are checked under the real package name. A changed lockfile that parses to no packages (pnpm `lockfileVersion` 5, npm `lockfileVersion` 1) gets a warning, since nothing in it was checked. An unparseable lockfile gets a warning and the other lockfiles are still checked. Paths matching `exclude` (default `**/tests/**,**/test/**,**/fixtures/**`) are skipped. Maven and NuGet have no lockfile parser yet.
+
+**Output.** One annotation per flagged package at the lockfile line, a step summary and PR comment with one row per package (score, the four checks, last release, advisories, flags, source repository), `findings.json` and `report.md` in the `dependency-reputation` artefact, outputs `added-count`, `blocking-count` and `medium-count`. "Direct" means named in the manifest beside the lockfile (`package.json`, `pyproject.toml`, `go.mod` without `// indirect`, `Cargo.toml`, or any entry of a `requirements*.txt`); with no manifest, or a workspace root manifest that names no dependencies itself, a package counts as direct. Exit 1 on a blocking package, 0 otherwise, 2 on an unsupported ecosystem. Without a base commit (a `push` run) there is nothing to diff and the job passes with a notice. The PR comment is skipped on fork PRs.
+
+**Caching.** deps.dev responses are stored one JSON per `package@version` and carried between runs with `actions/cache` (`deps-dev-` prefix), so a re-run or a follow-up push only queries new packages. An entry older than 24 hours is fetched again, so an advisory published after the first run still blocks. The cache key prefix is `deps-dev-v1-`; GitHub scopes caches to the branch and its base, so another PR cannot plant entries. `api.deps.dev` is the only host besides GitHub.
+
+**Local run.**
+
+```bash
+python3 -I .github/actions/dependency-reputation/reputation.py \
+  --base-sha "$(git merge-base origin/main HEAD)" --min-scorecard 5 \
+  --cache-dir /tmp/deps-dev-cache --output findings.json --report report.md
 ```
 
 ## Consuming repo CI setup
