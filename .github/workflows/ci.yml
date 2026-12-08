@@ -2294,6 +2294,91 @@ jobs:
         run: |
           [ "${OUT}" = "failure/failure/2" ] || { echo "::error title=verify-lean::lean/kani/blocking '${OUT}' (want failure/failure/2)"; exit 1; }
 
+  # Lint the committed Dockerfile fixtures with hadolint and enforce digest
+  # pinning; the digest-check script is unit-tested first.
+  hadolint:
+    name: Hadolint
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      security-events: write  # SARIF upload to the Security tab
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Digest-check fixtures
+        shell: bash
+        run: bash tests/container-lint/run.sh
+
+      - uses: ./.github/actions/hadolint
+        with:
+          dockerfile-pattern: tests/container-lint/fixtures/good/Dockerfile
+
+      # The gate's failing path: the bad fixture has a hadolint error (DL3000)
+      # and three unpinned FROM lines, so the default high gate must fail.
+      - id: bad
+        continue-on-error: true
+        uses: ./.github/actions/hadolint
+        with:
+          dockerfile-pattern: tests/container-lint/fixtures/bad/Dockerfile
+          sarif-upload: false
+
+      # fail-on-severity none and no digest check: reports only, must pass
+      - id: report-only
+        uses: ./.github/actions/hadolint
+        with:
+          dockerfile-pattern: tests/container-lint/fixtures/bad/Dockerfile
+          fail-on-severity: none
+          require-digest-pin: false
+          sarif-upload: false
+
+      - name: Outcome
+        env:
+          BAD: ${{ steps.bad.outcome }}/${{ steps.bad.outputs.finding-count }}/${{ steps.bad.outputs.unpinned-count }}
+          REPORT: ${{ steps.report-only.outcome }}/${{ steps.report-only.outputs.finding-count }}
+        run: |
+          if [ "${BAD}" != "failure/4/3" ] || [ "${REPORT}" != "success/4" ]; then
+            echo "::error title=hadolint::bad '${BAD}' (want failure/4/3), report-only '${REPORT}' (want success/4)"
+            exit 1
+          fi
+
+  # Dogfood the reusable workflow at this commit's composite.
+  container-lint-workflow:
+    name: Container Lint (workflow)
+    uses: ./.github/workflows/container-lint.yml
+    permissions:
+      contents: read
+    with:
+      dockerfile-pattern: tests/container-lint/fixtures/good/Dockerfile
+      sarif-upload: false
+      runs-on: blacksmith-2vcpu-ubuntu-2404
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  container-lint-workflow-verify:
+    name: Container Lint (workflow outputs)
+    needs: container-lint-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Workflow outputs (good fixture is pinned and lints clean)
+        env:
+          OUT: ${{ needs.container-lint-workflow.outputs.finding-count }}/${{ needs.container-lint-workflow.outputs.unpinned-count }}
+        run: |
+          [ "${OUT}" = "0/0" ] || { echo "::error title=container-lint::finding/unpinned '${OUT}' (want 0/0)"; exit 1; }
+
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
   # is its exit code, which needs continue-on-error + if:always; those are
