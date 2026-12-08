@@ -1561,6 +1561,8 @@ jobs:
         with:
           inventories-dir: tests/asset-register/fixtures/inventories
           teams-file: tests/asset-register/fixtures/teams.yml
+          high-value-file: tests/asset-register/fixtures/high-value.json
+          easm-findings: tests/asset-register/fixtures/easm-findings.json
           output-dir: ${{ runner.temp }}/register
 
       - name: Outputs, SVG and checksums
@@ -1568,10 +1570,16 @@ jobs:
           REPOS: ${{ steps.register.outputs.repo-count }}
           UNOWNED: ${{ steps.register.outputs.unowned-count }}
           SKIPPED: ${{ steps.register.outputs.skipped-count }}
+          HIGH_VALUE: ${{ steps.register.outputs.high-value-count }}
+          KRI: ${{ steps.register.outputs.kri-breached }}
           DIR: ${{ runner.temp }}/register
         run: |
           set -euo pipefail
           [ "${REPOS}/${UNOWNED}/${SKIPPED}" = "3/2/0" ] || { echo "::error title=asset-register::outputs ${REPOS}/${UNOWNED}/${SKIPPED} (want 3/2/0)"; exit 1; }
+          # Both new inputs reach rollup.py: 5 high-value assets need the file, the unknown-asset KRI needs the findings.
+          [ "${HIGH_VALUE}" = "5" ] || { echo "::error title=asset-register::high-value-count ${HIGH_VALUE} (want 5)"; exit 1; }
+          [[ ",${KRI}," == *",unknown_internet_facing_assets,"* && ",${KRI}," == *",unowned_high_value_assets,"* ]] \
+            || { echo "::error title=asset-register::kri-breached '${KRI}'"; exit 1; }
           grep -q '<svg' "${DIR}/register.svg"
           ( cd "${DIR}" && sha256sum -c --quiet SHA256SUMS )
 

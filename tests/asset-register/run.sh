@@ -142,6 +142,105 @@ grep -q '^## Asset register: 1 assets across 1 repos, 0 unowned, 0 stale invento
 grep -qF '6 repositories listed in sparkgeo: 5 inventories collected, 1 without' "${TMP}/bad/summary.md" || fail "collection line"
 grep -qF '| sparkgeo/zeta | download failed: HTTP 502 |' "${TMP}/bad/summary.md" || fail "skipped table"
 
+echo "== high value, exposure and KRIs"
+run hv "${FIX}/inventories" --teams "${FIX}/teams.yml" --high-value "${FIX}/high-value.json" --easm-findings "${FIX}/easm-findings.json"
+[ "${rc}" -eq 0 ] || fail "hv rc ${rc}: $(cat "${TMP}/hv/log")"
+[ "$(reg hv '.assets[] | select(.id == "aws_s3_bucket.ingest") | "\(.exposure) \(.high_value) \(.high_value_reason)"')" = "internal true production confidential data" ] || fail "prod confidential is high value"
+[ "$(reg hv '.assets[] | select(.id == "module.net.aws_vpc.main") | .high_value_reason')" = "production restricted data" ] || fail "prod restricted"
+[ "$(reg hv '.assets[] | select(.id == "ApiFunction1A2B") | "\(.exposure) \(.high_value)"')" = "public false" ] || fail "dev public lambda is not high value (not prod, not client-facing type)"
+[ "$(reg hv '.assets[] | select(.id == "AssetsBucket3C4D") | .high_value_reason')" = "listed in the high-value file" ] || fail "forced by the list"
+[ "$(reg hv '.assets[] | select(.id == "google_storage_bucket.lake") | "\(.exposure) \(.high_value)"')" = "internal false" ] || fail "exposure defaults to internal"
+[ "$(reg hv '.counts | "\(.high_value) \(.unowned_high_value) \(.public)"')" = "5 1 1" ] || fail "hv counts $(reg hv .counts)"
+[ "$(reg hv '.high_value_external | length')" = "2" ] || fail "external list carried"
+grep -qF "| sparkgeo/prescient-infra | \`aws_s3_bucket.ingest\` | aws_s3_bucket | internal | \`team-platform\` | production confidential data |" "${TMP}/hv/high-value.md" || fail "high-value.md row: $(cat "${TMP}/hv/high-value.md")"
+grep -qF "| Billing | billing | **(none)** |" "${TMP}/hv/high-value.md" || fail "external without owner is marked"
+kri() { jq -r "$1" "${TMP}/hv/kri.json"; }
+[ "$(kri '.indicators.unowned_high_value_assets | "\(.value) \(.threshold) \(.breached)"')" = "1 0 true" ] || fail "unowned high value KRI (the Billing entry has no owner)"
+[ "$(kri '.indicators.unknown_internet_facing_assets | "\(.value) \(.threshold) \(.breached)"')" = "5 3 true" ] || fail "unknown assets KRI from the EASM findings"
+[ "$(kri '.indicators.unowned_assets | "\(.value) \(.breached)"')" = "2 true" ] || fail "unowned KRI"
+[ "$(kri '.indicators.stale_inventories | "\(.value) \(.breached)"')" = "1 true" ] || fail "stale KRI"
+[ "$(kri '.indicators.agents_without_owner_or_kill_switch.value')" = "null" ] || fail "agent KRI unset"
+[ "$(kri '.breached | join(",")')" = "stale_inventories,unknown_internet_facing_assets,unowned_assets,unowned_high_value_assets" ] || fail "breached list $(kri .breached)"
+[ "$(output hv high-value-count)" = "5" ] || fail "high-value-count output"
+[ "$(output hv kri-breached)" = "stale_inventories,unknown_internet_facing_assets,unowned_assets,unowned_high_value_assets" ] || fail "kri-breached output"
+grep -q '^5 high-value assets (1 without an owner), 1 tagged public. KRIs breached: ' "${TMP}/hv/summary.md" || fail "summary KRI line: $(sed -n 3p "${TMP}/hv/summary.md")"
+{ grep -q ' high-value.md$' "${TMP}/hv/SHA256SUMS" && grep -q ' kri.json$' "${TMP}/hv/SHA256SUMS"; } || fail "checksums cover the new files"
+
+echo "== KRIs without EASM findings or a high-value file"
+run nohv "${FIX}/inventories" --teams "${FIX}/teams.yml"
+[ "$(jq -r '.indicators.unknown_internet_facing_assets | "\(.value) \(.breached) \(.source)"' "${TMP}/nohv/kri.json")" = "null false no EASM findings given" ] || fail "unknown KRI unset without findings"
+[ "$(reg nohv '.counts.high_value')" = "2" ] || fail "derived high value only"
+[ "$(reg nohv '.high_value_external | length')" = "0" ] || fail "no external list"
+[ "$(output nohv kri-breached)" = "stale_inventories,unowned_assets" ] || fail "breached without hv: $(output nohv kri-breached)"
+
+echo "== client-facing rule, derived unowned high-value, owner pending, external team check"
+# One repo built from clean-repo's record: each resource varies one condition of high_value_reason.
+res() {  # <id> <type> <env> <exposure> <data-class> <owner> [tags_unknown]
+  jq -n --arg id "$1" --arg t "$2" --arg e "$3" --arg x "$4" --arg d "$5" --arg o "$6" --argjson u "${7:-false}" \
+    '{id: $id, type: $t, name: $id, stack: ".", tags: ({project: "p", environment: $e, exposure: $x, "data-class": $d}
+      + (if $o == "" then {} else {owner: $o} end)), tag_violations: [], tags_unknown: $u}'
+}
+mkdir -p "${TMP}/cf/edge"
+jq -n --argjson r "$(jq -s . <(res lb aws_lb prod public internal team-platform) \
+  <(res lb_internal aws_lb prod internal internal team-platform) \
+  <(res listener aws_lb_listener prod public internal team-platform) \
+  <(res api_dev aws_apigatewayv2_api dev public internal team-platform) \
+  <(res db aws_db_instance prod internal confidential team-unknown) \
+  <(res pending_db aws_db_instance prod internal restricted "" true))" \
+  '{repo: "sparkgeo/edge", generated_at: "2026-10-12T00:30:00Z", stack_kind: "tofu", resources: $r}' > "${TMP}/cf/edge/inventory.json"
+cat > "${TMP}/cf-hv.json" <<'JSON'
+{"resources": [{"repo": "sparkgeo/edge", "id": "db"}, {"repo": "sparkgeo/edge", "id": "typo"}],
+ "external": [{"name": "IdP", "owner": "team-platform"}, {"name": "CI", "owner": "team-gone"}, {"name": "Mail", "owner": "ops@sparkgeo.com"}]}
+JSON
+run cf "${TMP}/cf" --org sparkgeo --teams "${FIX}/teams.yml" --high-value "${TMP}/cf-hv.json"
+[ "${rc}" -eq 0 ] || fail "cf rc ${rc}: $(cat "${TMP}/cf/log")"
+[ "$(reg cf '[.assets[] | select(.high_value) | "\(.id): \(.high_value_reason)"] | join(", ")')" = "db: listed in the high-value file, lb: production client-facing endpoint, pending_db: production restricted data" ] \
+  || fail "client-facing rule, near misses and forced precedence: $(reg cf '[.assets[] | select(.high_value) | .id]')"
+[ "$(reg cf '.counts | "\(.high_value) \(.unowned_high_value)"')" = "6 3" ] || fail "cf counts (db team-unknown, pending_db pending, CI team-gone): $(reg cf .counts)"
+grep -q 'high-value file lists sparkgeo/edge typo, which no inventory has' "${TMP}/cf/log" || fail "unmatched forced entry warning"
+grep -qF '| CI |  | `team-gone` |' "${TMP}/cf/high-value.md" || fail "external row: $(grep CI "${TMP}/cf/high-value.md")"
+
+echo "== all clear: no KRI breached"
+mkdir -p "${TMP}/clear" && cp -r "${FIX}/inventories/clean-repo" "${TMP}/clear/"
+echo '{"external": [{"name": "IdP", "owner": "team-platform"}]}' > "${TMP}/clear-hv.json"
+for n in 3 4; do
+  echo "{\"generated_at\": \"2026-10-11T03:30:00Z\", \"counts\": {\"unknown-asset\": ${n}}}" > "${TMP}/easm-${n}.json"
+  run "clear${n}" "${TMP}/clear" --org sparkgeo --teams "${FIX}/teams.yml" --high-value "${TMP}/clear-hv.json" --easm-findings "${TMP}/easm-${n}.json"
+done
+[ "$(output clear3 kri-breached)" = "" ] || fail "nothing breached at the threshold: $(output clear3 kri-breached)"
+[ "$(jq -c .breached "${TMP}/clear3/kri.json")" = "[]" ] || fail "kri.json breached list"
+grep -q 'No KRI breached\.$' "${TMP}/clear3/summary.md" || fail "all-clear summary line"
+[ "$(output clear4 kri-breached)" = "unknown_internet_facing_assets" ] || fail "one over the threshold breaches"
+
+echo "== stale EASM findings still count, flagged"
+echo '{"generated_at": "2026-09-01T00:00:00Z", "counts": {"unknown-asset": 1}}' > "${TMP}/easm-old.json"
+run easmold "${TMP}/clear" --org sparkgeo --easm-findings "${TMP}/easm-old.json"
+grep -q 'EASM findings are 41 days old (stale after 14)' "${TMP}/easmold/log" || fail "stale EASM warning: $(cat "${TMP}/easmold/log")"
+[ "$(jq -r '.indicators.unknown_internet_facing_assets | "\(.value) \(.source)"' "${TMP}/easmold/kri.json")" = "1 EASM findings.json counts.unknown-asset, generated 2026-09-01T00:00:00Z (stale)" ] || fail "stale EASM source"
+
+echo "== unusable high-value file or EASM findings fail (exit 2)"
+echo '{"resources": [{"id": "x"}]}' > "${TMP}/hv-bad.json"
+run hvbad "${FIX}/inventories" --high-value "${TMP}/hv-bad.json"
+[ "${rc}" -eq 2 ] || fail "bad high-value rc ${rc}"
+grep -q 'high-value list .* unusable' "${TMP}/hvbad/log" || fail "bad high-value message: $(cat "${TMP}/hvbad/log")"
+echo '{"external": [{"kind": "billing"}]}' > "${TMP}/hv-noname.json"
+run hvnoname "${FIX}/inventories" --high-value "${TMP}/hv-noname.json"
+[ "${rc}" -eq 2 ] || fail "external entry without a name rc ${rc}"
+for bad in missing notjson list; do
+  case "${bad}" in notjson) echo 'not json' > "${TMP}/hv-${bad}.json" ;; list) echo '[]' > "${TMP}/hv-${bad}.json" ;; esac
+  run "hv${bad}" "${FIX}/inventories" --high-value "${TMP}/hv-${bad}.json"
+  [ "${rc}" -eq 2 ] || fail "high-value ${bad} rc ${rc}: $(cat "${TMP}/hv${bad}/log")"
+  grep -q 'high-value list .* unusable' "${TMP}/hv${bad}/log" || fail "high-value ${bad} message"
+done
+run easmmissing "${FIX}/inventories" --easm-findings "${TMP}/easm-missing.json"
+{ [ "${rc}" -eq 2 ] && grep -q 'EASM findings .* unusable' "${TMP}/easmmissing/log"; } || fail "missing EASM file is exit 2"
+echo '{"counts": {"unknown-asset": "5"}}' > "${TMP}/easm-bad.json"
+run easmbad "${FIX}/inventories" --easm-findings "${TMP}/easm-bad.json"
+[ "${rc}" -eq 2 ] || fail "bad EASM rc ${rc}"
+grep -q 'EASM findings .* unusable' "${TMP}/easmbad/log" || fail "bad EASM message"
+[ "$(jq -r '.indicators.unknown_internet_facing_assets.source' "${TMP}/hv/kri.json")" = "EASM findings.json counts.unknown-asset, generated 2026-10-11T03:30:00Z" ] || fail "EASM source names the scan time"
+
+
 echo "== empty input: empty register, exit 0"
 mkdir -p "${TMP}/none"
 run empty "${TMP}/none"
