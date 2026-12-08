@@ -1,0 +1,211 @@
+name: Verify (TypeScript)
+
+# Reusable PR check (issue #127, plan Step 39): the TypeScript / JavaScript
+# rungs of the verification ladder. tsc under the strictest flags (only errors
+# in changed files count; advisory until strict-high-risk, blocking at
+# standard), typescript-eslint strict with switch exhaustiveness (blocking),
+# the brief's census of zod/valibot schemas and fast-check properties, an AST
+# check that exported entry points on mapped paths parse untrusted input, and
+# at tier standard XState model-based tests (@xstate/graph) and Stryker
+# mutation testing. Verdict wording follows the plan's reference
+# verify-brief.yml; artefacts 30 days (Stryker HTML report included).
+#
+# Two jobs (the asset-inventory.yml split, #165): `ts` runs the project's own
+# install, tsc, eslint config, vitest and Stryker with contents: read only;
+# `report` runs no project code, posts one rolling PR comment (found by its
+# <!-- verify-ts --> marker) with the caller's pull-requests: write, and
+# gates last on gate.json. Call it from pull_request (or push), never from
+# pull_request_target.
+#
+# Deliberately does NOT use step-security/harden-runner: this workflow runs in
+# the caller's context and may be consumed by private repos where third-party
+# CI telemetry is not acceptable. Egress: github.com and the npm registry.
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: 'Project directory (package.json and the lockfile)'
+        default: '.'
+        type: string
+      node-version:
+        description: 'Node version; empty reads .nvmrc, then .node-version'
+        default: '22'
+        type: string
+      strict-high-risk:
+        description: 'Fail on tsc errors in changed files at tier baseline'
+        default: false
+        type: boolean
+      map-path:
+        description: 'verify.yml in the repository'
+        default: 'verify.yml'
+        type: string
+      high-risk-globs:
+        description: 'Fallback when verify.yml is absent; default is the HIGH_RISK_GLOBS list from verify-brief.yml'
+        default: ''
+        type: string
+      tier:
+        description: 'baseline|standard'
+        default: 'baseline'
+        type: string
+      mutation-threshold:
+        description: 'Minimum Stryker mutation score in percent at tier standard; 0 is advisory'
+        default: 0
+        type: number
+      runs-on:
+        description: >-
+          Runner label. Default: Blacksmith x64. Use ubuntu-latest in repos
+          without the Blacksmith GitHub App (otherwise the job waits for a
+          runner until GitHub cancels it).
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      actions-ref:
+        description: >-
+          Ref or commit SHA of sparkgeo/github-actions to load the composites
+          from. Pin this to the SAME SHA you pinned verify-ts.yml to, so the
+          whole workflow is immutable; the default main floats (#282).
+        default: 'main'
+        type: string
+    outputs:
+      ts-errors-changed:
+        description: 'tsc errors in changed files under the strictest flags'
+        value: ${{ jobs.ts.outputs.ts-errors-changed }}
+      mutation-score:
+        description: 'Stryker mutation score in percent; empty when Stryker did not run'
+        value: ${{ jobs.ts.outputs.mutation-score }}
+      blocking:
+        description: 'Blocking findings; the Gate step fails the run on these'
+        value: ${{ jobs.ts.outputs.blocking }}
+
+# The ts job installs and runs the PR's code (tsc, ESLint with the project's
+# config, vitest, Stryker), so its token is lowered to contents: read (the
+# asset-inventory.yml split, #165). The report job runs no PR code: it
+# downloads the artefact, posts the brief with the caller's grant
+# (pull-requests: write) and gates last. It declares no permissions on
+# purpose: a called job that asks for more than the caller grants fails the
+# whole run at startup. A missing grant degrades to a warning; the brief is
+# always in the job summary and artefact.
+jobs:
+  ts:
+    name: Verify TypeScript
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      ts-errors-changed: ${{ steps.verify.outputs.ts-errors-changed }}
+      mutation-score: ${{ steps.verify.outputs.mutation-score }}
+      blocking: ${{ steps.verify.outputs.blocking }}
+    steps:
+      - name: Checkout repository under test
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+          fetch-depth: 0  # the merge base must be reachable for the changed-files diff
+          # Own copy of the objects: the composite checkout below may share the
+          # Blacksmith git mirror and leave this history unreadable.
+          dissociate: true
+
+      # Load the composite actions at the caller-pinned ref into a fixed path,
+      # then invoke them locally. Immutable only when the caller pins
+      # actions-ref to a SHA; the default main floats (#282).
+      - name: Checkout verify composites
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          # Sparse: the composites and the map schema only, so this repo's
+          # fixtures never join the caller's tree.
+          sparse-checkout: |
+            .github/actions/verify-map
+            .github/actions/verify-ts
+            policies/verification
+          persist-credentials: false
+
+      # Risk per changed file from verify.yml. A broken verify.yml fails
+      # verify-map.yml, which owns that gate; here ts.py reads whatever
+      # verify-map.json was written and falls back to HIGH_RISK_GLOBS.
+      - id: map
+        continue-on-error: true
+        uses: ./.sparkgeo-github-actions/.github/actions/verify-map
+        with:
+          map-path: ${{ inputs.map-path }}
+          high-risk-globs: ${{ inputs.high-risk-globs }}
+          output-path: ${{ runner.temp }}/verify-map.json
+
+      - id: verify
+        uses: ./.sparkgeo-github-actions/.github/actions/verify-ts
+        with:
+          working-directory: ${{ inputs.working-directory }}
+          node-version: ${{ inputs.node-version }}
+          map-json: ${{ runner.temp }}/verify-map.json
+          high-risk-globs: ${{ inputs.high-risk-globs }}
+          strict-high-risk: ${{ inputs.strict-high-risk }}
+          tier: ${{ inputs.tier }}
+          mutation-threshold: ${{ inputs.mutation-threshold }}
+          output-dir: ${{ runner.temp }}/verify-ts
+          gate: 'false'
+
+      - name: Keep the raw artefacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: verify-ts-${{ github.event.pull_request.number || github.run_id }}
+          path: |
+            ${{ runner.temp }}/verify-ts
+            ${{ runner.temp }}/verify-map.json
+          retention-days: 30
+
+  report:
+    name: Verify TypeScript report
+    needs: ts
+    if: always()
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 10
+    steps:
+      - name: Download the artefacts
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: verify-ts-${{ github.event.pull_request.number || github.run_id }}
+          path: verify
+
+      # One comment per PR, found by its marker among this token's own comments
+      # and edited in place, so another workflow's bot comment is never
+      # overwritten.
+      - name: Post the brief
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BRIEF: verify/verify-ts/verify-brief.md
+        run: |
+          set -euo pipefail
+          [ -f "${BRIEF}" ] || exit 0
+          marker="$(head -n 1 "${BRIEF}")"
+          body="$(jq -n --rawfile r "${BRIEF}" '{body: $r}')"
+          post() {
+            local existing
+            existing="$(gh api --paginate "repos/${REPO}/issues/${PR}/comments" \
+              --jq '.[] | select(.user.login == "github-actions[bot]") | [.id, (.body | split("\n") | .[0])] | @tsv' \
+              | awk -F '\t' -v m="${marker}" '$2 == m && !f { print $1; f = 1 }')" || return 1
+            if [ -n "${existing}" ]; then
+              echo "${body}" | gh api -X PATCH "repos/${REPO}/issues/comments/${existing}" --input - > /dev/null
+            else
+              echo "${body}" | gh api -X POST "repos/${REPO}/issues/${PR}/comments" --input - > /dev/null
+            fi
+          }
+          post || echo "::warning title=verify-ts::could not post the brief (the caller must grant pull-requests: write); it is in the job summary and the artefact"
+
+      # Last, after the brief is posted, so a red build always arrives with its
+      # explanation attached to the PR.
+      - name: Gate
+        env:
+          GATE: verify/verify-ts/gate.json
+        run: |
+          [ -f "${GATE}" ] || { echo "::error title=verify-ts::no gate.json; the verify job did not finish"; exit 1; }
+          jq -r '.warn[] | "  warn: " + .' "${GATE}"
+          jq -r '.fail[] | "  FAIL: " + .' "${GATE}"
+          jq -e '.fail | length == 0' "${GATE}" > /dev/null
