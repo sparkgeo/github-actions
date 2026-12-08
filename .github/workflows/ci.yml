@@ -2467,6 +2467,92 @@ jobs:
         run: |
           [ "${OUT}" = "none/0" ] || { echo "::error title=sast-precommit::max-severity/error-count '${OUT}' (want none/0)"; exit 1; }
 
+  # The codeql-gate script's unit tests, then the composite itself on the
+  # insecure fixture: report-only must pass with a critical count, the default
+  # gate must fail. The live CodeQL run is the sast-scan-workflow job below.
+  codeql:
+    name: CodeQL Gate (fixtures)
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Gate script fixtures
+        shell: bash
+        run: bash tests/sast-scan/run.sh
+
+      - name: Stage the insecure fixture (CodeQL extensions shape)
+        run: |
+          mkdir -p "${RUNNER_TEMP}/codeql-fixture"
+          cp tests/sast-scan/fixtures/results-insecure-extensions.sarif "${RUNNER_TEMP}/codeql-fixture/python.sarif"
+
+      - name: Gate, report only
+        id: report
+        uses: ./.github/actions/codeql-gate
+        with:
+          sarif-dir: ${{ runner.temp }}/codeql-fixture
+          fail-on-severity: none
+
+      - name: Gate, default threshold (must fail)
+        id: block
+        continue-on-error: true
+        uses: ./.github/actions/codeql-gate
+        with:
+          sarif-dir: ${{ runner.temp }}/codeql-fixture
+
+      - name: Composite outputs and outcome
+        env:
+          REPORT: ${{ steps.report.outputs.max-severity }}/${{ steps.report.outputs.critical-count }}/${{ steps.report.outputs.high-count }}/${{ steps.report.outputs.medium-count }}/${{ steps.report.outputs.low-count }}/${{ steps.report.outputs.info-count }}
+          BLOCK: ${{ steps.block.outcome }}
+        run: |
+          [ "${REPORT}" = "critical/1/1/1/0/1" ] || { echo "::error title=codeql-gate::report-only outputs '${REPORT}' (want critical/1/1/1/0/1)"; exit 1; }
+          [ "${BLOCK}" = "failure" ] || { echo "::error title=codeql-gate::default gate outcome '${BLOCK}' (want failure)"; exit 1; }
+
+  # Dogfood the reusable workflow at the PR head on this repo's own
+  # workflow files (language: actions), without the Code Scanning upload.
+  sast-scan-workflow:
+    name: SAST Scan (workflow)
+    uses: ./.github/workflows/sast-scan.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      languages: actions
+      sarif-upload: false
+      runs-on: blacksmith-2vcpu-ubuntu-2404
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  # The findings depend on this repo's workflows, so the outputs are checked
+  # as valid values below the default high gate, not as exact ones.
+  sast-scan-workflow-verify:
+    name: SAST Scan (workflow outputs)
+    needs: sast-scan-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Workflow outputs
+        env:
+          OUT: ${{ needs.sast-scan-workflow.outputs.max-severity }}/${{ needs.sast-scan-workflow.outputs.critical-count }}/${{ needs.sast-scan-workflow.outputs.high-count }}
+        run: |
+          if [[ ! "${OUT}" =~ ^(none|low|medium)/0/0$ ]]; then
+            echo "::error title=sast-scan::max-severity/critical/high '${OUT}' (want <none|low|medium>/0/0)"; exit 1
+          fi
+
   # Lint the committed Dockerfile fixtures with hadolint and enforce digest
   # pinning; the digest-check script is unit-tested first.
   hadolint:

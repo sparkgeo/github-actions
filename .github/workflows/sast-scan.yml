@@ -1,0 +1,242 @@
+name: SAST Scan
+
+# Reusable deep-SAST gate: CodeQL data-flow and taint analysis on every PR.
+# One analysis job per language (CodeQL's recommended layout), languages
+# auto-detected from the repository when not given, no build step (`none` for
+# interpreted languages and, by default, for compiled ones; Go uses
+# `autobuild`). Alerts land in Code Scanning; the gate job turns
+# the SARIF into a pass/fail check per fail-on-severity. The fast pattern
+# tier is sast-precommit.yml (semgrep, #18).
+#
+# Private repositories need GitHub Code Security for Code Scanning uploads;
+# set sarif-upload: false there and the gate still runs on the local SARIF.
+#
+# Deliberately does NOT use step-security/harden-runner: this workflow runs in
+# the caller's context and may be consumed by private repos where third-party
+# CI telemetry is not acceptable. See docs/approved-actions.md.
+
+on:
+  workflow_call:
+    inputs:
+      languages:
+        description: >-
+          Comma-separated CodeQL languages (actions, cpp, csharp, go,
+          java-kotlin, javascript-typescript, python, ruby, rust). Empty
+          auto-detects from the repository language list plus `actions` when
+          workflow files exist. swift needs a macOS runner and is rejected.
+        default: ''
+        type: string
+      queries:
+        description: 'CodeQL query suite: security-extended | security-and-quality | default'
+        default: 'security-extended'
+        type: string
+      build-mode:
+        description: >-
+          CodeQL build mode for cpp, csharp, java-kotlin and rust: none |
+          autobuild. Interpreted languages always use none and go always uses
+          autobuild. manual is not supported: a reusable workflow cannot run
+          the caller's build steps.
+        default: 'none'
+        type: string
+      config-file:
+        description: 'Optional CodeQL config file path (paths, paths-ignore, query filters)'
+        default: ''
+        type: string
+      fail-on-severity:
+        description: 'Lowest severity that fails the build: critical, high, medium (alias moderate), low, or none'
+        default: 'high'
+        type: string
+      sarif-upload:
+        description: 'Upload results to Code Scanning (needs security-events: write; Code Security on private repos)'
+        default: true
+        type: boolean
+      actions-ref:
+        description: >-
+          Ref or commit SHA of sparkgeo/github-actions to load the codeql-gate
+          composite from. Pin this to the SAME SHA you pinned sast-scan.yml
+          to, so the whole workflow is immutable (#282).
+        default: 'main'
+        type: string
+      runs-on:
+        description: >-
+          Runner label for every job. Default: Blacksmith x64. Use
+          ubuntu-latest in repos without the Blacksmith GitHub App (otherwise
+          the jobs wait for a runner until GitHub cancels them).
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+    outputs:
+      max-severity:
+        description: 'Highest security severity found: critical, high, medium, low, or none'
+        value: ${{ jobs.gate.outputs.max-severity }}
+      critical-count:
+        description: 'Number of critical results'
+        value: ${{ jobs.gate.outputs.critical-count }}
+      high-count:
+        description: 'Number of high results'
+        value: ${{ jobs.gate.outputs.high-count }}
+      medium-count:
+        description: 'Number of medium results'
+        value: ${{ jobs.gate.outputs.medium-count }}
+      low-count:
+        description: 'Number of low results'
+        value: ${{ jobs.gate.outputs.low-count }}
+      info-count:
+        description: 'Number of results with no security score (quality queries); never block'
+        value: ${{ jobs.gate.outputs.info-count }}
+
+# No permissions block: a reusable workflow inherits the caller job's granted
+# permissions. The caller grants `contents: read`, `actions: read`, and
+# `security-events: write` (upload). See README.
+
+jobs:
+  detect:
+    name: Detect languages
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.detect.outputs.matrix }}
+    steps:
+      - name: Checkout repository under test
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+          dissociate: true
+
+      - name: Resolve language matrix
+        id: detect
+        env:
+          LANGUAGES: ${{ inputs.languages }}
+          BUILD_MODE: ${{ inputs.build-mode }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          case "${BUILD_MODE}" in
+            none|autobuild) ;;
+            *) echo "::error title=codeql::invalid build-mode '${BUILD_MODE}' (none|autobuild)"; exit 1 ;;
+          esac
+          if [ -n "${LANGUAGES}" ]; then
+            list="${LANGUAGES}"
+          else
+            # Map GitHub's language names onto CodeQL identifiers.
+            mapped="$(gh api "repos/${REPO}/languages" --jq 'keys[]' | awk '
+              /^(Python)$/ {print "python"}
+              /^(JavaScript|TypeScript|Vue|Svelte)$/ {print "javascript-typescript"}
+              /^(Go)$/ {print "go"}
+              /^(Java|Kotlin)$/ {print "java-kotlin"}
+              /^(Ruby)$/ {print "ruby"}
+              /^(C#)$/ {print "csharp"}
+              /^(C|C\+\+)$/ {print "cpp"}
+              /^(Rust)$/ {print "rust"}' | sort -u | paste -sd, -)"
+            if compgen -G ".github/workflows/*.yml" > /dev/null || compgen -G ".github/workflows/*.yaml" > /dev/null; then
+              mapped="${mapped:+${mapped},}actions"
+            fi
+            list="${mapped}"
+          fi
+          if [ -z "${list}" ]; then
+            echo "::error title=codeql::no CodeQL-supported language detected; set the languages input"
+            exit 1
+          fi
+          list="$(printf '%s' "${list}" | tr ',' '\n' | sed 's/^ *//; s/ *$//' | grep -v '^$' | sort -u)"
+          while IFS= read -r lang; do
+            case "${lang}" in
+              actions|cpp|csharp|go|java-kotlin|javascript-typescript|python|ruby|rust) ;;
+              swift) echo "::error title=codeql::swift needs a macOS runner; this workflow does not support it"; exit 1 ;;
+              *) echo "::error title=codeql::unknown CodeQL language '${lang}'"; exit 1 ;;
+            esac
+          done <<< "${list}"
+          matrix="$(printf '%s\n' "${list}" | jq -R . | jq -sc .)"
+          echo "matrix=${matrix}" >> "${GITHUB_OUTPUT}"
+          echo "languages: ${matrix}"
+
+  analyze:
+    name: CodeQL (${{ matrix.language }})
+    needs: detect
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ${{ fromJSON(needs.detect.outputs.matrix) }}
+    steps:
+      - name: Checkout repository under test
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+          dissociate: true
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          # Interpreted languages accept only none; go has no none mode.
+          build-mode: ${{ contains(fromJSON('["actions","javascript-typescript","python","ruby"]'), matrix.language) && 'none' || (matrix.language == 'go' && 'autobuild' || inputs.build-mode) }}
+          queries: ${{ inputs.queries }}
+          config-file: ${{ inputs.config-file }}
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
+        with:
+          category: /language:${{ matrix.language }}
+          output: ${{ runner.temp }}/codeql-sarif
+          upload: ${{ inputs.sarif-upload && 'always' || 'never' }}
+          upload-database: ${{ inputs.sarif-upload }}
+
+      - name: Keep SARIF for the gate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: codeql-sarif-${{ matrix.language }}
+          path: ${{ runner.temp }}/codeql-sarif/*.sarif
+          retention-days: 7
+          if-no-files-found: error
+
+  gate:
+    name: CodeQL gate
+    needs: analyze
+    # Run even when detect or an analyze leg failed, so the gate fails instead
+    # of being skipped: branch protection counts a skipped required check as
+    # passing.
+    if: ${{ !cancelled() }}
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 10
+    outputs:
+      max-severity: ${{ steps.gate.outputs.max-severity }}
+      critical-count: ${{ steps.gate.outputs.critical-count }}
+      high-count: ${{ steps.gate.outputs.high-count }}
+      medium-count: ${{ steps.gate.outputs.medium-count }}
+      low-count: ${{ steps.gate.outputs.low-count }}
+      info-count: ${{ steps.gate.outputs.info-count }}
+    steps:
+      - name: Require every analysis to succeed
+        env:
+          ANALYZE: ${{ needs.analyze.result }}
+        run: |
+          if [ "${ANALYZE}" != "success" ]; then
+            echo "::error title=codeql::CodeQL analysis result '${ANALYZE}' (detect or an analyze leg did not succeed); the gate fails closed"
+            exit 1
+          fi
+
+      - name: Download SARIF
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: codeql-sarif-*
+          path: ${{ runner.temp }}/codeql-sarif
+          merge-multiple: true
+
+      # Load the composite action at actions-ref into a fixed path, then invoke
+      # it locally. Immutable only when the caller pins actions-ref to a SHA;
+      # the default main floats (#282).
+      - name: Checkout codeql-gate composite action
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: .github/actions/codeql-gate
+          persist-credentials: false
+
+      - id: gate
+        uses: ./.sparkgeo-github-actions/.github/actions/codeql-gate
+        with:
+          sarif-dir: ${{ runner.temp }}/codeql-sarif
+          fail-on-severity: ${{ inputs.fail-on-severity }}
