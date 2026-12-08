@@ -14,13 +14,20 @@
 #      Repository secrets would be readable by any workflow on any branch.
 #   3. Copy policies/tags/teams.yml to .github/asset-register/teams.yml and
 #      list the real teams (an empty list switches the team-owner check off).
-#   4. Replace <SHA> with a sparkgeo/github-actions commit.
+#   4. Copy docs/examples/high-value.json to .github/asset-register/high-value.json
+#      and list the assets the derived rule cannot see (identity provider,
+#      CI/CD, billing) with their owners.
+#   5. Replace <SHA> with a sparkgeo/github-actions commit.
+#
+# When docs/examples/easm-scan.yml runs in the same repo, the roll-up reads
+# findings.json from its easm-latest release for the unknown-asset KRI.
 #
 # Daily: collects every repository's asset-inventory-latest release, merges
 # the register, updates the rolling asset-register-latest release and a dated
 # one (90 kept), and opens or updates one tracking issue while any asset is
-# unowned, any inventory is stale or any repository was skipped. The issue is
-# closed only by a complete run with nothing to report.
+# unowned, any inventory is stale, any repository was skipped or a key risk
+# indicator (kri.json) is over its threshold. The issue is closed only by a
+# complete run with nothing to report.
 
 name: Asset Register Roll-up
 
@@ -52,6 +59,31 @@ jobs:
           persist-credentials: false
           sparse-checkout: .github/asset-register
 
+      # Optional input: a missing release leaves the KRI unset. Any other lookup error, or a findings.json
+      # that SHA256SUMS does not list or does not match, fails the run.
+      - name: Download the latest EASM findings
+        id: easm
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          DIR="${RUNNER_TEMP}/easm"
+          mkdir -p "${DIR}"
+          if ! err="$(gh api "repos/${REPO}/releases/tags/easm-latest" --silent 2>&1)"; then
+            if [[ "${err}" == *"HTTP 404"* ]]; then
+              echo "::notice title=asset-register::no easm-latest release; the unknown-asset KRI stays unset"
+              echo "path=" >> "${GITHUB_OUTPUT}"
+              exit 0
+            fi
+            echo "::error title=asset-register::easm-latest lookup failed: ${err//$'\n'/ }"
+            exit 1
+          fi
+          gh release download easm-latest -R "${REPO}" -D "${DIR}" -p findings.json -p SHA256SUMS
+          # Only findings.json is downloaded, so --ignore-missing still fails ("no file was verified") when it is unlisted.
+          ( cd "${DIR}" && sha256sum -c --ignore-missing --quiet SHA256SUMS )
+          echo "path=${DIR}/findings.json" >> "${GITHUB_OUTPUT}"
+
       - name: Mint a read-only App token
         id: app
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1  # v3.2.0
@@ -72,6 +104,9 @@ jobs:
           token: ${{ steps.app.outputs.token }}
           inventories-dir: ${{ runner.temp }}/inventories
           teams-file: .github/asset-register/teams.yml
+          # Absent until setup step 4: the register then holds the derived high-value assets only.
+          high-value-file: ${{ hashFiles('.github/asset-register/high-value.json') != '' && '.github/asset-register/high-value.json' || '' }}
+          easm-findings: ${{ steps.easm.outputs.path }}
           output-dir: ${{ runner.temp }}/register
 
       - name: Publish dated and latest releases
@@ -90,6 +125,7 @@ jobs:
             cat "${SUMMARY}"
             echo
             echo "Verify with \`sha256sum -c SHA256SUMS\`. Format: docs/asset-inventory.md in sparkgeo/github-actions."
+            echo "high-value.md is the Step 40 target set; kri.json holds the Section 3 key risk indicators."
           } > "${RUNNER_TEMP}/release-notes.md"
           mapfile -t files < <(awk '{print ENVIRON["DIR"] "/" $2}' "${DIR}/SHA256SUMS")
           files+=("${DIR}/SHA256SUMS")
@@ -114,6 +150,7 @@ jobs:
           UNOWNED: ${{ steps.register.outputs.unowned-count }}
           STALE: ${{ steps.register.outputs.stale-count }}
           SKIPPED: ${{ steps.register.outputs.skipped-count }}
+          KRI: ${{ steps.register.outputs.kri-breached }}
           REPOS: ${{ steps.register.outputs.repo-count }}
           TEAMS_CHECKED: ${{ steps.register.outputs.teams-checked }}
           SUMMARY: ${{ steps.register.outputs.summary-path }}
@@ -124,16 +161,16 @@ jobs:
           # Search is fuzzy: confirm the exact title and that this workflow opened it.
           existing="$(gh issue list -R "${REPO}" --state open --author 'app/github-actions' --search "\"${TITLE}\" in:title" \
             --json number,title | T="${TITLE}" jq -r '[.[] | select(.title == env.T)][0].number // empty')"
-          if [ "${UNOWNED}" = "0" ] && [ "${STALE}" = "0" ] && [ "${SKIPPED}" = "0" ] && [ "${REPOS}" != "0" ]; then
+          if [ "${UNOWNED}" = "0" ] && [ "${STALE}" = "0" ] && [ "${SKIPPED}" = "0" ] && [ -z "${KRI}" ] && [ "${REPOS}" != "0" ]; then
             if [ -n "${existing}" ]; then
               note="every asset has an owner tag"
               [ "${TEAMS_CHECKED}" = "true" ] || note="${note} (team owners not checked: the team list is empty)"
-              gh issue close "${existing}" -R "${REPO}" --comment "Complete run on $(date -u +%F): ${REPOS} repositories, ${note}, every inventory current. ${RUN_URL}"
+              gh issue close "${existing}" -R "${REPO}" --comment "Complete run on $(date -u +%F): ${REPOS} repositories, ${note}, every inventory current, no KRI breached. ${RUN_URL}"
             fi
             exit 0
           fi
           {
-            echo "Run of $(date -u +%F): ${RUN_URL}. Full register: release \`asset-register-latest\` (\`unowned.md\`, \`owners.md\`, \`data-classes.md\`). Fixes: docs/asset-inventory.md \"Clearing the register\" in sparkgeo/github-actions."
+            echo "Run of $(date -u +%F): ${RUN_URL}. Full register: release \`asset-register-latest\` (\`unowned.md\`, \`owners.md\`, \`data-classes.md\`, \`high-value.md\`, \`kri.json\`). Breached KRIs: ${KRI:-none}. Fixes: docs/asset-inventory.md \"Clearing the register\" in sparkgeo/github-actions."
             echo
             cat "${SUMMARY}"
           } > "${RUNNER_TEMP}/issue-body.md"

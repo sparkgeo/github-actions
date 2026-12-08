@@ -2,6 +2,7 @@
 """Org-wide asset register from per-repository inventories (issue #116).
 
 Usage: rollup.py --inventories DIR --output-dir DIR [--org ORG] [--teams teams.yml]
+                 [--high-value high-value.json] [--easm-findings findings.json]
                  [--stale-days 7] [--svg] [--now ISO8601]
 
 --inventories holds one subdirectory per repository with the inventory.json
@@ -11,13 +12,21 @@ collect.json with the repositories that were skipped. With --org the record's
 repo is <org>/<directory name>, never the inventory's own `repo` field, so one
 repository cannot file assets under another's name.
 
-Writes assets.json, owners.md, unowned.md, data-classes.md, register.dot (and
-register.svg with --svg when dot is installed), summary.md and SHA256SUMS.
+Writes assets.json, owners.md, unowned.md, data-classes.md, high-value.md,
+kri.json, register.dot (and register.svg with --svg when dot is installed),
+summary.md and SHA256SUMS.
 An asset is unowned when it has tag violations or its owner is a team-* value
 missing from the team list. Assets whose tags are known only after apply are
 listed as pending, not as owned. Malformed inventories are skipped with a
 warning and counted with the skipped repositories.
-Exit 0 unless the team list or the arguments are unusable (exit 2).
+Every asset carries `exposure` (its tag, default internal) and `high_value`
+with `high_value_reason`: prod with data-class confidential or restricted,
+prod and public on a client-facing type, or listed in the high-value file.
+kri.json holds the Section 3 key risk indicators the register can count, with
+thresholds and a breached flag; the EASM findings file (easm composite,
+issue #184) supplies the unknown internet-facing asset count.
+Exit 0 unless the team list, the high-value list, the EASM findings or the
+arguments are unusable (exit 2).
 Standard library only; run with python3 -I.
 """
 
@@ -34,6 +43,18 @@ from pathlib import Path
 TITLE = "asset-register"
 MAX_ROWS = 50  # per summary list; the full lists are in the release assets
 REQUIRED_FIELDS = {"id": str, "type": str, "name": str, "stack": str, "tags": dict, "tag_violations": list}
+CLIENT_FACING = {
+    "aws_apigatewayv2_api", "aws_api_gateway_rest_api", "aws_cloudfront_distribution", "aws_lb", "aws_alb",
+    "aws_apprunner_service", "AWS::ApiGateway::RestApi", "AWS::ApiGatewayV2::Api",
+    "AWS::CloudFront::Distribution", "AWS::ElasticLoadBalancingV2::LoadBalancer",
+    "google_compute_global_forwarding_rule", "google_cloud_run_service", "google_cloud_run_v2_service",
+    "google_api_gateway_gateway", "azurerm_api_management", "azurerm_application_gateway", "azurerm_linux_web_app",
+}
+# Section 3 KRIs the register can count; breached when the value is above the threshold. These are the
+# plan's org-level thresholds; the easm composite's unknown-threshold input is a separate per-scan alert.
+KRI_THRESHOLDS = {"unowned_high_value_assets": 0, "unknown_internet_facing_assets": 3, "unowned_assets": 0,
+                  "stale_inventories": 0, "agents_without_owner_or_kill_switch": 0}
+EASM_MAX_AGE_DAYS = 14  # the scan is weekly; older findings still count but are flagged
 
 
 def load_inventory_module():
@@ -163,6 +184,68 @@ def unowned_reason(asset, teams):
     return None
 
 
+def load_high_value(path):
+    """Forced (repo, id) pairs and external assets. A list that is given but unusable is exit 2:
+    silently dropping it would hide high-value assets."""
+    if not path:
+        return set(), []
+    try:
+        with open(path) as f:
+            hv = json.load(f)
+        forced = {(r["repo"], r["id"]) for r in hv.get("resources", [])}
+        external = [e for e in hv.get("external", []) if isinstance(e, dict) and e.get("name")]
+        if len(external) != len(hv.get("external", [])):
+            raise ValueError("every external entry needs a name")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        usage_error(f"high-value list {path} unusable: {e}")
+    return forced, external
+
+
+def load_easm(path):
+    """counts.unknown-asset and generated_at from an EASM findings.json; (None, None) when not given. A file
+    that is given but unusable is exit 2: an unset KRI is never breached, so it could close the tracking issue."""
+    if not path:
+        return None, None
+    try:
+        with open(path) as f:
+            easm = json.load(f)
+        value = easm["counts"]["unknown-asset"]
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise ValueError("counts.unknown-asset is not an integer")
+        return value, easm.get("generated_at")
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        usage_error(f"EASM findings {path} unusable: {e}")
+
+
+def external_owner_problem(entry, teams):
+    """Same owner rule as unowned_reason, for a high-value entry with no IaC record."""
+    owner = str(entry.get("owner") or "")
+    if not owner:
+        return "no owner"
+    if teams and owner.startswith("team-") and owner not in teams:
+        return f"owner {owner} is not in the team list"
+    return None
+
+
+def high_value_reason(asset, forced):
+    tags = asset["tags"]
+    if (asset["repo"], asset["id"]) in forced:
+        return "listed in the high-value file"
+    if tags.get("environment") == "prod" and tags.get("data-class") in ("confidential", "restricted"):
+        return f'production {tags["data-class"]} data'
+    if tags.get("environment") == "prod" and tags.get("exposure") == "public" and asset["type"] in CLIENT_FACING:
+        return "production client-facing endpoint"
+    return None
+
+
+def build_kri(rows):
+    """(name, value, source) rows to kri.json indicators; every KRI_THRESHOLDS name exactly once."""
+    assert sorted(r[0] for r in rows) == sorted(KRI_THRESHOLDS), "KRI rows and KRI_THRESHOLDS differ"
+    return {name: {"value": value, "threshold": KRI_THRESHOLDS[name],
+                   "breached": value is not None and value > KRI_THRESHOLDS[name], "source": source}
+            for name, value, source in rows}
+
+
 def table(headers, rows):
     out = ["| " + " | ".join(headers) + " |", "|" + "---|" * len(headers)]
     out += ["| " + " | ".join(str(c) for c in r) + " |" for r in rows]
@@ -183,7 +266,7 @@ def write(path, text):
         f.write(text if text.endswith("\n") else text + "\n")
 
 
-def build(inventories, teams, stale_days, now):
+def build(inventories, teams, forced, stale_days, now):
     repos, assets = [], []
     for repo, inv, head in inventories:
         generated = parse_ts(inv.get("generated_at"))
@@ -204,6 +287,9 @@ def build(inventories, teams, stale_days, now):
             a = dict(r, repo=repo)
             a["unowned_reason"] = unowned_reason(a, teams)
             a["owner_pending"] = bool(r.get("tags_unknown")) and "owner" not in r["tags"] and not a["unowned_reason"]
+            a["exposure"] = str(a["tags"].get("exposure", "internal"))
+            a["high_value_reason"] = high_value_reason(a, forced)
+            a["high_value"] = a["high_value_reason"] is not None
             assets.append(a)
     repos.sort(key=lambda r: r["repo"])
     assets.sort(key=lambda a: (a["repo"], a["stack"], a["id"]))
@@ -216,6 +302,8 @@ def main():
     ap.add_argument("--output-dir", required=True)
     ap.add_argument("--org")
     ap.add_argument("--teams")
+    ap.add_argument("--high-value", help="high-value.json: forced resources and assets outside IaC")
+    ap.add_argument("--easm-findings", help="findings.json from the latest EASM scan, for the unknown-asset KRI")
     ap.add_argument("--stale-days", type=int, default=7)
     ap.add_argument("--svg", action="store_true")
     ap.add_argument("--now")
@@ -225,6 +313,15 @@ def main():
     if now is None:
         usage_error(f"--now {args.now!r} is not an ISO 8601 time")
     teams = load_teams(args.teams)
+    forced, external = load_high_value(args.high_value)
+    unknown_assets, easm_at = load_easm(args.easm_findings)
+    easm_age = None
+    if unknown_assets is not None:
+        easm_ts = parse_ts(easm_at)
+        easm_age = (now - easm_ts).days if easm_ts else None
+        if easm_age is None or easm_age > EASM_MAX_AGE_DAYS:
+            warn(f"EASM findings are {f'{easm_age} days old' if easm_age is not None else 'of unknown age'}"
+                 f" (stale after {EASM_MAX_AGE_DAYS}); the unknown-asset KRI uses them anyway")
     out = Path(args.output_dir)
     out.mkdir(parents=True, exist_ok=True)
 
@@ -238,12 +335,19 @@ def main():
             collect = {"skipped": [{"repo": "(collection)", "reason": "collect.json unreadable"}]}
     inventories, bad = load_inventories(args.inventories, args.org)
     skipped = sorted((collect.get("skipped") or []) + bad, key=lambda s: str(s.get("repo")))
-    repos, assets = build(inventories, teams, args.stale_days, now)
+    repos, assets = build(inventories, teams, forced, args.stale_days, now)
     if not repos:
         warn(f"no inventories found under {args.inventories}")
     unowned = [a for a in assets if a["unowned_reason"]]
     pending = [a for a in assets if a["owner_pending"]]
     stale_repos = [r for r in repos if r["stale"]]
+    for repo, rid in sorted(forced - {(a["repo"], a["id"]) for a in assets}):
+        warn(f"high-value file lists {repo} {rid}, which no inventory has")
+    high_value = [a for a in assets if a["high_value"]]
+    external_unowned = [e for e in external if external_owner_problem(e, teams)]
+    # An owner known only after apply is not an owner yet (see owner_pending).
+    unowned_high_value = [a for a in high_value if a["unowned_reason"] or a["owner_pending"]]
+    public_assets = [a for a in assets if a["exposure"] == "public"]
 
     register = {
         "generated_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "stale_days": args.stale_days,
@@ -251,7 +355,9 @@ def main():
         "collection": {k: collect.get(k) for k in ("org", "listed", "collected", "no_release")},
         "skipped": skipped, "repos": repos,
         "counts": {"repos": len(repos), "assets": len(assets), "unowned": len(unowned), "owner_pending": len(pending),
-                   "stale_repos": len(stale_repos), "skipped": len(skipped)},
+                   "stale_repos": len(stale_repos), "skipped": len(skipped), "high_value": len(high_value) + len(external),
+                   "unowned_high_value": len(unowned_high_value) + len(external_unowned), "public": len(public_assets)},
+        "high_value_external": external,
         "assets": assets,
     }
     with open(out / "assets.json", "w") as f:
@@ -282,6 +388,37 @@ def main():
                 [(cell(a["repo"]), code(a["id"]), cell(a["type"]), cell(a["tags"]["data-class"]), code(a["tags"].get("owner")),
                   cell(a["stack"]), cell(a.get("region") or "")) for a in sensitive])))
 
+    write(out / "high-value.md", "\n".join(
+        ["# High-value assets", "",
+         "The target set for Step 40 validation and the recovery order for Step 19. Derived: production confidential or "
+         "restricted data, production client-facing endpoints, and the high-value file. Every row needs a named owner.", ""]
+        + table(["Repo", "Resource", "Type", "Exposure", "Owner", "Why"],
+                [(cell(a["repo"]), code(a["id"]), cell(a["type"]), cell(a["exposure"]),
+                  code(a["tags"].get("owner")) if a["tags"].get("owner") else "**(none)**", cell(a["high_value_reason"]))
+                 for a in high_value])
+        + (["", "## Outside IaC", ""] + table(["Asset", "Kind", "Owner"],
+                                              [(cell(e["name"]), cell(e.get("kind", "")),
+                                                code(e["owner"]) if e.get("owner") else "**(none)**") for e in external])
+           if external else [])))
+
+    unowned_hv_count = len(unowned_high_value) + len(external_unowned)
+    easm_source = ("no EASM findings given" if unknown_assets is None
+                   else f"EASM findings.json counts.unknown-asset, generated {easm_at}"
+                   + ("" if easm_age is not None and easm_age <= EASM_MAX_AGE_DAYS else " (stale)"))
+    kri = {"generated_at": register["generated_at"], "indicators": build_kri([
+        ("unowned_high_value_assets", unowned_hv_count,
+         "assets.json high_value with unowned_reason or owner_pending; high-value file external owners"),
+        ("unknown_internet_facing_assets", unknown_assets, easm_source),
+        ("unowned_assets", len(unowned), "assets.json unowned_reason"),
+        ("stale_inventories", len(stale_repos), f"inventories more than {args.stale_days} days behind their default branch"),
+        # docs/ai-agents.md registry (#102) not wired yet
+        ("agents_without_owner_or_kill_switch", None, "docs/ai-agents.md registry (#102), not available yet"),
+    ])}
+    kri["breached"] = sorted(k for k, i in kri["indicators"].items() if i["breached"])
+    with open(out / "kri.json", "w") as f:
+        json.dump(kri, f, indent=1)
+        f.write("\n")
+
     # render_dot keys nodes by inventory.resource_key (stack:id) and labels them type + name, so prefixing the
     # repo onto stack and name keeps nodes from different repositories apart.
     labelled = [dict(a, name=f'{a["name"]} ({a["repo"].split("/")[-1]})', stack=a["repo"] + "/" + a["stack"]) for a in assets]
@@ -291,7 +428,10 @@ def main():
 
     summary = [f"## Asset register: {len(assets)} assets across {len(repos)} repos, {len(unowned)} unowned, "
                f"{len(stale_repos)} stale {'inventory' if len(stale_repos) == 1 else 'inventories'}, "
-               f"{len(skipped)} skipped", ""]
+               f"{len(skipped)} skipped", "",
+               f"{len(high_value) + len(external)} high-value assets ({unowned_hv_count} without an owner), "
+               f"{len(public_assets)} tagged public. "
+               + ("KRIs breached: " + ", ".join(kri["breached"]) + "." if kri["breached"] else "No KRI breached."), ""]
     c = register["collection"]
     if c.get("listed") is not None:
         summary += [f"{c['listed']} repositories listed in {cell(c.get('org'))}: {c.get('collected')} inventories "
@@ -313,7 +453,8 @@ def main():
     write(out / "summary.md", "\n".join(summary))
 
     with open(out / "SHA256SUMS", "w") as f:
-        for name in ("assets.json", "owners.md", "unowned.md", "data-classes.md", "register.dot", "register.svg", "summary.md"):
+        for name in ("assets.json", "owners.md", "unowned.md", "data-classes.md", "high-value.md", "kri.json",
+                     "register.dot", "register.svg", "summary.md"):
             p = out / name
             if p.is_file():
                 f.write(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {name}\n")
@@ -327,6 +468,7 @@ def main():
         with open(gh_out, "a") as f:
             f.write(f"repo-count={len(repos)}\nunowned-count={len(unowned)}\nstale-count={len(stale_repos)}\n"
                     f"skipped-count={len(skipped)}\npending-count={len(pending)}\nteams-checked={str(bool(teams)).lower()}\n"
+                    f"high-value-count={len(high_value) + len(external)}\nkri-breached={','.join(kri['breached'])}\n"
                     f"summary-path={out / 'summary.md'}\n")
     print(f"{TITLE}: {len(assets)} assets, {len(repos)} repos, {len(unowned)} unowned, "
           f"{len(stale_repos)} stale, {len(skipped)} skipped")
