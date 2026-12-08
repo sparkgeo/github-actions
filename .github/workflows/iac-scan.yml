@@ -76,6 +76,7 @@ jobs:
       # then invoke it locally. Keeps the action reference immutable (no mutable
       # cross-repo @main) while honouring the repo's SHA-pin policy.
       - name: Checkout checkov composite action
+        id: composite
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           repository: sparkgeo/github-actions
@@ -92,24 +93,30 @@ jobs:
           download-external-modules: ${{ inputs.download-external-modules }}
           sarif-upload: ${{ inputs.sarif-upload }}
 
-      # AI-service group (issue #189, plan Step 17 Standard). The built-in ids
-      # already ran above; this pass adds the SPK_AI_* policies and reports the
-      # group on its own. No SARIF upload: a second upload under the same
-      # category would replace the first run's results.
-      - name: Resolve the AI-service checks
+      # AI-service group (issue #189, plan Step 17 Standard). The curated
+      # built-in ids in policies/ai/checks.txt already ran in the scan above,
+      # so this pass runs only the SPK_AI_* custom policies (no duplicate
+      # annotations). Its SARIF goes under its own category, so it does not
+      # replace the first run's upload. !cancelled() so the group still
+      # reports when the first scan blocks.
+      - name: Resolve the AI-service policies
         id: ai
-        if: always() && inputs.ai-services
+        if: ${{ !cancelled() && inputs.ai-services && steps.composite.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
           dir=".sparkgeo-github-actions/policies/ai"
-          checks="$(grep -oE '^[A-Z_0-9]+' "${dir}/checks.txt" | paste -sd, -)"
-          custom="$(grep -hoE 'id: "SPK_AI_[0-9]+"' "${dir}"/*.yaml | grep -oE 'SPK_AI_[0-9]+' | paste -sd, -)"
+          if [ ! -d "${dir}" ]; then
+            echo "::error title=ai-services::${dir} is missing at actions-ref; pin actions-ref to the same SHA as iac-scan.yml, or set ai-services: false"
+            exit 1
+          fi
+          custom="$(grep -rhoE --include='*.yaml' --include='*.py' '(id: |ID = |id=)"SPK_AI_[0-9]+"' "${dir}" | grep -oE 'SPK_AI_[0-9]+' | sort -u | paste -sd, -)" || true
+          [ -n "${custom}" ] || { echo "::error title=ai-services::no SPK_AI_* policy ids found in ${dir}"; exit 1; }
           echo "policies=${dir}" >> "${GITHUB_OUTPUT}"
-          echo "checks=${checks},${custom}" >> "${GITHUB_OUTPUT}"
+          echo "checks=${custom}" >> "${GITHUB_OUTPUT}"
 
       - name: AI-service policies (checkov)
-        if: always() && inputs.ai-services
+        if: ${{ !cancelled() && steps.ai.outcome == 'success' }}
         uses: ./.sparkgeo-github-actions/.github/actions/checkov
         with:
           directory: ${{ inputs.directory }}
@@ -119,16 +126,24 @@ jobs:
           fail-on-severity: ${{ inputs.fail-on-severity }}
           skip-checks: ${{ inputs.skip-checks }}
           download-external-modules: ${{ inputs.download-external-modules }}
-          sarif-upload: "false"
+          sarif-upload: ${{ inputs.sarif-upload }}
+          sarif-category: checkov-ai-${{ inputs.directory }}
 
+      # SPK_AI_1 blocks at the same fail-on-severity values as the checkov
+      # gate does for an unscored finding (counted as high): high, medium, low.
       - name: Bedrock model invocation logging (SPK_AI_1)
-        if: always() && inputs.ai-services
+        if: ${{ !cancelled() && steps.ai.outcome == 'success' }}
         shell: bash
         env:
           DIRECTORY: ${{ inputs.directory }}
           FAIL_ON: ${{ inputs.fail-on-severity }}
+          SKIP_CHECKS: ${{ inputs.skip-checks }}
         run: |
           set -euo pipefail
-          args=(--directory "${DIRECTORY}")
-          [ "${FAIL_ON}" != "none" ] && [ "${FAIL_ON}" != "critical" ] && args+=(--fail)
+          args=(--directory "${DIRECTORY}" --skip-checks "${SKIP_CHECKS}")
+          case "${FAIL_ON}" in
+            high|medium|low) args+=(--fail) ;;
+            critical|none) ;;
+            *) echo "::error title=ai-services::fail-on-severity '${FAIL_ON}' is not critical, high, medium, low or none"; exit 1 ;;
+          esac
           python3 -I .sparkgeo-github-actions/.github/actions/checkov/ai-logging.py "${args[@]}"

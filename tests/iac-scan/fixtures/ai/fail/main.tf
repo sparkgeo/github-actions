@@ -23,6 +23,16 @@ resource "google_vertex_ai_endpoint" "e" {
   location     = "us-central1"
 }
 
+# The logging block alone does not pass SPK_AI_2: enabled must be true.
+resource "google_vertex_ai_endpoint" "off" {
+  name         = "off"
+  display_name = "off"
+  location     = "us-central1"
+  predict_request_response_logging_config {
+    enabled = false
+  }
+}
+
 resource "azurerm_cognitive_account" "openai" {
   name                = "openai"
   location            = "westeurope"
