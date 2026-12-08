@@ -1402,6 +1402,135 @@ jobs:
           [ -f "${CACHE}/PYPI/requests@2.34.2.json" ] || { echo "::error title=dependency-reputation::cache entry not written"; exit 1; }
           cat report.md
 
+  # Asset inventory (#115): parser, renderer and diff fixtures, then the
+  # composite on the recorded plan and template fixtures, as a caller's plan
+  # jobs would run it. Their outputs feed asset-inventory-workflow below.
+  asset-inventory:
+    name: Asset Inventory
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Install jsonschema
+        run: python3 -m pip install --quiet --user --require-hashes -r tests/asset-inventory/requirements.txt
+
+      - name: Parser, renderer and diff fixtures
+        env:
+          REQUIRE_SCHEMA: "1"
+        run: tests/asset-inventory/run.sh
+
+      - name: Composite on the OpenTofu fixture
+        id: tofu
+        uses: ./.github/actions/asset-inventory
+        with:
+          stack: tofu
+          input-dir: tests/asset-inventory/fixtures/tofu
+          base-inventory: tests/asset-inventory/fixtures/base-inventory.json
+          output-dir: ${{ runner.temp }}/asset-inventory-tofu
+
+      - name: Composite on the CDK fixture
+        id: cdk
+        uses: ./.github/actions/asset-inventory
+        with:
+          stack: cdk
+          input-dir: tests/asset-inventory/fixtures/cdk/cdk.out
+          svg: false
+          output-dir: ${{ runner.temp }}/asset-inventory-cdk
+
+      - name: Collect both inventories
+        env:
+          TMPDIR_: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${TMPDIR_}/asset-inventory-merge-in/tofu" "${TMPDIR_}/asset-inventory-merge-in/cdk"
+          cp "${TMPDIR_}/asset-inventory-tofu/inventory.json" "${TMPDIR_}/asset-inventory-merge-in/tofu/"
+          cp "${TMPDIR_}/asset-inventory-cdk/inventory.json" "${TMPDIR_}/asset-inventory-merge-in/cdk/"
+
+      - name: Composite merging both inventories
+        id: merged
+        uses: ./.github/actions/asset-inventory
+        with:
+          stack: inventory
+          input-dir: ${{ runner.temp }}/asset-inventory-merge-in
+          svg: false
+          output-dir: ${{ runner.temp }}/asset-inventory-merged
+
+      - name: Outputs and SVG
+        env:
+          TOFU_COUNT: ${{ steps.tofu.outputs.resource-count }}
+          TOFU_ADDED: ${{ steps.tofu.outputs.added-count }}
+          CDK_VIOLATIONS: ${{ steps.cdk.outputs.violation-count }}
+          MERGED: ${{ steps.merged.outputs.resource-count }}/${{ steps.merged.outputs.violation-count }}
+          DIR: ${{ runner.temp }}/asset-inventory-tofu
+          CDK_DIR: ${{ runner.temp }}/asset-inventory-cdk
+        run: |
+          set -euo pipefail
+          [ "${TOFU_COUNT}" = "8" ] || { echo "::error title=asset-inventory::expected 8 tofu resources, got ${TOFU_COUNT}"; exit 1; }
+          [ "${TOFU_ADDED}" = "6" ] || { echo "::error title=asset-inventory::expected 6 added, got ${TOFU_ADDED}"; exit 1; }
+          [ "${CDK_VIOLATIONS}" = "2" ] || { echo "::error title=asset-inventory::expected 2 cdk violations, got ${CDK_VIOLATIONS}"; exit 1; }
+          [ "${MERGED}" = "12/5" ] || { echo "::error title=asset-inventory::merged inventory '${MERGED}' (want 12/5)"; exit 1; }
+          grep -q '<svg' "${DIR}/inventory.svg"
+          ( cd "${DIR}" && sha256sum -c SHA256SUMS )
+          { [ ! -e "${CDK_DIR}/inventory.svg" ] && ! grep -q svg "${CDK_DIR}/SHA256SUMS"; } || { echo "::error title=asset-inventory::svg: false must skip the SVG"; exit 1; }
+
+      # As a caller's plan jobs would: only the composite output leaves the job.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: asset-inventory-ci-tofu
+          path: ${{ runner.temp }}/asset-inventory-tofu/
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: asset-inventory-ci-cdk
+          path: ${{ runner.temp }}/asset-inventory-cdk/
+          if-no-files-found: error
+
+  # The reusable workflow as a consumer calls it, on the composite outputs
+  # above: artefact download by pattern, the release lookup (this repo has no
+  # asset-inventory-latest release, so the no-base path runs) and the merge.
+  # Comment and publish are off, so the report job is skipped here.
+  asset-inventory-workflow:
+    name: Asset Inventory (workflow)
+    needs: asset-inventory
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/asset-inventory.yml
+    with:
+      actions-ref: ${{ github.event.pull_request.head.sha }}
+      inventory-artifacts: asset-inventory-ci-*
+      comment: false
+      publish: false
+
+  asset-inventory-workflow-verify:
+    name: Asset Inventory (workflow outputs)
+    needs: asset-inventory-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Workflow outputs match the merged fixtures
+        env:
+          OUT: ${{ needs.asset-inventory-workflow.outputs.resource-count }}/${{ needs.asset-inventory-workflow.outputs.violation-count }}
+        run: |
+          [ "${OUT}" = "12/5" ] || { echo "::error title=asset-inventory::workflow outputs '${OUT}' (want 12/5)"; exit 1; }
+
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
   # is its exit code, which needs continue-on-error + if:always; those are
