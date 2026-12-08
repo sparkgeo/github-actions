@@ -178,7 +178,7 @@ FAKE="${TMP}/fake"
 mkdir -p "${FAKE}/rel" "${TMP}/stub"
 cat > "${TMP}/stub/gh" <<'STUB'
 #!/usr/bin/env bash
-# Minimal gh: repo list, release view/download, api commits; state under $FAKE.
+# Minimal gh: repo list, release download, api commits; state under $FAKE.
 set -euo pipefail
 repo=""; dir=""
 args=("$@")
@@ -188,11 +188,10 @@ done
 name="${repo#*/}"
 case "$1 $2" in
   "repo list") [ ! -e "${FAKE}/list-fail" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }; cat "${FAKE}/repos" ;;
-  "release view") r="${FAKE}/rel/${name}"
+  "release download") r="${FAKE}/rel/${name}"
     [ -d "${r}" ] || { echo "release not found" >&2; exit 1; }
     [ ! -e "${r}/view-error" ] || { echo "HTTP 403: rate limit exceeded" >&2; exit 1; }
-    echo '{"id":1}' ;;
-  "release download") cp "${FAKE}/rel/${name}/inventory.json" "${FAKE}/rel/${name}/SHA256SUMS" "${dir}/" ;;
+    cp "${r}/inventory.json" "${r}/SHA256SUMS" "${dir}/" ;;
   "api repos/"*) n="${2#repos/*/}"; cat "${FAKE}/rel/${n%%/*}/head" ;;
   *) echo "stub gh: unexpected $*" >&2; exit 64 ;;
 esac
@@ -218,11 +217,12 @@ collect ok
 [ "${rc}" -eq 0 ] || fail "collect rc ${rc}: $(cat "${TMP}/collect-ok.log")"
 C="${TMP}/collect-ok/inv/collect.json"
 [ "$(jq -r '"\(.listed) \(.collected) \(.no_release)"' "${C}")" = "5 1 1" ] || fail "collect counts: $(cat "${C}")"
-[ "$(jq -r '.skipped[] | "\(.repo): \(.reason)"' "${C}")" = "sparkgeo/limited: release lookup failed: HTTP 403: rate limit exceeded
+[ "$(jq -r '.skipped[] | "\(.repo): \(.reason)"' "${C}")" = "sparkgeo/limited: download failed: HTTP 403: rate limit exceeded
 sparkgeo/tampered: inventory.json does not match SHA256SUMS
 sparkgeo/unlisted: inventory.json does not match SHA256SUMS" ] || fail "collect skipped: $(jq .skipped "${C}")"
 [ -f "${TMP}/collect-ok/inv/good/inventory.json" ] || fail "good inventory collected"
 [ ! -e "${TMP}/collect-ok/inv/tampered" ] || fail "tampered inventory removed"
+[ ! -e "${TMP}/collect-ok/inv/norelease" ] || fail "no directory for a repo without a release"
 [ "$(cat "${TMP}/collect-ok/inv/good/head.txt")" = "2026-10-11T00:00:00Z" ] || fail "head.txt"
 run collected "${TMP}/collect-ok/inv" --org sparkgeo
 [ "$(reg collected '.counts | "\(.repos) \(.skipped)"')" = "1 3" ] || fail "rollup over collect: $(reg collected .counts)"

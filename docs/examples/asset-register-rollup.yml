@@ -39,7 +39,7 @@ jobs:
   rollup:
     name: Roll up
     runs-on: blacksmith-2vcpu-ubuntu-2404
-    timeout-minutes: 30
+    timeout-minutes: 45  # one release download per repository, a few hundred repositories
     # The environment's branch rule keeps the App key on the default branch.
     environment: asset-register
     permissions:

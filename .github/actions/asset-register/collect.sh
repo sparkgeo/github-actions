@@ -7,7 +7,7 @@
 # time in head.txt next to it (rollup.py measures staleness against it).
 # Writes <dir>/collect.json: listed, collected, no_release and every skipped
 # repository with its reason. A repository without the release is counted,
-# not skipped; any other lookup, download or checksum failure is a skip.
+# not skipped; any other download or checksum failure is a skip.
 # Exits non-zero only when the repository list cannot be read or is empty, so
 # a broken listing can never publish an empty register.
 set -euo pipefail
@@ -29,6 +29,9 @@ if ! timeout "${T}" gh repo list "${ORG}" --limit 1000 --no-archived --json name
 fi
 sort -o "${WORK}/repos" "${WORK}/repos"
 listed="$(grep -c . "${WORK}/repos" || true)"
+if [ "${listed}" -ge 1000 ]; then
+  echo "::warning title=asset-register::${ORG} has 1000 or more repositories; only the first 1000 are read"
+fi
 if [ "${listed}" -eq 0 ]; then
   echo "::error title=asset-register::no repositories listed for ${ORG}; check the token's installation"
   exit 1
@@ -46,18 +49,16 @@ skip() {  # <repo> <reason>
 while IFS= read -r repo; do
   [ -n "${repo}" ] || continue
   name="${repo#*/}"
-  if ! timeout "${T}" gh release view asset-inventory-latest -R "${repo}" --json id > /dev/null 2> "${WORK}/err"; then
-    if grep -qi 'release not found' "${WORK}/err"; then
-      no_release=$((no_release + 1))
-    else
-      skip "${repo}" "release lookup failed: $(one_line < "${WORK}/err")"
-    fi
-    continue
-  fi
   mkdir -p "${DIR}/${name}"
+  # One call per repository: most have no release, and the org has hundreds of repositories.
   if ! timeout "${T}" gh release download asset-inventory-latest -R "${repo}" -D "${DIR}/${name}" --clobber \
       -p inventory.json -p SHA256SUMS 2> "${WORK}/err"; then
-    skip "${repo}" "download failed: $(one_line < "${WORK}/err")"
+    if grep -qi 'release not found' "${WORK}/err"; then
+      no_release=$((no_release + 1))
+      rm -rf "${DIR:?}/${name}"
+    else
+      skip "${repo}" "download failed: $(one_line < "${WORK}/err")"
+    fi
     continue
   fi
   if ! grep -q '  inventory\.json$' "${DIR}/${name}/SHA256SUMS" \
