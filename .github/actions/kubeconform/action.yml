@@ -72,7 +72,7 @@ runs:
           while IFS= read -r chart; do
             dir="$(dirname "${chart}")"
             # Skip vendored subcharts (<chart>/charts/<sub>), which the parent
-            # template renders. Same discovery as the k8s-policy composite.
+            # template renders. Same discovery as the k8s-policy and k8s-scan composites.
             parent="$(dirname "${dir}")"
             if [ "$(basename "${parent}")" = charts ] && [ -f "$(dirname "${parent}")/Chart.yaml" ]; then
               continue

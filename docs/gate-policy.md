@@ -22,7 +22,8 @@ uses that word natively. New workflows must not introduce other aliases.
 Defaults: `critical` for osv-scanner (`dep-scan-app.yml`) and the shared
 `severity-gate`; `high` for `dependency-review` (`license-scan.yml`), checkov (`iac-scan.yml`) and
 tflint (`lint-iac.yml`) and conftest (`k8s-policy.yml`), whose findings are configuration errors rather than
-CVEs. A consuming repo tightens by passing a lower value.
+CVEs; `high` also for trivy on Helm and Kustomize (`k8s-scan.yml`), a PR gate on deployment packages whose
+image CVEs still use the CVSS rule. A consuming repo tightens by passing a lower value.
 
 ## Mapping for tools without CVSS
 
@@ -98,6 +99,7 @@ which use checkov's own severity mapping (see the `checkov` composite).
 | `iac-scan.yml` / `checkov` | no severities without a Prisma Cloud API key | every finding counts as `high`: `high`, `medium`, `low` block on any finding; `critical` and `none` never block. Unparsable files block like a finding |
 | `lint-iac.yml` / `tflint` | `--minimum-failure-severity` | mapped in the composite; `minimum-failure-severity` input kept as a deprecated alias |
 | `dependency-review` | `fail-on-severity` + `vulnerability-check` | `medium` → `moderate`; `none` → `vulnerability-check: false`, which turns vulnerability reporting off (upstream has no report-only mode that keeps the licence gate blocking); the licence check still runs |
+| `k8s-scan.yml` / `k8s-scan` | no (trivy's `--severity` filters by label only and is not used) | image CVEs: `severity-gate`, format `trivy-json`, as for `trivy-image`. Misconfigurations (no CVSS score) map trivy's label 1:1 in `gate.sh`: CRITICAL → `critical`, HIGH → `high`, MEDIUM → `medium`, LOW and UNKNOWN → `low`. A secret blocks unless the threshold is `none`. Fails closed: a render failure, a failed trivy run, an image that cannot be pulled, or a result file that is not trivy JSON always fails; nothing to scan fails unless `none` |
 | `k8s-policy.yml` / `k8s-policy` | no (conftest `deny` / `warn` levels) | mapped in `gate.sh`: `deny` → `high`, `warn` → `medium`; `critical` blocks on denies the same as `high`. A render failure or no targets always fails |
 | `secrets-precommit.yml`, `secrets-scan.yml` | n/a | not configurable, see above |
 | `lint-app.yml` (MegaLinter), `lint-helm.yml` (kubeconform) | n/a | any error blocks; these are correctness checks, not severity-ranked findings |
