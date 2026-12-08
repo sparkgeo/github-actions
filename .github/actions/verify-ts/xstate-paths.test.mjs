@@ -10,7 +10,11 @@
 // options (`stopWhen`, `events`, `serializeState`) beside the machine.
 // Without one, a traversal that exceeds VERIFY_TS_XSTATE_LIMIT states is
 // retried keyed on the state value only and reported as "value-only".
-// States no path reaches are reported. Results: VERIFY_TS_XSTATE_OUT (JSON).
+// States no path reaches are reported. A module that cannot be imported is
+// recorded with its error and the other modules still run. A path whose steps
+// need an event the actor raises itself (`xstate.after.*` delays, `xstate.done.*`
+// and `xstate.error.*` from invoked actors) cannot be replayed with send(), so
+// it is counted as skipped rather than failed. Results: VERIFY_TS_XSTATE_OUT (JSON).
 import { writeFileSync } from "node:fs";
 import { getSimplePaths, getStateNodes } from "@xstate/graph";
 import { createActor } from "xstate";
@@ -36,11 +40,19 @@ function valuePaths(value, prefix = []) {
   return Object.entries(value).flatMap(([k, v]) => valuePaths(v, [...prefix, k]));
 }
 
+const internal = (t) => t.startsWith("xstate.") && t !== "xstate.init";
+
 for (const file of modules) {
-  const mod = await import(file);
+  let mod;
+  try {
+    mod = await import(file);
+  } catch (e) {
+    results.push({ file, machine: null, import_error: String(e).slice(0, 300), paths: 0, executed: 0, skipped: 0, failures: [], bound: "none", unreached: [] });
+    continue;
+  }
   for (const [name, machine] of Object.entries(mod).filter(([, v]) => isMachine(v))) {
     const opts = mod[`${name}Graph`] ?? {};
-    const entry = { file, machine: name, paths: 0, executed: 0, failures: [], bound: opts.stopWhen || opts.serializeState ? "exported" : "context", unreached: [] };
+    const entry = { file, machine: name, paths: 0, executed: 0, skipped: 0, failures: [], bound: opts.stopWhen || opts.serializeState ? "exported" : "context", unreached: [] };
     let paths;
     try {
       paths = getSimplePaths(machine, { limit, ...opts });
@@ -55,11 +67,16 @@ for (const file of modules) {
     results.push(entry);
     describe(`${file.split("/").slice(-2).join("/")} ${name}`, () => {
       for (const [i, path] of paths.slice(0, maxPaths).entries()) {
-        const label = path.steps.map((s) => s.event.type).filter((t) => !t.startsWith("xstate.")).join(" > ") || "(initial)";
+        const label = path.steps.map((s) => s.event.type).filter((t) => t !== "xstate.init").join(" > ") || "(initial)";
+        if (path.steps.some((s) => internal(s.event.type))) {
+          entry.skipped++;
+          it.skip(`path ${i}: ${label} (needs an actor-raised event)`, () => {});
+          continue;
+        }
         it(`path ${i}: ${label}`, () => {
           const actor = createActor(machine).start();
           try {
-            for (const step of path.steps) if (!step.event.type.startsWith("xstate.")) actor.send(step.event);
+            for (const step of path.steps) if (step.event.type !== "xstate.init") actor.send(step.event);
             const snap = actor.getSnapshot();
             expect(snap.status).not.toBe("error");
             expect(snap.value).toEqual(path.state.value);
@@ -79,6 +96,7 @@ for (const file of modules) {
 }
 
 writeFileSync(out, JSON.stringify(results, null, 1));
-it("machines discovered", () => {
-  expect(modules.length).toBeGreaterThanOrEqual(0);
+// vitest fails a file with no tests; this one also checks every module loaded
+it("machine modules import", () => {
+  expect(results.filter((r) => r.import_error).map((r) => r.file)).toEqual([]);
 });

@@ -25,3 +25,8 @@ function internal(x: unknown): unknown {
 
 export type Brand = string & { readonly __brand: "Id" };
 export const used = internal;
+
+// JSON.parse is not a schema parse: still an unvalidated entry point.
+export function jsonOnly(body: unknown): unknown {
+  return JSON.parse(String(body));
+}

@@ -2,36 +2,34 @@
 """TypeScript / JavaScript census (verify-brief.yml step "TypeScript /
 JavaScript", issue #125's sibling #127).
 
-Usage: ts.py --art DIR --tsc-rc N [--map verify-map.json] [--high-risk-globs "g1 g2"]
+Usage: ts.py --art DIR --tsc-rc N [--map verify-map.json] [--high-risk-globs "g1 g2"] [--prefix sub/dir/]
 
 Reads DIR/changed-ts.txt and DIR/tsc.txt (paths relative to the project) and
 writes DIR/ts.json with the brief's fields: tsc, tsc_errors_all,
 tsc_errors_changed, changed, test_files, property_files, schema_files. Errors
 in changed files vs pre-existing: only the former is this PR's problem. Adds
-`high_risk` (changed non-test files on high-risk paths, from verify-map.json or
-the HIGH_RISK_GLOBS fallback), `mapped` (changed non-test files on mapped
+`high_risk` (changed non-test files on high-risk paths, from verify-map.json,
+keyed by repository path, so --prefix is the project's path in the repository,
+or the gitignore-style HIGH_RISK_GLOBS fallback shared with verify-map), `mapped` (changed non-test files on mapped
 paths) and `high_risk_without_property` (of those high-risk files, the ones no
-test file in the project exercises with fast-check). Stdlib only.
+fast-check test file in the project imports by a relative path). Stdlib only.
 """
 
 import argparse
-import fnmatch
 import json
 import os
 import re
 import subprocess
 import sys
 
-HIGH_RISK_GLOBS = ("**/auth/** **/permissions/** **/billing/** **/payment*/** **/pricing/** **/crypto/** **/*secret* **/*token* "
-                   "**/geometry/** **/geom/** **/crs/** **/projection*/** **/transform*/** **/tiles/** **/tile*/** **/index*/** "
-                   "**/h3/** **/s2/** **/quadkey*")
+# -I leaves the script directory off sys.path; riskglobs.py is stdlib only
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "verify-map"))
+from riskglobs import HIGH_RISK_GLOBS, glob_match  # noqa: E402
+
 TEST_RE = re.compile(r"\.(test|spec)\.[tj]sx?$")
 FC_RE = re.compile(r"fc\.(assert|property|asyncProperty|check)")
-
-
-def is_high_risk(path, globs):
-    return any(fnmatch.fnmatch(path, g) or (g.startswith("**/") and fnmatch.fnmatch(path, g[3:]))
-               for g in globs)
+IMPORT_RE = re.compile(r"""(?:\bfrom|\bimport\(?|\brequire\()\s*['"]([^'"]+)['"]""")
+EXT_RE = re.compile(r"\.[mc]?[jt]sx?$")
 
 
 def read(p):
@@ -48,6 +46,7 @@ def main():
     ap.add_argument("--tsc-rc", type=int, required=True, help="-1: no tsconfig.json")
     ap.add_argument("--map", default="")
     ap.add_argument("--high-risk-globs", default="")
+    ap.add_argument("--prefix", default="", help="the project's repository-relative directory, with a trailing slash")
     args = ap.parse_args()
     art, tsc = args.art, args.tsc_rc
     globs = (args.high_risk_globs or HIGH_RISK_GLOBS).split()
@@ -61,7 +60,7 @@ def main():
 
     def entry(f):
         # map.json keys are repository-relative; f is relative to the project
-        return map_files.get(f) or next((m for k, m in map_files.items() if k.endswith("/" + f)), None)
+        return map_files.get(args.prefix + f)
 
     changed = [l.strip() for l in read(f"{art}/changed-ts.txt").splitlines() if l.strip()]
     changed_set = set(changed)
@@ -76,19 +75,30 @@ def main():
     prop = [f for f in tests if os.path.isfile(f) and FC_RE.search(read(f))]
     sources = [f for f in changed if f not in tests and os.path.isfile(f)]
     schema = [f for f in sources if re.search(r"\b(z\.object|z\.\w+\(|v\.object|valibot)", read(f))]
-    high_risk = [f for f in sources if (entry(f) or {}).get("risk") == "high" or (not entry(f) and is_high_risk(f, globs))]
+    high_risk = [f for f in sources if (entry(f) or {}).get("risk") == "high" or (not entry(f) and any(glob_match(args.prefix + f, g) for g in globs))]
     mapped = [f for f in sources if (entry(f) or {}).get("mapped")]
     if fallback and not mapped:
         mapped = list(high_risk)
     # which project test files use fast-check, and which modules they import
     listed = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard"], capture_output=True, text=True).stdout.split()
-    fc_tests = [read(t) for t in listed if TEST_RE.search(t) and "node_modules/" not in t]
-    fc_tests = [t for t in fc_tests if FC_RE.search(t)]
+    # modules each fast-check test imports, resolved from its relative
+    # specifiers to extensionless project paths (src/geometry/index, not index)
+    # shortcut: path aliases (tsconfig paths, `@/x`) are not resolved, so a test that only imports through one does not count
+    imported = set()
+    for t in listed:
+        if not TEST_RE.search(t) or "node_modules/" in t:
+            continue
+        text = read(t)
+        if not FC_RE.search(text):
+            continue
+        for spec in IMPORT_RE.findall(text):
+            if spec.startswith("."):
+                target = os.path.normpath(os.path.join(os.path.dirname(t), spec))
+                imported.add(EXT_RE.sub("", target))
 
     def has_property(f):
-        stem = os.path.splitext(os.path.basename(f))[0]
-        imp = re.compile(r"""(?:from|import\(|require\()\s*['"][^'"]*/""" + re.escape(stem) + r"""(?:\.[mc]?[jt]sx?)?['"]""")
-        return any(imp.search(t) for t in fc_tests)
+        base = EXT_RE.sub("", os.path.normpath(f))
+        return base in imported or (os.path.basename(base) == "index" and os.path.dirname(base) in imported)
 
     without = [f for f in high_risk if not has_property(f)]
     with open(f"{art}/ts.json", "w") as fh:
