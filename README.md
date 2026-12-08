@@ -18,7 +18,7 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | Threat Feeds Mirror | [`threat-feeds-mirror.yml`](.github/workflows/threat-feeds-mirror.yml) | `schedule` (daily), `workflow_dispatch` | Mirrors CISA KEV, EPSS, Feodo Tracker, the CISA advisories RSS and the Vulnrichment SSVC records of recent KEV entries (plus ThreatFox and URLhaus when `ABUSECH_AUTH_KEY` is set) into one normalised, checksummed snapshot per day, published as release assets (`threat-feeds-latest` and dated tags) for the `threat-feeds` composite |
 | IOC Check | [`ioc-check.yml`](.github/workflows/ioc-check.yml) | `workflow_call` | Reusable gate — matches IPs, CIDRs, domains and URLs in IaC, container and dependency sources against the Feodo Tracker (default), ThreatFox and URLhaus C2 and malware feeds; advisory by default; changed files only on PRs, one updating PR comment; `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#110) |
 | Dependency Reputation | [`dependency-reputation.yml`](.github/workflows/dependency-reputation.yml) | `workflow_call` | Reusable gate — for every dependency added in a PR, asks deps.dev for OSV malicious-package advisories, the upstream OpenSSF Scorecard and release recency; blocks on `MAL-*` and on a score below `min-scorecard`; one updating PR comment |
-| Asset Inventory | [`asset-inventory.yml`](.github/workflows/asset-inventory.yml) | `workflow_call` | Reusable register — builds `inventory.json` and a tag-grouped diagram from OpenTofu plan JSON or CDK synth output; diffs against the last published inventory on PRs, publishes a rolling `asset-inventory-latest` release on the default branch |
+| Asset Inventory | [`asset-inventory.yml`](.github/workflows/asset-inventory.yml) | `workflow_call` | Reusable register — merges the `inventory.json` artefacts that plan jobs build with the `asset-inventory` composite, renders a tag-grouped diagram, diffs against the last published inventory on PRs and publishes a rolling `asset-inventory-latest` release on the default branch |
 | Secrets Pre-commit | [`secrets-precommit.yml`](.github/workflows/secrets-precommit.yml) | `workflow_call` | Reusable Gitleaks gate — call from a consuming repo's PR workflow to block secrets in CI |
 | Secrets PR Scan | [`secrets-scan.yml`](.github/workflows/secrets-scan.yml) | `workflow_call` | Reusable TruffleHog gate — verifies matched credentials are live; hard-blocks on verified secrets; uploads SARIF to the Security tab |
 | Lint Pre-commit | [`lint-precommit.yml`](.github/workflows/lint-precommit.yml) | `workflow_call` | Reusable gate that runs the consuming repo's `.pre-commit-config.yaml` hooks in CI; language-agnostic; shared across app/IaC/Helm lint stages |
@@ -78,7 +78,7 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | Threat Feeds | [`threat-feeds`](.github/actions/threat-feeds/action.yml) | Downloads the daily threat-intelligence snapshot from this repo's releases, checks each file against `SHA256SUMS` and the envelope `schema_version`, warns when stale, caches per snapshot; exposes `feeds-dir` with one JSON per feed. GitHub is the only egress | `feeds` (default: `kev,epss,feodo`), `ref` (default: `latest`), `repository` (default: `sparkgeo/github-actions`), `token` (default: `github.token`), `max-age-days` (default: `3`) |
 | IOC Check | [`ioc-check`](.github/actions/ioc-check/action.yml) | Matches IPs, CIDRs, domains and URLs in source files against the threat-feeds snapshot; `c2-ip`, `c2-domain`, `malware-url` categories; malware URLs redacted to `<feed>#<id>`; inline annotations, `findings.json` and a markdown report | `feeds-dir` (required), `paths`, `exclude`, `base-sha` (files the PR changed since the merge base; check out with `fetch-depth: 0`), `block-on` (default: `""`, advisory), `output-dir` (default: `ioc-check`) |
 | Dependency Reputation | [`dependency-reputation`](.github/actions/dependency-reputation/action.yml) | Diffs changed lockfiles (npm, pnpm, yarn, `requirements*.txt`, poetry, uv, `go.sum`, `Cargo.lock`) against `base-sha` and checks each added `package@version` on deps.dev: `MAL-*` advisories, Scorecard score and checks, latest release; responses cached per package across runs | `base-sha`, `ecosystems` (default: `npm,pypi,go,cargo`), `min-scorecard` (default: `0`), `max-age-days` (default: `365`), `fail-on-malicious` (default: `true`), `fail-on-unmaintained` (default: `false`), `exclude`, `cache-dir` (default: `$RUNNER_TEMP/deps-dev-cache`), `output-dir` |
-| Asset Inventory | [`asset-inventory`](.github/actions/asset-inventory/action.yml) | One record per planned resource (id, type, stack, region, tags, missing required tags, source) from OpenTofu plan JSON or CDK templates; Graphviz DOT and SVG (installs graphviz if missing) plus Mermaid grouped project, environment, owner; diff against a base inventory. Never fails on findings | `stack` (required: `tofu` or `cdk`), `input-dir` (required), `required-tags`, `account`, `base-inventory`, `mermaid-max-nodes` (default: `60`), `output-dir` |
+| Asset Inventory | [`asset-inventory`](.github/actions/asset-inventory/action.yml) | One record per planned resource (id, type, stack, region, tags, missing required tags, source) from OpenTofu plan JSON or CDK templates, or a merge of earlier `inventory.json` files; Graphviz DOT and SVG (installs graphviz if missing) plus Mermaid grouped project, environment, owner; diff against a base inventory. Run it in the plan job. Never fails on findings | `stack` (required: `tofu`, `cdk` or `inventory`), `input-dir` (required), `required-tags`, `account`, `base-inventory`, `mermaid-max-nodes` (default: `60`), `svg` (default: `true`), `output-dir` |
 
 ### GitHub Actionlint
 
@@ -1081,7 +1081,7 @@ python3 -I .github/actions/dependency-reputation/reputation.py \
 
 ### Asset Inventory
 
-The register behind "one named owner per asset" (SecOps plan Step 31, issue #115). Each run turns the repo's OpenTofu plan JSONs or CDK synth templates into [`inventory.json`](docs/asset-inventory.md) (schema: [`docs/asset-inventory.schema.json`](docs/asset-inventory.schema.json)), a Graphviz diagram and a Mermaid block, all grouped project, environment, owner and coloured by `data-class`, with resources missing a required tag outlined in red. The caller produces the plan artefact; the workflow only reads it.
+The register behind "one named owner per asset" (SecOps plan Step 31, issue #115). Each run turns the repo's OpenTofu plan JSONs or CDK synth templates into [`inventory.json`](docs/asset-inventory.md) (schema: [`docs/asset-inventory.schema.json`](docs/asset-inventory.schema.json)), a Graphviz diagram and a Mermaid block, all grouped project, environment, owner and coloured by `data-class`, with resources missing a required tag outlined in red. Plan JSON never leaves the plan job: each plan job runs the composite on its own plan and uploads only the inventory. One workflow call merges every `asset-inventory-*` artefact.
 
 ```yaml
 # .github/workflows/asset-inventory.yml in the consuming repo
@@ -1091,22 +1091,46 @@ on:
     branches: [main]
 jobs:
   plan:
-    # ... run tofu plan -out and `tofu show -json` per stack, upload as "plans"
-  inventory:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        stack: [prod, staging]
+    steps:
+      # ... checkout, tofu init, tofu plan -out=tfplan, tofu show -json tfplan > plans/${{ matrix.stack }}/plan.json
+      - uses: sparkgeo/github-actions/.github/actions/asset-inventory@<SHA>
+        with:
+          stack: tofu        # or cdk, with input-dir pointing at cdk.out
+          input-dir: plans
+          svg: false         # the workflow draws the merged diagram
+          output-dir: asset-inventory
+      - uses: actions/upload-artifact@<SHA>
+        with:
+          name: asset-inventory-${{ matrix.stack }}
+          path: asset-inventory/
+  inventory-pr:
+    if: github.event_name == 'pull_request'
     needs: plan
     permissions:
-      contents: write        # publish the asset-inventory-latest release on main; read is enough on PRs
+      contents: read
       pull-requests: write   # PR comment
     uses: sparkgeo/github-actions/.github/workflows/asset-inventory.yml@<SHA>
     with:
       actions-ref: <SHA>
-      stack: tofu            # or cdk, with the cdk.out folder as the artefact
-      plan-artifact: plans
+  inventory-publish:
+    if: github.event_name == 'push'
+    needs: plan
+    permissions:
+      contents: write        # replace the asset-inventory-latest release assets
+    uses: sparkgeo/github-actions/.github/workflows/asset-inventory.yml@<SHA>
+    with:
+      actions-ref: <SHA>
 ```
 
-**Pull requests:** the last published `inventory.json` is fetched from the repo's `asset-inventory-latest` release and the comment lists added, removed and retagged resources, owner changes in bold, then the resources missing required tags and the Mermaid diagram (up to `mermaid-max-nodes`; larger stacks point at `inventory.svg` in the `asset-inventory` artefact). **Default branch:** with `publish: true` the register (`inventory.json`, `inventory.svg`, `inventory.mmd`, `SHA256SUMS`) replaces the assets of the rolling release, which the org roll-up reads.
+**Pull requests:** the last published `inventory.json` is fetched from the repo's `asset-inventory-latest` release and the comment lists added, removed and retagged resources, owner changes in bold, then the resources missing required tags and the Mermaid diagram (up to `mermaid-max-nodes`; larger stacks point at `inventory.svg` in the `asset-inventory` artefact). **Default branch:** unless `publish: false`, the register (`inventory.json`, `inventory.mmd`, `inventory.svg`, `SHA256SUMS`) replaces the assets of the rolling release (`--latest=false`), which the org roll-up reads. On a public repository the release is public too; see [publishing](docs/asset-inventory.md#publishing). Two caller jobs keep `contents: write` off pull-request runs.
 
-**What is recorded.** OpenTofu: managed resources from `planned_values`, including module, `for_each` and `count` instances by full address; tags from `tags_all`, `tags`, `effective_labels` or `labels`; region from the provider configuration; `account` only when given. Plan JSON has no source positions, so `source.path` is null for OpenTofu. CDK: every resource in each `*.template.json` except `AWS::CDK::Metadata`, tags from `Properties.Tags`, construct path as `source.path`. A resource is `taggable` when its type exposes a tags attribute (OpenTofu) or is a common taggable CloudFormation type or already has `Tags` (CDK); only taggable resources get `tag_violations`. Values are not validated here; the tagging gates do that.
+**What is recorded.** OpenTofu: managed resources from `planned_values`, including module, `for_each` and `count` instances by full address; tags from `tags_all`, `tags`, `effective_labels` or `labels`, with tags unknown until apply marked rather than flagged; region from the provider configuration, aliases and `var.*` resolved; `account` only when given. Plan JSON has no source positions, so `source.path` is null for OpenTofu. CDK: every resource in each `*.template.json` except `AWS::CDK::Metadata` and `asset.*` bundles, tags from `Properties.Tags` or the type's own tag property, construct path as `source.path`. A resource is `taggable` when its type exposes a tags attribute (OpenTofu) or is a common taggable CloudFormation type or already has `Tags` (CDK); only taggable resources get `tag_violations`. Values are not validated here; the tagging gates do that.
 
 ```bash
 python3 -I .github/actions/asset-inventory/inventory.py --stack tofu --input plans --repo sparkgeo/my-infra \

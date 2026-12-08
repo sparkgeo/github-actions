@@ -24,8 +24,8 @@
    "tags": {
     "owner": "team-old",
     "project": "prescient",
-    "environment": "prod",
-    "data-class": "confidential"
+    "data-class": "confidential",
+    "cost-center": "cc1"
    },
    "tag_violations": [],
    "source": {
@@ -68,6 +68,26 @@
     "environment",
     "data-class"
    ],
+   "source": {
+    "repo": "sparkgeo/prescient-infra",
+    "path": null,
+    "line": null
+   }
+  },
+  {
+   "id": "aws_sqs_queue.elsewhere",
+   "type": "aws_sqs_queue",
+   "name": "elsewhere",
+   "stack": "stacks/other",
+   "account": null,
+   "region": "us-west-2",
+   "tags": {
+    "owner": "team-platform",
+    "project": "prescient",
+    "environment": "prod",
+    "data-class": "confidential"
+   },
+   "tag_violations": [],
    "source": {
     "repo": "sparkgeo/prescient-infra",
     "path": null,

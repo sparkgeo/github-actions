@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Asset inventory from OpenTofu plan JSON or CDK synth templates (issue #115).
 
-Usage: inventory.py --stack tofu|cdk --input DIR --repo OWNER/NAME --output inventory.json
+Usage: inventory.py --stack tofu|cdk|inventory --input DIR --repo OWNER/NAME --output inventory.json
                     [--required-tags owner,project,environment,data-class] [--account ID]
                     [--dot FILE] [--svg FILE] [--mermaid FILE] [--mermaid-max-nodes 60]
                     [--diff-base inventory.json] [--report report.md] [--now ISO8601]
@@ -9,13 +9,23 @@ Usage: inventory.py --stack tofu|cdk --input DIR --repo OWNER/NAME --output inve
 tofu: every *.json under --input with planned_values; root_module and nested
 child_modules are walked, so module, for_each and count instances appear with
 their full address. Tags come from tags_all, tags, effective_labels or labels;
-a type that has none of those attributes is recorded as not taggable. Region
-comes from the provider configuration; plan JSON has no source positions.
-cdk: every *.template.json; tags from Properties.Tags, source path from
-Metadata["aws:cdk:path"]. Resources with no required tag get tag_violations.
+a type that has none of those attributes is recorded as not taggable. A tag
+map that is unknown until apply (resource_changes[].change.after_unknown) is
+recorded with tags_unknown and no tag_violations; a single unknown value counts
+as present. Region comes from the resource's provider configuration (alias and
+module included), a constant or a root variable; plan JSON has no source
+positions. The stack is the plan file's directory, plus the file name when a
+directory holds more than one plan.
+cdk: every *.template.json outside cdk.out asset folders; tags from the type's
+tag property (Tags, or FileSystemTags, HostedZoneTags, ...), as a Key/Value list
+or a map; source path from Metadata["aws:cdk:path"].
+inventory: every inventory.json under --input (built by this script in the
+callers' plan jobs) merged and re-rendered, with tag_violations re-checked.
 
-Output schema: docs/asset-inventory.schema.json. Exit 0 unless usage error (2);
-enforcement is the tagging gates' job (#114), this is the register.
+A taggable resource gets one tag_violations entry per missing required tag.
+Output schema: docs/asset-inventory.schema.json. Exit 0 unless usage error (2):
+unreadable inputs and a failed SVG render are warnings. Enforcement is the
+tagging gates' job (#114), this is the register.
 Standard library only; run with python3 -I.
 """
 
@@ -30,22 +40,37 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 TITLE = "asset-inventory"
+MARKER = "<!-- asset-inventory -->"
+# Mirrors policies/tags/standard.yml; tests/tagging/run.sh fails when it drifts.
 DEFAULT_REQUIRED = "owner,project,environment,data-class"
 TOFU_TAG_ATTRS = ("tags_all", "tags", "effective_labels", "labels")
-CFN_TAGGABLE = {
+UNKNOWN = "(known after apply)"
+# CloudFormation types that take tags, by tag property. Types not listed here
+# count as taggable only when they carry Tags; the rest are named in one notice.
+CFN_TAG_PROPERTY = {
+    "AWS::EFS::FileSystem": "FileSystemTags", "AWS::Route53::HostedZone": "HostedZoneTags",
+    "AWS::Cognito::UserPool": "UserPoolTags", "AWS::Backup::BackupVault": "BackupVaultTags",
+    "AWS::Backup::BackupPlan": "BackupPlanTags",
+}
+CFN_TAGGABLE = set(CFN_TAG_PROPERTY) | {
     "AWS::S3::Bucket", "AWS::IAM::Role", "AWS::IAM::User", "AWS::SNS::Topic", "AWS::SQS::Queue",
     "AWS::Lambda::Function", "AWS::DynamoDB::Table", "AWS::EC2::Instance", "AWS::EC2::VPC", "AWS::EC2::Subnet",
-    "AWS::EC2::SecurityGroup", "AWS::EC2::Volume", "AWS::RDS::DBInstance", "AWS::RDS::DBCluster",
-    "AWS::ECS::Cluster", "AWS::ECS::Service", "AWS::ECS::TaskDefinition", "AWS::EKS::Cluster", "AWS::KMS::Key",
-    "AWS::Logs::LogGroup", "AWS::SecretsManager::Secret", "AWS::CloudFront::Distribution",
-    "AWS::ElasticLoadBalancingV2::LoadBalancer", "AWS::ApiGateway::RestApi", "AWS::ApiGatewayV2::Api",
+    "AWS::EC2::SecurityGroup", "AWS::EC2::Volume", "AWS::EC2::NatGateway", "AWS::EC2::InternetGateway",
+    "AWS::EC2::RouteTable", "AWS::EC2::EIP", "AWS::EC2::LaunchTemplate", "AWS::RDS::DBInstance",
+    "AWS::RDS::DBCluster", "AWS::ECS::Cluster", "AWS::ECS::Service", "AWS::ECS::TaskDefinition",
+    "AWS::EKS::Cluster", "AWS::KMS::Key", "AWS::Logs::LogGroup", "AWS::SecretsManager::Secret",
+    "AWS::CloudFront::Distribution", "AWS::ElasticLoadBalancingV2::LoadBalancer",
+    "AWS::ElasticLoadBalancingV2::TargetGroup", "AWS::ApiGateway::RestApi", "AWS::ApiGatewayV2::Api",
     "AWS::StepFunctions::StateMachine", "AWS::Events::Rule", "AWS::CloudWatch::Alarm", "AWS::ECR::Repository",
-    "AWS::Cognito::UserPool", "AWS::Kinesis::Stream", "AWS::ElastiCache::ReplicationGroup",
-    "AWS::OpenSearchService::Domain", "AWS::SSM::Parameter", "AWS::Backup::BackupVault", "AWS::EFS::FileSystem",
-    "AWS::CodeBuild::Project", "AWS::Glue::Job", "AWS::SageMaker::NotebookInstance", "AWS::Route53::HostedZone",
+    "AWS::Kinesis::Stream", "AWS::ElastiCache::ReplicationGroup", "AWS::OpenSearchService::Domain",
+    "AWS::SSM::Parameter", "AWS::CodeBuild::Project", "AWS::Glue::Job", "AWS::SageMaker::NotebookInstance",
 }
 CFN_SKIP = {"AWS::CDK::Metadata"}
 FILL = {"public": "#d9ead3", "internal": "#cfe2f3", "confidential": "#fff2cc", "restricted": "#f4cccc", None: "#eeeeee"}
+MAX_ANNOTATIONS = 10   # GitHub shows 10 warnings per step; the rest go into one line
+MAX_ROWS = 50          # per report list; the full data is in inventory.json
+MAX_REPORT = 60000     # issue comments are capped at 65536 characters
+DOT_TIMEOUT = 120
 
 
 def warn(msg):
@@ -57,44 +82,98 @@ def usage_error(msg):
     return 2
 
 
-def record(id_, typ, name, stack, account, region, taggable, tags, required, repo, path=None, line=None):
+def read_json(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError) as e:
+        warn(f"{path} skipped: {e}")
+        return None
+
+
+def resource_key(r):
+    return f'{r["stack"]}:{r["id"]}'
+
+
+def record(id_, typ, name, stack, account, region, taggable, tags, required, repo, path=None, line=None,
+           tags_unknown=False):
     tags = {str(k): str(v) for k, v in (tags or {}).items() if v is not None}
-    return {
+    rec = {
         "id": id_, "type": typ, "name": name, "stack": stack, "account": account, "region": region,
         "taggable": taggable, "tags": tags,
-        "tag_violations": [k for k in required if k not in tags] if taggable else [],
+        "tag_violations": [k for k in required if k not in tags] if taggable and not tags_unknown else [],
         "source": {"repo": repo, "path": path, "line": line},
     }
+    if tags_unknown:
+        rec["tags_unknown"] = True
+    return rec
 
 
 # --- OpenTofu plan JSON ------------------------------------------------------
 
 def tofu_regions(plan):
+    """{provider_config_key: region}; region is a constant or a root variable."""
+    variables = plan.get("variables") or {}
     out = {}
-    for key, cfg in (plan.get("configuration") or {}).get("provider_config", {}).items():
-        region = ((cfg.get("expressions") or {}).get("region") or {}).get("constant_value")
-        out[cfg.get("name", key)] = region
-        out[key] = region
+    for key, cfg in ((plan.get("configuration") or {}).get("provider_config") or {}).items():
+        expr = (cfg.get("expressions") or {}).get("region") or {}
+        region = expr.get("constant_value")
+        refs = expr.get("references") or []
+        if region is None and refs and refs[0].startswith("var."):
+            region = (variables.get(refs[0][4:]) or {}).get("value")
+        out[key] = region if isinstance(region, str) else None
+    return out
+
+
+def tofu_provider_keys(module, prefix=""):
+    """{config address (module path without instance keys): provider_config_key}."""
+    out = {}
+    for r in (module or {}).get("resources", []):
+        if r.get("mode") == "managed":
+            out[prefix + r["address"]] = r.get("provider_config_key")
+    for name, call in ((module or {}).get("module_calls") or {}).items():
+        out.update(tofu_provider_keys(call.get("module"), f"{prefix}module.{name}."))
     return out
 
 
 def tofu_resources(plan, stack, account, required, repo):
     regions = tofu_regions(plan)
+    cfg = plan.get("configuration") or {}
+    keys = tofu_provider_keys(cfg.get("root_module"))
+    unknown = {rc.get("address"): (rc.get("change") or {}).get("after_unknown") or {}
+               for rc in plan.get("resource_changes") or [] if isinstance(rc, dict)}
+
+    def region_of(r, module_address):
+        conf = re.sub(r"\[[^\]]*\]", "", f"{module_address}.{r['type']}.{r['name']}" if module_address
+                      else f"{r['type']}.{r['name']}")
+        key = keys.get(conf)
+        provider = (r.get("provider_name") or "").rsplit("/", 1)[-1]
+        # A module that inherits its provider has a key like "module.x:aws" not in provider_config.
+        for k in (key, (key or "").rsplit(":", 1)[-1], provider):
+            if k in regions:
+                return regions[k]
+        return None
 
     def walk(module):
         for r in module.get("resources", []):
             if r.get("mode") != "managed":
                 continue
             values = r.get("values") or {}
-            tags = {}
+            after_unknown = unknown.get(r["address"]) or {}
+            tags, tags_unknown = {}, False
             for attr in TOFU_TAG_ATTRS:
+                if after_unknown.get(attr) is True:
+                    tags_unknown = True  # the whole map is known only after apply
+                    continue
                 if values.get(attr):
-                    tags = values[attr]
-                    break
-            taggable = any(attr in values for attr in TOFU_TAG_ATTRS)
-            provider = (r.get("provider_name") or "").rsplit("/", 1)[-1]
-            yield record(r["address"], r["type"], r["name"], stack, account, regions.get(provider),
-                         taggable, tags, required, repo)
+                    tags = dict(values[attr])
+                    pending = after_unknown.get(attr)
+                    if isinstance(pending, dict):
+                        tags.update({k: UNKNOWN for k, v in pending.items() if v is True})
+                    break  # an unknown tags_all stays unknown: tags lacks the provider default_tags
+            taggable = any(attr in values or attr in after_unknown for attr in TOFU_TAG_ATTRS)
+            yield record(r["address"], r["type"], r["name"], stack, account, region_of(r, module.get("address")),
+                         taggable, tags, required, repo, tags_unknown=tags_unknown)
         for child in module.get("child_modules", []):
             yield from walk(child)
 
@@ -102,47 +181,82 @@ def tofu_resources(plan, stack, account, required, repo):
 
 
 def load_tofu(root, account, required, repo):
-    found = 0
+    plans = []
     for path in sorted(Path(root).rglob("*.json")):
-        try:
-            with open(path) as f:
-                plan = json.load(f)
-        except (OSError, ValueError):
-            continue
-        if not isinstance(plan, dict) or "planned_values" not in plan:
-            continue
-        found += 1
-        stack = path.parent.relative_to(root).as_posix()
-        stack = "." if stack == "" else stack
-        yield from tofu_resources(plan, stack, account, required, repo)
-    if not found:
+        plan = read_json(path)
+        if isinstance(plan, dict) and "planned_values" in plan:
+            plans.append((path, plan))
+    per_dir = {}
+    for path, _ in plans:
+        per_dir[path.parent] = per_dir.get(path.parent, 0) + 1
+    for path, plan in plans:
+        rel = path.parent.relative_to(root).as_posix()
+        if per_dir[path.parent] > 1:  # several plans in one folder: keep their stacks apart
+            rel = path.stem if rel == "." else f"{rel}/{path.stem}"
+        yield from tofu_resources(plan, rel, account, required, repo)
+    if not plans:
         warn(f"no plan JSON with planned_values found under {root}")
 
 
 # --- CDK / CloudFormation templates -----------------------------------------
 
+def cfn_tags(raw):
+    if isinstance(raw, list):
+        return {t["Key"]: t["Value"] for t in raw if isinstance(t, dict) and "Key" in t and "Value" in t}
+    if isinstance(raw, dict):
+        return raw
+    return {}
+
+
 def load_cdk(root, account, required, repo):
     found = 0
+    untagged_unknown = set()
     for path in sorted(Path(root).rglob("*.template.json")):
-        with open(path) as f:
-            template = json.load(f)
-        resources = template.get("Resources")
+        if any(part.startswith("asset.") for part in path.relative_to(root).parts[:-1]):
+            continue  # bundled Lambda and container assets, not stacks
+        template = read_json(path)
+        resources = template.get("Resources") if isinstance(template, dict) else None
         if not isinstance(resources, dict):
             continue
         found += 1
         stack = path.name[: -len(".template.json")]
         for logical_id, res in resources.items():
+            if not isinstance(res, dict):
+                continue
             typ = res.get("Type", "")
             if typ in CFN_SKIP:
                 continue
             props = res.get("Properties") or {}
-            raw = props.get("Tags")
-            tags = {t["Key"]: t["Value"] for t in raw if isinstance(t, dict) and "Key" in t} if isinstance(raw, list) else {}
+            raw = props.get(CFN_TAG_PROPERTY.get(typ, "Tags"))
             taggable = typ in CFN_TAGGABLE or raw is not None
-            yield record(logical_id, typ, logical_id, stack, account, None, taggable, tags, required, repo,
+            if not taggable and typ.startswith("AWS::"):
+                untagged_unknown.add(typ)
+            yield record(logical_id, typ, logical_id, stack, account, None, taggable, cfn_tags(raw), required, repo,
                          path=(res.get("Metadata") or {}).get("aws:cdk:path"))
+    if untagged_unknown:
+        print(f"::notice title={TITLE}::recorded as not taggable (no Tags and not in the taggable list): "
+              f"{', '.join(sorted(untagged_unknown))}")
     if not found:
         warn(f"no plan or template JSON found under {root}")
+
+
+# --- earlier inventories (merge) ---------------------------------------------
+
+def load_inventory(root, account, required, repo, kinds):
+    found = 0
+    for path in sorted(Path(root).rglob("inventory.json")):
+        inv = read_json(path)
+        if not (isinstance(inv, dict) and isinstance(inv.get("resources"), list)):
+            continue
+        found += 1
+        kinds.add(inv.get("stack_kind"))
+        for r in inv["resources"]:
+            yield record(r["id"], r["type"], r["name"], r["stack"], account or r.get("account"), r.get("region"),
+                         r.get("taggable", False), r.get("tags"), required, inv.get("repo") or repo,
+                         path=(r.get("source") or {}).get("path"), line=(r.get("source") or {}).get("line"),
+                         tags_unknown=r.get("tags_unknown", False))
+    if not found:
+        warn(f"no inventory.json found under {root}")
 
 
 # --- grouping and renderers --------------------------------------------------
@@ -159,7 +273,7 @@ def grouped(resources):
 
 
 def dot_escape(s):
-    return s.replace("\\", "\\\\").replace('"', '\\"')
+    return s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ")
 
 
 def render_dot(resources):
@@ -181,7 +295,7 @@ def render_dot(resources):
                              f'fillcolor="{FILL.get(r["tags"].get("data-class"), FILL[None])}"']
                     if r["tag_violations"]:
                         attrs.append('color="red", penwidth=2')
-                    lines.append(f'        "{dot_escape(r["stack"] + ":" + r["id"])}" [{", ".join(attrs)}];')
+                    lines.append(f'        "{dot_escape(resource_key(r))}" [{", ".join(attrs)}];')
                 lines.append("      }")
             lines.append("    }")
         lines.append("  }")
@@ -189,26 +303,29 @@ def render_dot(resources):
     return "\n".join(lines) + "\n"
 
 
-def mermaid_id(s):
-    return re.sub(r"[^A-Za-z0-9_]", "_", s)
+def mermaid_label(s):
+    # Inside ["..."]: quotes as entities, no line breaks or fences.
+    return (s.replace("&", "#amp;").replace('"', "#quot;").replace("<", "#lt;").replace(">", "#gt;")
+            .replace("`", "'").replace("\r", " ").replace("\n", " "))
 
 
 def render_mermaid(resources):
     lines = ["flowchart LR"]
-    n = 0
+    n = g = 0
     for project, envs in sorted(grouped(resources).items()):
-        pid = f"p_{mermaid_id(project)}"
-        lines.append(f'  subgraph {pid}["project: {project}"]')
+        g += 1
+        lines.append(f'  subgraph g{g}["project: {mermaid_label(project)}"]')
         for env, owners in sorted(envs.items()):
-            eid = f"{pid}_e_{mermaid_id(env)}"
-            lines.append(f'    subgraph {eid}["environment: {env}"]')
+            g += 1
+            lines.append(f'    subgraph g{g}["environment: {mermaid_label(env)}"]')
             for owner, items in sorted(owners.items()):
-                oid = f"{eid}_o_{mermaid_id(owner)}"
-                lines.append(f'      subgraph {oid}["owner: {owner}"]')
+                g += 1
+                lines.append(f'      subgraph g{g}["owner: {mermaid_label(owner)}"]')
                 for r in items:
                     n += 1
-                    cls = "violation" if r["tag_violations"] else (r["tags"].get("data-class") or "unclassified")
-                    lines.append(f'        n{n}["{r["type"]}<br/>{r["name"]}"]:::{cls}')
+                    dc = r["tags"].get("data-class")
+                    cls = "violation" if r["tag_violations"] else (dc if dc and dc in FILL else "unclassified")
+                    lines.append(f'        n{n}["{mermaid_label(r["type"])}<br/>{mermaid_label(r["name"])}"]:::{cls}')
                 lines.append("      end")
             lines.append("    end")
         lines.append("  end")
@@ -221,61 +338,97 @@ def render_mermaid(resources):
 # --- diff and report ---------------------------------------------------------
 
 def diff_against(base, resources):
-    key = lambda r: f'{r["stack"]}:{r["id"]}'  # noqa: E731
-    before = {key(r): r for r in base.get("resources", [])}
-    after = {key(r): r for r in resources}
-    added = [after[k]["id"] for k in after if k not in before]
-    removed = [before[k]["id"] for k in before if k not in after]
+    """Removed is limited to stacks in this inventory: a PR that plans one stack
+    does not report the others as gone."""
+    before = {resource_key(r): r for r in base.get("resources", []) if isinstance(r, dict)}
+    after = {resource_key(r): r for r in resources}
+    stacks = {r["stack"] for r in resources}
+    ref = lambda r: {"stack": r["stack"], "id": r["id"]}  # noqa: E731
+    added = [ref(after[k]) for k in after if k not in before]
+    removed = [ref(before[k]) for k in before if k not in after and before[k]["stack"] in stacks]
     retagged = []
     for k in after:
         if k not in before:
             continue
-        b, a = before[k]["tags"], after[k]["tags"]
+        b, a = before[k].get("tags") or {}, after[k]["tags"]
         for tag in sorted(set(b) | set(a)):
             if b.get(tag) != a.get(tag):
-                retagged.append({"id": after[k]["id"], "key": tag, "before": b.get(tag), "after": a.get(tag)})
+                retagged.append({**ref(after[k]), "key": tag, "before": b.get(tag), "after": a.get(tag)})
     return {"base_generated_at": base.get("generated_at"), "added": added, "removed": removed, "retagged": retagged}
 
 
+def cell(v):
+    """Plain text for a markdown table cell: one line, no column breaks."""
+    return str(v).replace("\r", " ").replace("\n", " ").replace("|", "\\|")
+
+
 def code(v):
-    return f"`{v}`" if v is not None else ""
+    """Inline code span; backticks become quotes so the span cannot close early."""
+    return f"`{cell(v).replace('`', chr(39))}`" if v not in (None, "") else ""
+
+
+def capped(items, render, what):
+    out = [render(i) for i in items[:MAX_ROWS]]
+    if len(items) > MAX_ROWS:
+        out.append(f"... and {len(items) - MAX_ROWS} more {what}; see `inventory.json` in the `asset-inventory` artefact.")
+    return out
 
 
 def render_report(inv, mermaid, max_nodes):
     res = inv["resources"]
     violations = [r for r in res if r["tag_violations"]]
-    lines = ["<!-- asset-inventory -->",
-             f"## Asset inventory: {len(res)} resources, {len(violations)} with missing tags", ""]
+    lines = [MARKER, f"## Asset inventory: {len(res)} resources, {len(violations)} with missing tags", ""]
     stacks = {}
     for r in res:
         s = stacks.setdefault(r["stack"], [0, 0])
         s[0] += 1
         s[1] += 1 if r["tag_violations"] else 0
     lines += ["| Stack | Resources | Missing tags |", "|---|---|---|"]
-    lines += [f"| `{s}` | {c[0]} | {c[1]} |" for s, c in sorted(stacks.items())]
+    lines += capped(sorted(stacks.items()), lambda sc: f"| {code(sc[0])} | {sc[1][0]} | {sc[1][1]} |", "stacks")
     if violations:
         lines += ["", "### Resources missing required tags", "", "| Resource | Stack | Missing | Owner |", "|---|---|---|---|"]
-        lines += [f'| `{r["id"]}` | `{r["stack"]}` | {", ".join(r["tag_violations"])} | {r["tags"].get("owner", "")} |'
-                  for r in violations]
+        lines += capped(violations, lambda r: f'| {code(r["id"])} | {code(r["stack"])} | {cell(", ".join(r["tag_violations"]))} '
+                        f'| {code(r["tags"].get("owner"))} |', "resources")
     d = inv.get("diff")
     if d:
+        ref = lambda e: code(f'{e["stack"]}:{e["id"]}')  # noqa: E731
         lines += ["", f"### Changes since the published inventory ({d['base_generated_at'] or 'unknown date'})", "",
                   f"Added {len(d['added'])}, removed {len(d['removed'])}, retagged {len(d['retagged'])}."]
         if d["added"]:
-            lines += ["", "**Added:** " + ", ".join(f"`{i}`" for i in d["added"])]
+            lines += ["", "**Added:**", ""] + capped(d["added"], lambda e: f"- {ref(e)}", "added")
         if d["removed"]:
-            lines += ["", "**Removed:** " + ", ".join(f"`{i}`" for i in d["removed"])]
+            lines += ["", "**Removed:**", ""] + capped(d["removed"], lambda e: f"- {ref(e)}", "removed")
         if d["retagged"]:
             lines += ["", "| Resource | Tag | Before | After |", "|---|---|---|---|"]
-            for t in d["retagged"]:
-                after = f"**{code(t['after'])}**" if t["key"] == "owner" else code(t["after"])
-                lines.append(f"| `{t['id']}` | {t['key']} | {code(t['before'])} | {after} |")
+            lines += capped(d["retagged"], lambda t: f"| {ref(t)} | {code(t['key'])} | {code(t['before'])} | "
+                            + (f"**{code(t['after'])}**" if t["key"] == "owner" and t["after"] else code(t["after"])) + " |",
+                            "tag changes")
     lines += ["", "### Diagram", ""]
     if len(res) <= max_nodes:
         lines += ["```mermaid", mermaid.rstrip("\n"), "```"]
     else:
         lines.append(f"{len(res)} resources exceed the Mermaid limit of {max_nodes}; see `inventory.svg` in the `asset-inventory` artefact.")
-    return "\n".join(lines) + "\n"
+    report = "\n".join(lines) + "\n"
+    if len(report) > MAX_REPORT:
+        cut = report.rfind("\n", 0, MAX_REPORT - 200)
+        report = report[:cut] + "\n\nReport truncated to fit a PR comment; see `report.md` in the `asset-inventory` artefact.\n"
+    return report
+
+
+def render_svg(dot, path):
+    if not shutil.which("dot"):
+        warn("graphviz dot not installed; SVG not rendered")
+        return
+    try:
+        subprocess.run(["dot", "-Tsvg", "-o", path], input=dot, text=True, check=True,
+                       capture_output=True, timeout=DOT_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        warn(f"dot took longer than {DOT_TIMEOUT}s; SVG not rendered")
+    except (subprocess.CalledProcessError, OSError) as e:
+        warn(f"dot failed; SVG not rendered: {(getattr(e, 'stderr', '') or str(e)).strip()[:500]}")
+    else:
+        return
+    Path(path).unlink(missing_ok=True)
 
 
 def main():
@@ -295,28 +448,45 @@ def main():
     ap.add_argument("--now")
     args = ap.parse_args()
 
-    if args.stack not in ("tofu", "cdk"):
-        return usage_error(f"stack must be tofu or cdk, got '{args.stack}'")
+    if args.stack not in ("tofu", "cdk", "inventory"):
+        return usage_error(f"stack must be tofu, cdk or inventory, got '{args.stack}'")
     if not Path(args.input).is_dir():
         return usage_error(f"input directory {args.input} does not exist")
-    required = [t.strip() for t in args.required_tags.split(",") if t.strip()]
+    required = [t.strip() for t in (args.required_tags or DEFAULT_REQUIRED).split(",") if t.strip()]
     now = args.now or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    loader = load_tofu if args.stack == "tofu" else load_cdk
-    resources = sorted(loader(args.input, args.account, required, args.repo), key=lambda r: (r["stack"], r["id"]))
+    kinds = set()
+    if args.stack == "inventory":
+        loaded = list(load_inventory(args.input, args.account, required, args.repo, kinds))
+    else:
+        kinds.add(args.stack)
+        loaded = list((load_tofu if args.stack == "tofu" else load_cdk)(args.input, args.account, required, args.repo))
+    kinds.discard(None)
+    resources, seen = [], set()
+    for r in sorted(loaded, key=lambda r: (r["stack"], r["id"])):
+        if resource_key(r) in seen:
+            warn(f"duplicate resource {resource_key(r)} dropped; give each plan its own stack directory")
+            continue
+        seen.add(resource_key(r))
+        resources.append(r)
     violations = [r for r in resources if r["tag_violations"]]
     inv = {
-        "generated_at": now, "repo": args.repo, "stack_kind": args.stack, "required_tags": required,
+        "generated_at": now, "repo": args.repo,
+        "stack_kind": kinds.pop() if len(kinds) == 1 else "mixed",
+        "required_tags": required,
         "counts": {"resources": len(resources), "taggable": sum(1 for r in resources if r["taggable"]),
                    "violations": len(violations)},
         "resources": resources,
     }
     if args.diff_base:
-        with open(args.diff_base) as f:
-            inv["diff"] = diff_against(json.load(f), resources)
+        base = read_json(args.diff_base)
+        if isinstance(base, dict):
+            inv["diff"] = diff_against(base, resources)
 
-    for r in violations:
+    for r in violations[:MAX_ANNOTATIONS]:
         warn(f'{r["stack"]} {r["id"]} is missing {", ".join(r["tag_violations"])}')
+    if len(violations) > MAX_ANNOTATIONS:
+        warn(f"... and {len(violations) - MAX_ANNOTATIONS} more resources with missing tags; see the report")
 
     with open(args.output, "w") as f:
         json.dump(inv, f, indent=1)
@@ -330,10 +500,7 @@ def main():
         with open(args.mermaid, "w") as f:
             f.write(mermaid)
     if args.svg:
-        if shutil.which("dot"):
-            subprocess.run(["dot", "-Tsvg", "-o", args.svg], input=dot, text=True, check=True)
-        else:
-            warn("graphviz dot not installed; SVG not rendered")
+        render_svg(dot, args.svg)
     report = render_report(inv, mermaid, args.mermaid_max_nodes)
     if args.report:
         with open(args.report, "w") as f:

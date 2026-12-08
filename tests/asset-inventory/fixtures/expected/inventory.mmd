@@ -1,30 +1,30 @@
 flowchart LR
-  subgraph p__none_["project: (none)"]
-    subgraph p__none__e__none_["environment: (none)"]
-      subgraph p__none__e__none__o__none_["owner: (none)"]
+  subgraph g1["project: (none)"]
+    subgraph g2["environment: (none)"]
+      subgraph g3["owner: (none)"]
         n1["aws_iam_role<br/>app"]:::violation
         n2["random_id<br/>suffix"]:::unclassified
       end
-      subgraph p__none__e__none__o_team_platform["owner: team-platform"]
+      subgraph g4["owner: team-platform"]
         n3["aws_s3_bucket<br/>logs"]:::violation
         n4["aws_s3_bucket<br/>logs"]:::violation
       end
     end
   end
-  subgraph p_prescient["project: prescient"]
-    subgraph p_prescient_e_dev["environment: dev"]
-      subgraph p_prescient_e_dev_o_team_data["owner: team-data"]
+  subgraph g5["project: prescient"]
+    subgraph g6["environment: dev"]
+      subgraph g7["owner: team-data"]
         n5["google_storage_bucket<br/>assets"]:::internal
       end
     end
-    subgraph p_prescient_e_prod["environment: prod"]
-      subgraph p_prescient_e_prod_o_team_platform["owner: team-platform"]
+    subgraph g8["environment: prod"]
+      subgraph g9["owner: team-platform"]
         n6["aws_s3_bucket<br/>ingest"]:::confidential
         n7["aws_vpc<br/>main"]:::confidential
       end
     end
-    subgraph p_prescient_e_production["environment: production"]
-      subgraph p_prescient_e_production_o_team_platform["owner: team-platform"]
+    subgraph g10["environment: production"]
+      subgraph g11["owner: team-platform"]
         n8["aws_subnet<br/>private"]:::confidential
       end
     end

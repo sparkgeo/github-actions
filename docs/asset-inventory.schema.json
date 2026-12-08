@@ -2,14 +2,14 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/sparkgeo/github-actions/docs/asset-inventory.schema.json",
   "title": "Sparkgeo asset inventory",
-  "description": "One record per planned cloud resource, produced by .github/actions/asset-inventory from OpenTofu plan JSON or CDK templates (issue #115).",
+  "description": "One record per planned cloud resource, produced by .github/actions/asset-inventory from OpenTofu plan JSON or CDK templates, or merged from earlier inventories (issue #115).",
   "type": "object",
   "required": ["generated_at", "repo", "stack_kind", "required_tags", "counts", "resources"],
   "additionalProperties": false,
   "properties": {
     "generated_at": { "type": "string", "format": "date-time" },
     "repo": { "type": "string", "description": "owner/name of the repository the plans came from" },
-    "stack_kind": { "type": "string", "enum": ["tofu", "cdk"] },
+    "stack_kind": { "type": "string", "enum": ["tofu", "cdk", "mixed"], "description": "mixed when inventories of both kinds were merged" },
     "required_tags": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
     "counts": {
       "type": "object",
@@ -24,20 +24,21 @@
     "resources": { "type": "array", "items": { "$ref": "#/$defs/resource" } },
     "diff": {
       "type": "object",
-      "description": "Present when a base inventory was given",
+      "description": "Present when a readable base inventory was given; removed covers only stacks present in this inventory",
       "required": ["base_generated_at", "added", "removed", "retagged"],
       "additionalProperties": false,
       "properties": {
         "base_generated_at": { "type": ["string", "null"] },
-        "added": { "type": "array", "items": { "type": "string" } },
-        "removed": { "type": "array", "items": { "type": "string" } },
+        "added": { "type": "array", "items": { "$ref": "#/$defs/ref" } },
+        "removed": { "type": "array", "items": { "$ref": "#/$defs/ref" } },
         "retagged": {
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["id", "key", "before", "after"],
+            "required": ["stack", "id", "key", "before", "after"],
             "additionalProperties": false,
             "properties": {
+              "stack": { "type": "string" },
               "id": { "type": "string" },
               "key": { "type": "string" },
               "before": { "type": ["string", "null"] },
@@ -49,6 +50,12 @@
     }
   },
   "$defs": {
+    "ref": {
+      "type": "object",
+      "required": ["stack", "id"],
+      "additionalProperties": false,
+      "properties": { "stack": { "type": "string" }, "id": { "type": "string" } }
+    },
     "resource": {
       "type": "object",
       "required": ["id", "type", "name", "stack", "account", "region", "taggable", "tags", "tag_violations", "source"],
@@ -57,12 +64,13 @@
         "id": { "type": "string", "description": "OpenTofu address (module path, for_each or count index included) or CloudFormation logical id" },
         "type": { "type": "string", "description": "aws_s3_bucket, AWS::S3::Bucket, ..." },
         "name": { "type": "string" },
-        "stack": { "type": "string", "description": "plan file directory or CDK stack name" },
+        "stack": { "type": "string", "description": "OpenTofu: plan file directory under the input, plus the file name when a directory holds several plans; CDK: stack name" },
         "account": { "type": ["string", "null"] },
         "region": { "type": ["string", "null"] },
         "taggable": { "type": "boolean", "description": "false when the resource type carries no tags; such resources never have tag_violations" },
         "tags": { "type": "object", "additionalProperties": { "type": "string" } },
-        "tag_violations": { "type": "array", "items": { "type": "string" }, "description": "required tags that are missing" },
+        "tag_violations": { "type": "array", "items": { "type": "string" }, "description": "required tags that are missing; empty when the resource is not taggable or tags_unknown is true" },
+        "tags_unknown": { "const": true, "description": "present when the plan knows the tag map only after apply (tags_all computed from an unknown value); tags then holds the known tags and no violations are reported" },
         "source": {
           "type": "object",
           "required": ["repo", "path", "line"],
