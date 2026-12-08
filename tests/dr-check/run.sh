@@ -39,20 +39,39 @@ failed_set() { jq -r '[.results.failed_checks[]? | "\(.check_id) \(.resource)"] 
 
 echo "== docs/examples/dr: every example is the compliant fixture and scans clean"
 EXAMPLES="${ROOT}/docs/examples/dr"
-[ -d "${EXAMPLES}" ] || fail "${EXAMPLES} missing"
+[ -d "${EXAMPLES}/aws" ] || fail "${EXAMPLES}/aws missing (the clean-report check below reads it)"
 for ex in "${EXAMPLES}"/*/; do
   name="example-$(basename "${ex}")"
   scan "${ex}" "${name}"
+  jq -e '.summary.parsing_errors == 0 and .summary.passed > 0' "${TMP}/${name}.json" > /dev/null \
+    || fail "${ex} did not parse or has nothing to check: $(jq -c .summary "${TMP}/${name}.json")"
   [ -z "$(failed_set "${name}")" ] || fail "${ex} has findings:
 $(failed_set "${name}")"
 done
+# Zero findings proves nothing if a resource was dropped: the AWS example must
+# pass every AWS and SPK_DR id, so each control is shown, not just unflagged.
+want="$(tr , '\n' <<< "${CHECKS}" | grep -E '^(CKV_AWS_|SPK_DR_)' | sort -u)"
+got="$(jq -r '[.results.passed_checks[]?.check_id] | unique[]' "${TMP}/example-aws.json")"
+unshown="$(comm -23 <(echo "${want}") <(echo "${got}"))"
+[ -z "${unshown}" ] || fail "docs/examples/dr/aws does not exercise: ${unshown}"
 
 echo "== docs/dr-checklist.md: one row per policy id, no extra ids"
 CHECKLIST="${ROOT}/docs/dr-checklist.md"
 [ -f "${CHECKLIST}" ] || fail "${CHECKLIST} missing"
 policy_ids="$(tr , '\n' <<< "${CHECKS}" | sort -u)"
 # shellcheck disable=SC2016  # the backticks are literal markdown, not a command substitution
-doc_ids="$(grep -oE '^\| `[A-Z_0-9]+` \|' "${CHECKLIST}" | grep -oE '[A-Z_0-9]+' | sort -u)"
+doc_ids="$(grep -oE '^\| `[A-Z_0-9]+` \|' "${CHECKLIST}" | grep -oE '[A-Z_0-9]+' | sort)"
+dupes="$(uniq -d <<< "${doc_ids}")"
+[ -z "${dupes}" ] || fail "checklist lists an id twice: ${dupes}"
+# The strict-checks lists per tier must match the Tier column.
+# shellcheck disable=SC2016  # literal markdown backticks
+tier_ids() { grep -E "^\| \`[A-Z_0-9]+\` \|.*\| $1 \|\$" "${CHECKLIST}" | grep -oE '^\| `[A-Z_0-9]+`' | grep -oE '[A-Z_0-9]+' | sort; }
+list_b="$(grep -E '^strict-checks: ' "${CHECKLIST}" | head -1 | sed 's/^strict-checks: //' | tr , '\n' | sort)"
+list_a="$(grep -A1 '^# Tier A: the Tier B list plus' "${CHECKLIST}" | tail -1 | sed 's/^#[[:space:]]*//' | tr , '\n' | sort)"
+[ "${list_b}" = "$(tier_ids B)" ] || fail "Tier B strict-checks list differs from the B rows:
+$(diff <(echo "${list_b}") <(tier_ids B) || true)"
+[ "${list_a}" = "$(tier_ids A)" ] || fail "Tier A strict-checks additions differ from the A rows:
+$(diff <(echo "${list_a}") <(tier_ids A) || true)"
 [ "${policy_ids}" = "${doc_ids}" ] || fail "checklist ids differ from policies/dr (< policies, > checklist):
 $(diff <(echo "${policy_ids}") <(echo "${doc_ids}") || true)"
 

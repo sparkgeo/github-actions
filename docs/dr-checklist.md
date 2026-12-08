@@ -16,7 +16,7 @@ A check is required at its minimum tier and every tier above it. Tier A requires
 
 ## Checks
 
-The `Check` column is the id checkov reports and the id to pass in `strict-checks`. The `SPK_DR_*` rows are the graph policies in `policies/dr/spk_dr_*.yaml`; the rest are built-in checkov checks listed in `policies/dr/checks.txt`.
+The `Check` column is the id checkov reports and the id to pass in `strict-checks`. The `SPK_DR_*` rows are the custom policies in `policies/dr/` (`spk_dr_1.yaml` to `spk_dr_3.yaml` are graph policies, `spk_dr_4.py` is a Python check); the rest are built-in checkov checks listed in `policies/dr/checks.txt`.
 
 | Check | Control | Resource | Tier |
 |---|---|---|---|
@@ -39,7 +39,7 @@ The `Check` column is the id checkov reports and the id to pass in `strict-check
 | `SPK_DR_1` | Instance or cluster ARN listed in an `aws_backup_selection` | `aws_db_instance`, `aws_rds_cluster` | B |
 | `SPK_DR_2` | File system ARN listed in an `aws_backup_selection` | `aws_efs_file_system` | B |
 | `SPK_DR_3` | Table ARN listed in an `aws_backup_selection`, or point-in-time recovery enabled | `aws_dynamodb_table` | B |
-| `SPK_DR_4` | Every rule sets `lifecycle.delete_after` and copies to a vault in another region | `aws_backup_plan` | A |
+| `SPK_DR_4` | Every rule sets `lifecycle.delete_after` and a `copy_action` with a destination vault. Checkov cannot see the destination vault's region: confirm it by hand (see [Manual controls](#manual-controls)) | `aws_backup_plan` | A |
 
 ### `strict-checks` by tier
 
@@ -55,7 +55,7 @@ strict-checks: CKV_AWS_21,CKV_AWS_133,CKV_AWS_28,CKV_AWS_134,CKV_AWS_166,CKV_GCP
 
 ## Suppressing a finding
 
-A finding may be suppressed for two reasons only, and the reason goes in the comment so the report can tell them apart. A `checkov:skip` without a reason is listed under "Suppressions without a reason" in the PR comment.
+A finding may be suppressed for two reasons only. Start the reason with the tier or the exception issue, as below, so reviewers can tell the two apart. The report does not check the reason's wording: it lists a `checkov:skip` with no reason under "Suppressions without a reason" in the PR comment, and accepts any other text.
 
 1. The control is above the repository's tier. Start the reason with the tier:
 
@@ -66,11 +66,17 @@ A finding may be suppressed for two reasons only, and the reason goes in the com
    }
    ```
 
-2. The control applies but cannot be met. Open a security exception with the `security-exception` issue form (issue #81) and start the reason with the issue number:
+2. The control applies but cannot be met. Request a security exception with the [`security-exception` form](templates/security-exception.yml) (issue #81) in the organisation's private security repository, never in a public issue, and start the reason with that issue's number:
 
    ```hcl
-   # checkov:skip=CKV_AWS_157:exception #123, single-AZ until the client approves the Multi-AZ cost
+   resource "aws_db_instance" "main" {
+     # checkov:skip=CKV_AWS_157:exception #123, single-AZ until the client approves the Multi-AZ cost
+     multi_az = false
+     # ...
+   }
    ```
+
+One narrower case is not a third reason but a false positive: `SPK_DR_1` and `SPK_DR_2` look for a direct reference from an `aws_backup_selection`, so a resource selected by tag fails them. Skip with the tag as the reason, for example `# checkov:skip=SPK_DR_1:selected by tag backup=daily`.
 
 For CDK stacks the equivalent is `NagSuppressions.addResourceSuppressions(...)` with the same reason text; the CDK rule ids and the `dr-check-cdk.yml` workflow arrive with issue #94.
 
@@ -86,6 +92,19 @@ Checkov sees the IaC, not what was exercised. These controls are confirmed by ha
 | Region failover exercised end to end (DNS, routing, secrets) | A | Runbook with the date it was last run | Yearly |
 | Secrets and parameters present in the DR region | A | Replication configuration | On change |
 | Backup vault access policy denies delete, or Vault Lock is on | A | Policy in the IaC | On setup |
+| Every backup plan's `copy_action` destination vault is in another region (`SPK_DR_4` checks only that one is set) | A | Vault ARN and region in the IaC | On change |
+
+Record each item in the repository README like this:
+
+```markdown
+## Disaster recovery
+
+Tier: B (RTO 24 hours, RPO 24 hours)
+
+| Item | Date | Evidence | Result |
+|---|---|---|---|
+| Restore from backup into a scratch account | 2026-11-30 | <link to the issue or run log> | Restored in 3 h 10 min |
+```
 
 ## Examples
 

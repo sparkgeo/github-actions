@@ -324,11 +324,11 @@ jobs:
         with:
           egress-policy: audit
 
-      - name: Advisory run found nothing on the compliant fixture
+      - name: Advisory run found nothing on the compliant example
         env:
           FAILED: ${{ needs.dr-check-workflow.outputs.failed-count }}
         run: |
-          [ "${FAILED}" = "0" ] || { echo "::error title=dr-check::workflow reported ${FAILED} findings on the pass fixture"; exit 1; }
+          [ "${FAILED}" = "0" ] || { echo "::error title=dr-check::workflow reported ${FAILED} findings on docs/examples/dr/aws"; exit 1; }
 
       - name: Download the dr-check artefact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2

@@ -2,6 +2,17 @@
 # policies/dr passes here; tests/dr-check/run.sh scans this directory and fails
 # on any finding, so it stays correct as the pack changes. Tier A as written;
 # a Tier B stack can drop the replication, Multi-AZ and copy_action parts.
+# The primary region and the DR region. Resources without a provider argument
+# use the primary one.
+provider "aws" {
+  region = "us-west-2"
+}
+
+provider "aws" {
+  alias  = "dr"
+  region = "us-east-1"
+}
+
 # CKV_AWS_21 versioning (Tier B) and CKV_AWS_144 cross-region replication (Tier A).
 resource "aws_s3_bucket" "data" {
   bucket = "app-data"
@@ -14,12 +25,15 @@ resource "aws_s3_bucket_versioning" "data" {
   }
 }
 
+# The replica lives in the DR region.
 resource "aws_s3_bucket" "replica" {
-  bucket = "app-data-replica"
+  provider = aws.dr
+  bucket   = "app-data-replica"
 }
 
 resource "aws_s3_bucket_versioning" "replica" {
-  bucket = aws_s3_bucket.replica.id
+  provider = aws.dr
+  bucket   = aws_s3_bucket.replica.id
   versioning_configuration {
     status = "Enabled"
   }
@@ -38,9 +52,13 @@ resource "aws_s3_bucket_replication_configuration" "data" {
   }
 }
 
+# Replication back to the primary bucket (two-way replication), so that after a
+# failover the writes in the DR region flow home. It also means the replica
+# bucket passes CKV_AWS_144 itself.
 resource "aws_s3_bucket_replication_configuration" "replica" {
-  bucket = aws_s3_bucket.replica.id
-  role   = "arn:aws:iam::123456789012:role/replication"
+  provider = aws.dr
+  bucket   = aws_s3_bucket.replica.id
+  role     = "arn:aws:iam::123456789012:role/replication"
   rule {
     id     = "back"
     status = "Enabled"
@@ -95,7 +113,8 @@ resource "aws_backup_vault" "main" {
   kms_key_arn = "arn:aws:kms:us-west-2:123456789012:key/abc"
 }
 
-# SPK_DR_4 lifecycle.delete_after and a copy_action to a vault in another region (Tier A).
+# SPK_DR_4 lifecycle.delete_after and a copy_action (Tier A). The destination is in
+# us-east-1, another region; SPK_DR_4 checks only that a destination is set.
 resource "aws_backup_plan" "main" {
   name = "app"
   rule {
