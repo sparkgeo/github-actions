@@ -58,6 +58,24 @@ ${actual}"
 [ "$(inv tofu '.resources[] | select(.id == "aws_iam_role.app") | .taggable')" = "true" ] || fail "iam role taggable"
 [ "$(inv tofu '.resources[0].source | "\(.repo) \(.path) \(.line)"')" = "sparkgeo/prescient-infra null null" ] || fail "tofu source has no positions"
 [ "$(inv tofu '.resources[0].account')" = "null" ] || fail "account null without --account"
+[ "$(inv tofu '.resources[] | select(.id == "aws_s3_bucket.ingest") | .identifier')" = "prescient-ingest" ] || fail "tofu identifier from bucket"
+[ "$(inv tofu '.resources[] | select(.id == "aws_iam_role.app") | .identifier')" = "prescient-app" ] || fail "tofu identifier from name"
+[ "$(inv tofu '.resources[] | select(.id == "module.net.aws_vpc.main") | .identifier')" = "null" ] || fail "tofu identifier null when unknown at plan time"
+python3 -I - "${HERE}/../../.github/actions/asset-inventory/inventory.py" <<'PY' || fail "identifier_from rules"
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("inventory", sys.argv[1])
+inv = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(inv)
+f = inv.identifier_from
+T, C = inv.TOFU_IDENTIFIER_ATTRS, inv.CFN_IDENTIFIER_PROPS
+assert f("aws_s3_bucket", {"bucket": "b", "name": "n"}, T) == "b"                # own name first
+assert f("aws_s3_bucket", {"bucket": "", "name": "n"}, T) == "n"                 # empty skipped
+assert f("aws_eks_node_group", {"cluster_name": "c", "node_group_name": "g"}, T) == "g"  # not the parent's name
+assert f("aws_sqs_queue", {"name": 3}, T) is None                                 # non-string skipped
+assert f("aws_security_group", {"name": "web"}, T) is None                        # ARN carries a generated id
+assert f("AWS::Lambda::Function", {"FunctionName": "fn", "Name": "x"}, C) == "fn"
+assert f("AWS::Cognito::UserPool", {"UserPoolName": "pool"}, C) is None
+PY
 [ "$(inv tofu '.counts | "\(.resources) \(.taggable) \(.violations)"')" = "8 7 3" ] || fail "tofu counts $(inv tofu '.counts')"
 [ "$(inv tofu '.stack_kind')" = "tofu" ] || fail "stack_kind"
 [ "$(inv tofu '.generated_at')" = "${NOW}" ] || fail "generated_at"
@@ -89,6 +107,8 @@ actual="$(inv cdk '.resources[] | "\(.stack) \(.id) \(.type) \(.taggable) \(.sou
 [ "${actual}" = "${expected}" ] || fail "cdk resources differ:
 ${actual}"
 [ "$(inv cdk '.resources[] | select(.id == "Events7G8H9I") | .tags.owner')" = "bob@sparkgeo.com" ] || fail "cdk tags"
+[ "$(inv cdk '.resources[] | select(.id == "IngestBucket1A2B3C") | .identifier')" = "prescient-ingest" ] || fail "cdk identifier from BucketName"
+[ "$(inv cdk '.resources[] | select(.id == "AppRole4D5E6F") | .identifier')" = "null" ] || fail "cdk identifier null without a *Name property"
 [ "$(inv cdk '.counts | "\(.resources) \(.taggable) \(.violations)"')" = "4 3 2" ] || fail "cdk counts $(inv cdk '.counts')"
 grep -q '^## Asset inventory: 4 resources, 2 with missing tags' "${TMP}/cdk/report.md" || fail "cdk report heading"
 grep -qF '| `AppRole4D5E6F` | `Prod` | owner, project, environment, data-class |  |' "${TMP}/cdk/report.md" || fail "cdk violations row"
@@ -144,6 +164,7 @@ run merge inventory "${TMP}/merge-in" --required-tags owner
 [ "${rc}" -eq 0 ] || fail "merge rc ${rc}: $(cat "${TMP}/merge/log")"
 [ "$(inv merge '"\(.stack_kind) \(.counts.resources) \(.counts.violations)"')" = "mixed 12 2" ] || fail "merge: $(inv merge '[.stack_kind, .counts]')"
 [ "$(inv merge '.resources[] | select(.id == "Events7G8H9I") | .source.path')" = "Prod/Events/Resource" ] || fail "merge keeps source"
+[ "$(inv merge '.resources[] | select(.id == "aws_s3_bucket.ingest") | .identifier')" = "prescient-ingest" ] || fail "merge keeps identifier (drift matches on it)"
 cp "${TMP}/tofu/inventory.json" "${TMP}/merge-in/cdk/inventory.json"
 run dupe inventory "${TMP}/merge-in"
 [ "$(inv dupe '.counts.resources')" = "8" ] || fail "duplicate resources must be dropped"

@@ -66,6 +66,27 @@ CFN_TAGGABLE = set(CFN_TAG_PROPERTY) | {
     "AWS::SSM::Parameter", "AWS::CodeBuild::Project", "AWS::Glue::Job", "AWS::SageMaker::NotebookInstance",
 }
 CFN_SKIP = {"AWS::CDK::Metadata"}
+# Cloud-side name of a resource, when the plan or template states it. Used by
+# asset-drift (drift.py) to match register records to live ARNs; null when
+# generated at apply time (vpc ids, CDK-generated names). First match wins, so
+# a resource's own name comes before a parent's (node_group_name before cluster_name).
+TOFU_IDENTIFIER_ATTRS = ("bucket", "function_name", "identifier", "cluster_identifier", "table_name",
+                         "repository_name", "domain_name", "node_group_name", "alarm_name", "name", "cluster_name")
+CFN_IDENTIFIER_PROPS = ("BucketName", "FunctionName", "RoleName", "TableName", "TopicName", "QueueName", "ClusterName",
+                        "RepositoryName", "DBInstanceIdentifier", "DomainName", "LogGroupName", "StreamName",
+                        "AlarmName", "StateMachineName", "Name")
+# Types whose ARN carries a generated id, not the stated name: no identifier,
+# so drift lists them as unmatchable instead of orphaned.
+GENERATED_ID_TYPES = {
+    "aws_acm_certificate", "aws_cognito_user_pool", "aws_security_group", "aws_api_gateway_rest_api",
+    "aws_apigatewayv2_api", "aws_instance", "aws_vpc", "aws_subnet", "aws_route53_zone", "aws_cloudfront_distribution",
+    "aws_kms_key", "aws_efs_file_system", "aws_internet_gateway", "aws_nat_gateway", "aws_eip", "aws_route_table",
+    "aws_launch_template", "aws_lb_listener",
+    "AWS::CertificateManager::Certificate", "AWS::Cognito::UserPool", "AWS::EC2::SecurityGroup", "AWS::ApiGateway::RestApi",
+    "AWS::ApiGatewayV2::Api", "AWS::EC2::Instance", "AWS::EC2::VPC", "AWS::EC2::Subnet", "AWS::Route53::HostedZone",
+    "AWS::CloudFront::Distribution", "AWS::KMS::Key", "AWS::EFS::FileSystem", "AWS::EC2::InternetGateway",
+    "AWS::EC2::NatGateway", "AWS::EC2::EIP", "AWS::EC2::RouteTable", "AWS::EC2::LaunchTemplate",
+}
 FILL = {"public": "#d9ead3", "internal": "#cfe2f3", "confidential": "#fff2cc", "restricted": "#f4cccc", None: "#eeeeee"}
 MAX_ANNOTATIONS = 10   # GitHub shows 10 warnings per step; the rest go into one line
 MAX_ROWS = 50          # per report list; the full data is in inventory.json
@@ -95,12 +116,22 @@ def resource_key(r):  # also the DOT node id; asset-register/rollup.py prefixes 
     return f'{r["stack"]}:{r["id"]}'
 
 
+def identifier_from(typ, mapping, keys):
+    if typ in GENERATED_ID_TYPES:
+        return None
+    for k in keys:
+        v = mapping.get(k)
+        if isinstance(v, str) and v:
+            return v
+    return None
+
+
 def record(id_, typ, name, stack, account, region, taggable, tags, required, repo, path=None, line=None,
-           tags_unknown=False):
+           tags_unknown=False, identifier=None):
     tags = {str(k): str(v) for k, v in (tags or {}).items() if v is not None}
     rec = {
         "id": id_, "type": typ, "name": name, "stack": stack, "account": account, "region": region,
-        "taggable": taggable, "tags": tags,
+        "identifier": identifier, "taggable": taggable, "tags": tags,
         "tag_violations": [k for k in required if k not in tags] if taggable and not tags_unknown else [],
         "source": {"repo": repo, "path": path, "line": line},
     }
@@ -173,7 +204,8 @@ def tofu_resources(plan, stack, account, required, repo):
                     break  # an unknown tags_all stays unknown: tags lacks the provider default_tags
             taggable = any(attr in values or attr in after_unknown for attr in TOFU_TAG_ATTRS)
             yield record(r["address"], r["type"], r["name"], stack, account, region_of(r, module.get("address")),
-                         taggable, tags, required, repo, tags_unknown=tags_unknown)
+                         taggable, tags, required, repo, tags_unknown=tags_unknown,
+                         identifier=identifier_from(r["type"], values, TOFU_IDENTIFIER_ATTRS))
         for child in module.get("child_modules", []):
             yield from walk(child)
 
@@ -232,7 +264,8 @@ def load_cdk(root, account, required, repo):
             if not taggable and typ.startswith("AWS::"):
                 untagged_unknown.add(typ)
             yield record(logical_id, typ, logical_id, stack, account, None, taggable, cfn_tags(raw), required, repo,
-                         path=(res.get("Metadata") or {}).get("aws:cdk:path"))
+                         path=(res.get("Metadata") or {}).get("aws:cdk:path"),
+                         identifier=identifier_from(typ, props, CFN_IDENTIFIER_PROPS))
     if untagged_unknown:
         print(f"::notice title={TITLE}::recorded as not taggable (no Tags and not in the taggable list): "
               f"{', '.join(sorted(untagged_unknown))}")
@@ -254,7 +287,8 @@ def load_inventory(root, account, required, repo, kinds):
             yield record(r["id"], r["type"], r["name"], r["stack"], account or r.get("account"), r.get("region"),
                          r.get("taggable", False), r.get("tags"), required, inv.get("repo") or repo,
                          path=(r.get("source") or {}).get("path"), line=(r.get("source") or {}).get("line"),
-                         tags_unknown=r.get("tags_unknown", False))
+                         tags_unknown=r.get("tags_unknown", False),
+                         identifier=r["identifier"] if isinstance(r.get("identifier"), str) else None)
     if not found:
         warn(f"no inventory.json found under {root}")
 

@@ -1,0 +1,152 @@
+# Live-account drift against the org asset register (SecOps plan Step 31
+# Standard, issue #117). Copy to .github/workflows/ in the PRIVATE repo that
+# runs the register roll-up (docs/examples/asset-register-rollup.yml): the
+# report lists account resources, unmanaged resources and owner tags, and it
+# reads the register release that repo publishes. A public repo's issues, run
+# logs, job summaries and artefacts are readable by anyone
+# (docs/asset-inventory.md "Live drift", CONTRIBUTING.md).
+#
+# Before the first run, in that repo:
+#   1. In each AWS account, create the read-only role from
+#      docs/oidc-trust-policies.md ("Asset drift role"), trusting this repo's
+#      default branch only.
+#   2. List each account and its role below, under matrix.include.
+#   3. Replace <SHA> with a sparkgeo/github-actions commit.
+#
+# Weekdays, after the roll-up: per account, queries every taggable resource,
+# compares it with asset-register-latest, keeps the evidence 90 days and opens
+# or updates one tracking issue per account while any list is non-empty. A
+# clean run closes it.
+
+name: Asset Drift
+
+on:
+  schedule:
+    - cron: '17 8 * * 1-5'  # weekdays, 08:17 UTC, after the 06:41 roll-up
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: asset-drift
+  cancel-in-progress: false
+
+jobs:
+  drift:
+    name: Drift ${{ matrix.account }}
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 30  # plugin install plus an all-region tagging query
+    permissions:
+      contents: read   # register release in this repo
+      id-token: write  # OIDC role
+      issues: write    # tracking issue
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - account: '123456789012'
+            role-arn: arn:aws:iam::123456789012:role/github-asset-drift
+    # No harden-runner: it sends egress telemetry to StepSecurity, which the README rules out for private repos.
+    steps:
+      - name: Refuse to run in a public repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          visibility="$(gh api "repos/${REPO}" --jq .visibility)"
+          if [ "${visibility}" != "private" ] && [ "${visibility}" != "internal" ]; then
+            echo "::error title=asset-drift::${REPO} is ${visibility}: run asset drift only in a private repository"
+            exit 1
+          fi
+
+      - name: Download the asset register
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DIR: ${{ runner.temp }}/register
+        run: |
+          set -euo pipefail
+          gh release download asset-register-latest -R "${REPO}" -D "${DIR}" -p assets.json -p SHA256SUMS
+          ( cd "${DIR}" && sha256sum -c --ignore-missing --quiet SHA256SUMS )
+
+      - name: Assume the read-only role
+        uses: sparkgeo/github-actions/.github/actions/aws-oidc-auth@<SHA>
+        with:
+          role-arn: ${{ matrix.role-arn }}
+          aws-region: us-west-2
+
+      - name: Check the role's account
+        env:
+          ACCOUNT: ${{ matrix.account }}
+        run: |
+          set -euo pipefail
+          actual="$(aws sts get-caller-identity --query Account --output text)"
+          if [ "${actual}" != "${ACCOUNT}" ]; then
+            echo "::error title=asset-drift::role is in account ${actual}, matrix says ${ACCOUNT}"
+            exit 1
+          fi
+
+      - name: Query live taggable resources
+        id: live
+        uses: sparkgeo/github-actions/.github/actions/steampipe@<SHA>
+        with:
+          query: select arn, name, region, account_id, tags from aws_tagging_resource
+          output-file: ${{ runner.temp }}/live.json
+
+      - name: Compare with the register
+        id: drift
+        uses: sparkgeo/github-actions/.github/actions/asset-drift@<SHA>
+        with:
+          live-file: ${{ steps.live.outputs.output-file }}
+          register-file: ${{ runner.temp }}/register/assets.json
+          account: ${{ matrix.account }}
+          output-dir: ${{ runner.temp }}/asset-drift
+
+      - name: Keep the evidence
+        if: always() && steps.drift.outcome == 'success'
+        env:
+          LIVE: ${{ steps.live.outputs.output-file }}
+          DIR: ${{ runner.temp }}/asset-drift
+        run: cp "${LIVE}" "${DIR}/live.json"
+
+      - name: Upload audit evidence
+        if: always() && steps.drift.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: asset-drift-${{ matrix.account }}
+          path: ${{ runner.temp }}/asset-drift/
+          retention-days: 90
+
+      - name: Open, update or close the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ACCOUNT: ${{ matrix.account }}
+          UNTAGGED: ${{ steps.drift.outputs.untagged-count }}
+          UNMANAGED: ${{ steps.drift.outputs.unmanaged-count }}
+          ORPHANED: ${{ steps.drift.outputs.orphaned-count }}
+          REPORT: ${{ steps.drift.outputs.report-path }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          TITLE="Asset drift: account ${ACCOUNT}"
+          # Search is fuzzy: confirm the exact title and that this workflow opened it.
+          existing="$(gh issue list -R "${REPO}" --state open --author 'app/github-actions' --search "\"${TITLE}\" in:title" \
+            --json number,title | T="${TITLE}" jq -r '[.[] | select(.title == env.T)][0].number // empty')"
+          if [ "${UNTAGGED}" = "0" ] && [ "${UNMANAGED}" = "0" ] && [ "${ORPHANED}" = "0" ]; then
+            if [ -n "${existing}" ]; then
+              gh issue close "${existing}" -R "${REPO}" --comment "Clean run on $(date -u +%F): no untagged, unmanaged or orphaned resources. ${RUN_URL}"
+            fi
+            exit 0
+          fi
+          {
+            echo "Run of $(date -u +%F): ${RUN_URL}. Full lists: artefact \`asset-drift-${ACCOUNT}\` (\`drift.json\`, the live query). Fixes: docs/asset-inventory.md \"Clearing drift\" in sparkgeo/github-actions."
+            echo
+            cat "${REPORT}"
+          } > "${RUNNER_TEMP}/issue-body.md"
+          if [ -n "${existing}" ]; then
+            gh issue comment "${existing}" -R "${REPO}" --body-file "${RUNNER_TEMP}/issue-body.md"
+          else
+            gh issue create -R "${REPO}" --title "${TITLE}" --body-file "${RUNNER_TEMP}/issue-body.md"
+          fi
