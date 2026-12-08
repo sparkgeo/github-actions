@@ -25,17 +25,54 @@ for f in standard.yml tflint/aws.tflint.hcl tflint/azurerm.tflint.hcl checkov/sp
 done
 [ -f "${POLICIES}/tags.rego" ] || fail "missing ${POLICIES}/tags.rego"
 
+echo "== mirrors: every enforcement point names the same tag keys as standard.yml"
+python3 -I - "${TAGS}" "${ROOT}/docs/examples/cdk" <<'PY' || fail "tag keys drifted from standard.yml"
+import json, re, sys
+tags, cdk = sys.argv[1], sys.argv[2]
+want = set()
+block = False
+for line in open(f"{tags}/standard.yml"):
+    if re.match(r"^\s*required:\s*$", line):
+        block = True
+        continue
+    m = re.match(r"^    ([a-z-]+):\s*$", line)
+    if block and m:
+        want.add(m.group(1))
+    elif block and re.match(r"^ {0,2}\S", line):
+        block = False
+assert len(want) == 4, f"standard.yml required keys: {sorted(want)}"
+mirrors = {}
+for p in ("tflint/aws.tflint.hcl", "tflint/azurerm.tflint.hcl"):
+    m = re.search(r"tags\s*=\s*(\[[^\]]*\])", open(f"{tags}/{p}").read())
+    mirrors[p] = set(json.loads(m.group(1)))
+for p in ("checkov/spk_tag_1.yaml", "checkov/spk_tag_2.yaml"):
+    mirrors[p] = set(re.findall(r'attribute:\s*"[^"]*\.([a-z-]+)"', open(f"{tags}/{p}").read()))
+for p in ("required_tags_aspect.py", "required-tags-aspect.ts"):
+    src = open(f"{cdk}/{p}").read()
+    src = re.search(r"^(?:export const )?REQUIRED\b.*?^\};?$", src, re.M | re.S).group(0)
+    mirrors[p] = set(re.findall(r"^\s*['\"]?([a-z-]+)['\"]?\s*:\s*\{", src, re.M))
+bad = {p: sorted(k) for p, k in mirrors.items() if k != want}
+print("want", sorted(want))
+assert not bad, f"mismatch: {bad}"
+PY
+
+echo "== tag-roots.py: child modules are not roots"
+ROOTS="$(python3 -I "${ROOT}/.github/actions/tflint/tag-roots.py" "${FIX}/terraform/aws-module")"
+[ "${ROOTS}" = "." ] || fail "tag-roots aws-module: got '${ROOTS}', want '.'"
+
 echo "== tflint: aws ruleset, default_tags satisfy the rule"
 tfl() {  # <provider> <fixture>; sets rc, writes $TMP/tflint.log
   local cfg="${TAGS}/tflint/$1.tflint.hcl"
   set +e
-  ( cd "${FIX}/terraform/$2" && "${TFLINT}" --init --config "${cfg}" > /dev/null 2>&1 \
+  ( cd "${FIX}/terraform/$2" && "${TFLINT}" --init --config "${cfg}" \
     && "${TFLINT}" --config "${cfg}" --only "$1_resource_missing_tags" --minimum-failure-severity=notice --format compact ) > "${TMP}/tflint.log" 2>&1
   rc=$?
   set -e
 }
 tfl aws aws-pass
 [ "${rc}" -eq 0 ] || fail "tflint aws-pass rc ${rc}: $(cat "${TMP}/tflint.log")"
+tfl aws aws-module
+[ "${rc}" -eq 0 ] || fail "tflint aws-module (root default_tags) rc ${rc}: $(cat "${TMP}/tflint.log")"
 tfl aws aws-fail
 [ "${rc}" -eq 2 ] || fail "tflint aws-fail rc ${rc}: $(cat "${TMP}/tflint.log")"
 grep -qE 'main.tf:[0-9]+:[0-9]+: Notice - The resource is missing the following tags: "data-class", "environment", "project". \(aws_resource_missing_tags\)' "${TMP}/tflint.log" || fail "tflint aws-fail message: $(cat "${TMP}/tflint.log")"

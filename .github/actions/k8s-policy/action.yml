@@ -152,7 +152,10 @@ runs:
         [ -n "${POLICY_PATH}" ] && ARGS+=(-p "${POLICY_PATH}")
         [ -n "${DATA_PATH}" ] && ARGS+=(-d "${DATA_PATH}")
         # tags.rego stays dormant unless the standard is loaded as data.
-        [ "${REQUIRE_TAGS}" = "true" ] && ARGS+=(-d "${TAGS_STANDARD}")
+        if [ "${REQUIRE_TAGS}" = "true" ]; then
+          [ -f "${TAGS_STANDARD}" ] || { echo "::error title=k8s-policy::tagging standard ${TAGS_STANDARD} not found; the checkout of this repo must include policies/tags (or set require-tags: false)"; exit 1; }
+          ARGS+=(-d "${TAGS_STANDARD}")
+        fi
         mapfile -t TARGETS < <(find "${RENDER_DIR}" \( -name helm.yaml -o -name kustomize.yaml \) -print | sort)
         # No targets writes an empty result; gate.sh fails on it, so a wrong
         # charts-dir/kustomize-dir cannot pass without checking anything.

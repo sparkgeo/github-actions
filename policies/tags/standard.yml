@@ -1,7 +1,8 @@
 # Sparkgeo resource tagging standard (SecOps plan Step 31, issue #114).
-# Single source for every enforcement point: tflint (policies/tags/tflint),
-# checkov (policies/tags/checkov), conftest (k8s-policy bundle, tags.rego)
-# and the CDK aspect (docs/examples/cdk). See docs/tagging-standard.md.
+# Source of truth: conftest (k8s-policy bundle, tags.rego) reads this file;
+# tflint (policies/tags/tflint), checkov (policies/tags/checkov) and the CDK
+# aspect (docs/examples/cdk) mirror it, and tests/tagging/run.sh fails when a
+# mirror's required keys differ. See docs/tagging-standard.md.
 tags:
   # conftest only enforces the tags policy when this file is loaded as data.
   enforce: true

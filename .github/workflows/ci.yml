@@ -233,6 +233,30 @@ jobs:
       skip-checks: CKV_AWS_7,CKV2_AWS_64,CKV2_AWS_68,CKV_AZURE_40,CKV_AZURE_112,CKV2_GCP_24,CKV2_GCP_33
       sarif-upload: false
 
+  # The reusable tagging gates as a consumer calls them: actions-ref checkout
+  # (sparse for k8s-policy) must include policies/tags. The Tagging job only
+  # runs the composites from a full checkout, so it cannot catch a missing path.
+  lint-iac-workflow:
+    name: Lint IaC workflow (tagged fixture)
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/lint-iac.yml
+    with:
+      actions-ref: ${{ github.event.pull_request.head.sha }}
+      directory: tests/tagging/fixtures/terraform/aws-pass
+
+  k8s-policy-workflow:
+    name: K8s Policy workflow (tagged fixture)
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/k8s-policy.yml
+    with:
+      actions-ref: ${{ github.event.pull_request.head.sha }}
+      charts-dir: ""
+      kustomize-dir: tests/tagging/fixtures/manifests/tagged
+
   # Validate Helm/Kustomize with kubeconform against a one-template fixture
   # chart and overlay, so kubeconform, helm and kustomize all run on each
   # architecture.
@@ -940,7 +964,6 @@ jobs:
           CONFTEST_VERSION: "0.71.1"
           CHECKOV_VERSION: "3.3.25"
           CHECKOV_SHA256: "d76cd26e0eb642be12f60751ee627be3bab6c81e7add30dee018a03c0c1941e2"
-          CDK_VERSION: "2.273.0"
         run: |
           set -euo pipefail
           TMP="$(mktemp -d)"
@@ -962,7 +985,7 @@ jobs:
           echo "${CHECKOV_SHA256}  ${TMP}/checkov.zip" | sha256sum -c -
           unzip -j -q "${TMP}/checkov.zip" -d "${TMP}/bin"
           install "${TMP}/bin/checkov" "${RUNNER_TEMP}/checkov"
-          python3 -m pip install --quiet --user "aws-cdk-lib==${CDK_VERSION}"
+          python3 -m pip install --quiet --user --require-hashes -r tests/tagging/cdk/requirements.txt
 
       - name: Enforcement point fixtures
         env:
@@ -977,6 +1000,26 @@ jobs:
         with:
           directory: tests/tagging/fixtures/terraform/aws-pass
 
+      - name: tflint composite, child module inherits root default_tags
+        uses: ./.github/actions/tflint
+        with:
+          directory: tests/tagging/fixtures/terraform/aws-module
+
+      # The next three prove the untagged failure comes from the tag pass:
+      # without it the fixture is clean, and at critical the tag miss is only
+      # reported (exit 1, "tflint could not run", would still fail).
+      - name: tflint composite, untagged fixture passes with require-tags false
+        uses: ./.github/actions/tflint
+        with:
+          directory: tests/tagging/fixtures/terraform/aws-fail
+          require-tags: "false"
+
+      - name: tflint composite, untagged fixture only reported at critical
+        uses: ./.github/actions/tflint
+        with:
+          directory: tests/tagging/fixtures/terraform/aws-fail
+          fail-on-severity: critical
+
       - name: tflint composite, untagged fixture fails
         id: tflint-fail
         continue-on-error: true
@@ -984,11 +1027,26 @@ jobs:
         with:
           directory: tests/tagging/fixtures/terraform/aws-fail
 
+      - name: tflint composite, unsupported tags-provider fails
+        id: tflint-provider
+        continue-on-error: true
+        uses: ./.github/actions/tflint
+        with:
+          directory: tests/tagging/fixtures/terraform/aws-pass
+          tags-provider: google
+
       - name: k8s-policy composite, tagged fixture passes
         uses: ./.github/actions/k8s-policy
         with:
           charts-dir: ""
           kustomize-dir: tests/tagging/fixtures/manifests/tagged
+
+      - name: k8s-policy composite, untagged fixture passes with require-tags false
+        uses: ./.github/actions/k8s-policy
+        with:
+          charts-dir: ""
+          kustomize-dir: tests/tagging/fixtures/manifests/untagged
+          require-tags: "false"
 
       - name: k8s-policy composite, untagged fixture fails
         id: k8s-fail
@@ -1001,9 +1059,11 @@ jobs:
       - name: Untagged fixtures must have failed
         env:
           TFLINT_OUTCOME: ${{ steps.tflint-fail.outcome }}
+          PROVIDER_OUTCOME: ${{ steps.tflint-provider.outcome }}
           K8S_OUTCOME: ${{ steps.k8s-fail.outcome }}
         run: |
           [ "${TFLINT_OUTCOME}" = "failure" ] || { echo "::error title=tagging::tflint composite passed the untagged fixture"; exit 1; }
+          [ "${PROVIDER_OUTCOME}" = "failure" ] || { echo "::error title=tagging::tflint composite accepted tags-provider google"; exit 1; }
           [ "${K8S_OUTCOME}" = "failure" ] || { echo "::error title=tagging::k8s-policy composite passed the untagged fixture"; exit 1; }
 
   # Cost gate (#91) and the infracost composite (#89): gate.py and the config

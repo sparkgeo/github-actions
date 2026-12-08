@@ -90,7 +90,10 @@ jobs:
           repository: sparkgeo/github-actions
           ref: ${{ inputs.actions-ref }}
           path: .sparkgeo-github-actions
-          sparse-checkout: .github/actions
+          # policies/tags holds the tagging standard that require-tags loads.
+          sparse-checkout: |
+            .github/actions
+            policies/tags
           persist-credentials: false
 
       - id: policy

@@ -71,7 +71,7 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | Node Test Coverage Gate | [`node-test`](.github/actions/node-test/action.yml) | Runs vitest or jest (auto-detected from package.json) under coverage; fails on test failures or line coverage below the threshold. Inline annotations for failed tests, counts and coverage in the step summary, JUnit + cobertura XML kept as an artifact. Detects pnpm / yarn / npm from the lockfile and caches on it. Outputs `tests-total`, `tests-failed`, `tests-skipped`, `coverage-percent` | `working-directory` (default: `.`), `node-version` (default: `""` — `.nvmrc`, then `.node-version`, then `22`), `coverage-threshold` (default: `80`; `0` disables), `extra-args` (default: `""`), `install-command` (default: `""`), `test-command` (default: `""`), `pnpm-version` (default: `""`), `artifact-name` (default: `node-test-results`) |
 | Go Test Coverage Gate | [`go-test`](.github/actions/go-test/action.yml) | Runs `go test -race -json -covermode=atomic -coverprofile`; fails on test failures or statement coverage below the threshold. Inline annotations at the failing `_test.go:N` line, counts and coverage in the step summary, JUnit (converted from the JSON stream) + coverprofile kept as an artifact. Module/build cache keyed on `go.sum` | `working-directory` (default: `.`), `go-version` (default: `""` — `go.mod`), `coverage-threshold` (default: `80`; `0` disables), `packages` (default: `./...`), `extra-args` (default: `""`), `race` (default: `true`), `artifact-name` (default: `go-test-results`) |
 | Playwright E2E | [`playwright`](.github/actions/playwright/action.yml) | Runs `playwright test` with the `github`, `junit` and `blob` reporters: annotations per failure, counts in the summary and as outputs, HTML report, traces and videos uploaded on failure. Node and package manager from the lockfile; browsers cached on the installed `@playwright/test` version | `working-directory` (default: `.`), `target-url` (`BASE_URL`), `project`, `browsers` (default: `chromium`), `shard-index`/`shard-total`, `extra-args`, `node-version`, `install-command`, `pnpm-version`, `artifact-name` (default: `playwright`). Outputs: `tests-total`, `tests-failed`, `tests-skipped`, `playwright-version`, `out` |
-| K8s Policy | [`k8s-policy`](.github/actions/k8s-policy/action.yml) | Renders Helm charts / Kustomize overlays and evaluates them with conftest against the bundled org policy set ([`policies/`](.github/actions/k8s-policy/policies)); error annotations + job summary per violation. Installs a checksum-verified conftest binary | `version` (default: `0.71.1`), `charts-dir` (default: `charts`), `kustomize-dir` (default: `""`), `policy-path` (default: `""`), `data-path` (default: `""`), `fail-on-severity` (default: `high`). Outputs `deny-count`, `warn-count`. x64 and arm64, `require-tags` (default: `true`) |
+| K8s Policy | [`k8s-policy`](.github/actions/k8s-policy/action.yml) | Renders Helm charts / Kustomize overlays and evaluates them with conftest against the bundled org policy set ([`policies/`](.github/actions/k8s-policy/policies)); error annotations + job summary per violation. Installs a checksum-verified conftest binary | `version` (default: `0.71.1`), `charts-dir` (default: `charts`), `kustomize-dir` (default: `""`), `policy-path` (default: `""`), `data-path` (default: `""`), `fail-on-severity` (default: `high`), `require-tags` (default: `true`). Outputs `deny-count`, `warn-count`. x64 and arm64 |
 | Infracost | [`infracost`](.github/actions/infracost/action.yml) | Checksum-verified Infracost with `breakdown`, `diff` (plus the `gate.py` threshold gate) and `comment` modes over per-stack plan JSON; `plan.sh` and `mkconfig.sh` next to it produce the plans and the config file | `mode` (required), `api-key`, `stacks-file`, `plans-dir`, `usage-file`, `compare-to`, `out-file`, `max-monthly-increase` (default: `0`), `max-percent-increase` (default: `0`), `pull-request`, `github-token`, `version` (default: `0.10.46`) |
 | Verification Map | [`verify-map`](.github/actions/verify-map/action.yml) | Validates `verify.yml` with jsonschema, maps the changed files, checks the PR body table, writes `verify-map.json` | `map-path` (default: `verify.yml`), `high-risk-globs`, `changed-list`, `pr-body-path`, `require-table` (default: `false`), `strict-high-risk` (default: `false`), `output-path` |
 | Threat Feeds | [`threat-feeds`](.github/actions/threat-feeds/action.yml) | Downloads the daily threat-intelligence snapshot from this repo's releases, checks each file against `SHA256SUMS` and the envelope `schema_version`, warns when stale, caches per snapshot; exposes `feeds-dir` with one JSON per feed. GitHub is the only egress | `feeds` (default: `kev,epss,feodo`), `ref` (default: `latest`), `repository` (default: `sparkgeo/github-actions`), `token` (default: `github.token`), `max-age-days` (default: `3`) |
@@ -535,6 +535,29 @@ k8s_policy:
 The bundle is versioned with this repo: `actions-ref` selects both the composite and the policies, so a consumer pinned to a SHA never picks up a new rule unnoticed. If the rules later need to be applied in-cluster (Gatekeeper/Kyverno) or by other tooling, extract `policies/` to its own repo and keep the same package layout.
 
 Findings are emitted as job-level error annotations naming the chart/overlay and the `Kind/name container <name>` — rendered manifests have no source-line mapping, so inline annotations aren't possible.
+
+### Tagging standard
+
+Every cloud resource and Kubernetes workload carries four tags or labels: `owner`, `project`, `environment` and `data-class` (SecOps plan Step 31, issue #114). The standard lives in [`policies/tags/standard.yml`](policies/tags/standard.yml) and is explained in [`docs/tagging-standard.md`](docs/tagging-standard.md); `tags.rego` reads that file; the other enforcement points mirror it, and `tests/tagging/run.sh` fails when a mirror's tag keys drift from it.
+
+| Stack | Enforcement | Switch |
+|---|---|---|
+| Terraform / OpenTofu on AWS or Azure | `tflint` composite second pass with [`policies/tags/tflint/`](policies/tags/tflint) (`aws_resource_missing_tags`, `azurerm_resource_missing_tags`), run on root modules only so child modules inherit the root's AWS provider `default_tags`; checks key presence, not values; a missing tag counts as `high`, so `fail-on-severity: critical` or `none` reports without failing | `require-tags` (default `true`), `tags-provider` (default `aws`; `azurerm` for Azure, one provider per call) on the composite and `lint-iac.yml` |
+| Terraform / OpenTofu providers | checkov custom policies [`policies/tags/checkov/`](policies/tags/checkov): `SPK_TAG_1` AWS `default_tags`, `SPK_TAG_2` Google `default_labels` must declare the four keys | Run directly with `checkov --external-checks-dir policies/tags/checkov`; no reusable workflow loads these policies yet |
+| Helm / Kustomize | `tags.rego` in the k8s-policy bundle: required labels with enum and pattern checks on every workload kind and `Namespace` | `require-tags` (default `true`) on the composite and `k8s-policy.yml` |
+| AWS CDK | [`docs/examples/cdk/required_tags_aspect.py`](docs/examples/cdk/required_tags_aspect.py) and [`required-tags-aspect.ts`](docs/examples/cdk/required-tags-aspect.ts): an aspect that fails synth on a missing key or a value outside the enum | `RequiredTagsAspect.apply(stack)` in the app (`dr-check-cdk.yml` wiring follows #94) |
+
+Kubernetes label values cannot contain `@`, so an email owner is written `bob_at_sparkgeo.com` in labels (`label_pattern` in the standard). GCP has no tflint label rule; the checkov policy covers `google` providers. Values that are variables or tokens are not validated at lint time.
+
+```bash
+# Terraform, tagging pass only (run in each root module)
+tflint --init --config policies/tags/tflint/aws.tflint.hcl
+tflint --config policies/tags/tflint/aws.tflint.hcl --only aws_resource_missing_tags --minimum-failure-severity=notice
+# Provider default tags
+checkov -d . --framework terraform --external-checks-dir policies/tags/checkov -c SPK_TAG_1,SPK_TAG_2
+# Rendered manifests
+helm template release charts/my-chart | conftest test --all-namespaces -p .github/actions/k8s-policy/policies -d policies/tags/standard.yml -
+```
 
 ### DR Check (checkov policy pack)
 
@@ -1052,27 +1075,6 @@ jobs:
 python3 -I .github/actions/dependency-reputation/reputation.py \
   --base-sha "$(git merge-base origin/main HEAD)" --min-scorecard 5 \
   --cache-dir /tmp/deps-dev-cache --output findings.json --report report.md
-### Tagging standard
-
-Every cloud resource and Kubernetes workload carries four tags or labels: `owner`, `project`, `environment` and `data-class` (SecOps plan Step 31, issue #114). The standard lives in [`policies/tags/standard.yml`](policies/tags/standard.yml) and is explained in [`docs/tagging-standard.md`](docs/tagging-standard.md); the enforcement points below all read from that one file or mirror it.
-
-| Stack | Enforcement | Switch |
-|---|---|---|
-| Terraform / OpenTofu on AWS or Azure | `tflint` composite second pass with [`policies/tags/tflint/`](policies/tags/tflint) (`aws_resource_missing_tags`, `azurerm_resource_missing_tags`); AWS provider `default_tags` satisfy it | `require-tags` (default `true`), `tags-provider` (`aws` or `azurerm`) on the composite and `lint-iac.yml` |
-| Terraform / OpenTofu providers | checkov custom policies [`policies/tags/checkov/`](policies/tags/checkov): `SPK_TAG_1` AWS `default_tags`, `SPK_TAG_2` Google `default_labels` must declare the four keys | `checkov --external-checks-dir policies/tags/checkov` (wired into `iac-scan.yml` once #6 merges) |
-| Helm / Kustomize | `tags.rego` in the k8s-policy bundle: required labels with enum and pattern checks on every workload kind and `Namespace` | `require-tags` (default `true`) on the composite and `k8s-policy.yml` |
-| AWS CDK | [`docs/examples/cdk/required_tags_aspect.py`](docs/examples/cdk/required_tags_aspect.py) and [`required-tags-aspect.ts`](docs/examples/cdk/required-tags-aspect.ts): an aspect that fails synth on a missing key or a value outside the enum | `RequiredTagsAspect.apply(stack)` in the app (`dr-check-cdk.yml` wiring follows #94) |
-
-Kubernetes label values cannot contain `@`, so an email owner is written `bob_at_sparkgeo.com` in labels (`label_pattern` in the standard). GCP has no tflint label rule; the checkov policy covers `google` providers. Values that are variables or tokens are not validated at lint time.
-
-```bash
-# Terraform, tagging pass only
-tflint --init --config policies/tags/tflint/aws.tflint.hcl
-tflint --recursive --config policies/tags/tflint/aws.tflint.hcl --only aws_resource_missing_tags --minimum-failure-severity=notice
-# Provider default tags
-checkov -d . --framework terraform --external-checks-dir policies/tags/checkov -c SPK_TAG_1,SPK_TAG_2
-# Rendered manifests
-conftest test --all-namespaces -p .github/actions/k8s-policy/policies -d policies/tags/standard.yml <(helm template release charts/my-chart)
 ```
 
 ## Consuming repo CI setup
