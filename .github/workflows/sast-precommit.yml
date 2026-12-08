@@ -1,0 +1,106 @@
+name: SAST Pre-commit
+
+# Reusable PR gate mirroring the semgrep pre-commit hook, so PRs from
+# contributors without the local hook are still checked. Fast pattern-based
+# SAST for application source in any language; the deep data-flow scan is
+# sast-scan.yml (CodeQL, #19). Findings appear as inline PR annotations and
+# as SARIF in the Security tab; the job blocks per fail-on-severity.
+#
+# Deliberately does NOT use step-security/harden-runner: this workflow runs in
+# the caller's context and may be consumed by private repos where third-party
+# CI telemetry is not acceptable. See docs/approved-actions.md.
+
+on:
+  workflow_call:
+    inputs:
+      config:
+        description: 'semgrep config: registry pack(s) such as p/default or p/owasp-top-ten, auto, or a local rules path; several separated by commas or newlines'
+        default: 'p/default'
+        type: string
+      directory:
+        description: 'Directory to scan'
+        default: '.'
+        type: string
+      fail-on-severity:
+        description: 'Lowest severity that fails the build: critical, high, medium, low, or none (moderate = medium)'
+        default: 'high'
+        type: string
+      exclude:
+        description: 'Glob patterns to skip, separated by commas or newlines (in addition to .semgrepignore)'
+        default: ''
+        type: string
+      sarif-upload:
+        description: 'Upload SARIF results to the GitHub Security tab. The calling job must grant security-events: write; set false with contents: read only'
+        default: true
+        type: boolean
+      sarif-category:
+        description: 'SARIF category; give each call its own when one workflow runs this more than once'
+        default: 'semgrep'
+        type: string
+      actions-ref:
+        description: >-
+          Ref or commit SHA of sparkgeo/github-actions to load the semgrep
+          composite from. Pin this to the SAME SHA you pinned
+          sast-precommit.yml to, so the whole workflow is immutable (#282).
+        default: 'main'
+        type: string
+      runs-on:
+        description: >-
+          Runner label. Default: Blacksmith x64. Use ubuntu-latest in repos
+          without the Blacksmith GitHub App (otherwise the job waits for a
+          runner until GitHub cancels it).
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+    outputs:
+      max-severity:
+        description: 'Highest severity found: high, medium, low, or none'
+        value: ${{ jobs.semgrep.outputs.max-severity }}
+      error-count:
+        description: 'Findings at high or critical (ERROR, HIGH, CRITICAL)'
+        value: ${{ jobs.semgrep.outputs.error-count }}
+      critical-count:
+        description: 'CRITICAL findings'
+        value: ${{ jobs.semgrep.outputs.critical-count }}
+
+# No permissions block: a reusable workflow inherits the caller job's granted
+# permissions. The caller grants `contents: read` (always) and adds
+# `security-events: write` only when it wants SARIF upload. See README.
+
+jobs:
+  semgrep:
+    name: Semgrep
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 15
+    outputs:
+      max-severity: ${{ steps.semgrep.outputs.max-severity }}
+      error-count: ${{ steps.semgrep.outputs.error-count }}
+      critical-count: ${{ steps.semgrep.outputs.critical-count }}
+    steps:
+      - name: Checkout repository under test
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+          dissociate: true
+
+      # Load the composite action at actions-ref into a fixed path, then invoke
+      # it locally. Immutable only when the caller pins actions-ref to a SHA;
+      # the default main floats (#282). Sparse: only the composite, so this
+      # repo's deliberately insecure fixtures never sit in the caller's tree.
+      - name: Checkout semgrep composite action
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: .github/actions/semgrep
+          persist-credentials: false
+
+      - id: semgrep
+        uses: ./.sparkgeo-github-actions/.github/actions/semgrep
+        with:
+          config: ${{ inputs.config }}
+          directory: ${{ inputs.directory }}
+          fail-on-severity: ${{ inputs.fail-on-severity }}
+          exclude: ${{ inputs.exclude }}
+          sarif-upload: ${{ inputs.sarif-upload }}
+          sarif-category: ${{ inputs.sarif-category }}

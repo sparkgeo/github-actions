@@ -1,0 +1,32 @@
+{
+  "version": "1.179.0",
+  "results": [
+    {
+      "check_id": "python.lang.security.deserialization.pickle.avoid-pickle",
+      "path": "evil\r::notice title=forged::x,y.py",
+      "start": {
+        "line": 16,
+        "col": 12
+      },
+      "end": {
+        "line": 16
+      },
+      "extra": {
+        "severity": "WARNING",
+        "message": "msg\r::error title=pwned::injected 100%",
+        "metadata": {
+          "category": "security",
+          "cwe": [
+            "CWE-502: Deserialization of Untrusted Data"
+          ]
+        }
+      }
+    }
+  ],
+  "errors": [],
+  "paths": {
+    "scanned": [
+      "tests/sast-precommit/fixtures/insecure/app.py"
+    ]
+  }
+}

@@ -39,6 +39,7 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | Dependency Scan (App) | [`dep-scan-app.yml`](.github/workflows/dep-scan-app.yml) | `workflow_call` | Reusable osv-scanner gate — scans all lockfiles against the OSV database; blocks on `fail-on-severity` and, with `fail-on-malicious` (default `true`), on any `MAL-*` advisory; SARIF to Security tab; `runs-on` defaults to Blacksmith x64 (#5) |
 | SBOM Generate | [`sbom-generate.yml`](.github/workflows/sbom-generate.yml) | `workflow_call` | Reusable syft build step — generates CycloneDX and SPDX SBOMs, uploads them as a workflow artefact, attaches them to the GitHub release on `release` events; `runs-on` defaults to Blacksmith x64 (#62) |
 | SBOM Scan | [`sbom-scan.yml`](.github/workflows/sbom-scan.yml) | `workflow_call` | Reusable grype gate — downloads the SBOM artefact, matches it against the vulnerability database, blocks at or above `fail-on-severity` via the shared severity gate, uploads SARIF to the Security tab; `runs-on` defaults to Blacksmith x64 (#63) |
+| SAST Pre-commit | [`sast-precommit.yml`](.github/workflows/sast-precommit.yml) | `workflow_call` | Reusable semgrep gate — fast pattern-based SAST for any language via registry packs; inline PR annotations; SARIF to Security tab; blocks on `fail-on-severity`. Outputs `max-severity`, `error-count`. `runs-on` defaults to Blacksmith x64 (use `ubuntu-latest` without the Blacksmith app); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
 | VEX | [`vex.yml`](.github/workflows/vex.yml) | `workflow_call` | Reusable VEX publisher: checks the reviewed OpenVEX statements under `vex/`, merges them into `vex.openvex.json`, writes a CycloneDX VEX copy for Dependency-Track, uploads both as an artefact and attaches them to the release beside the SBOM; `sbom-scan.yml` takes the artefact as `vex-artifact` (#232) |
 | Build Provenance | [`build-provenance.yml`](.github/workflows/build-provenance.yml) | `workflow_call` | Reusable release step (#64) — signed SLSA build provenance (Build L2) for release files or an image digest via GitHub artifact attestations, plus an optional SBOM attestation; verified at deploy with `gh attestation verify` |
 | Test (Python) | [`test-python.yml`](.github/workflows/test-python.yml) | `workflow_call` | Reusable pytest gate — fails on failed tests or line coverage below the threshold; defines the per-runtime test contract. See [Test (Python)](#test-python) |
@@ -84,6 +85,7 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | Playwright E2E | [`playwright`](.github/actions/playwright/action.yml) | Runs `playwright test` with the `github`, `junit` and `blob` reporters: annotations per failure, counts in the summary and as outputs, HTML report, traces and videos uploaded on failure. Node and package manager from the lockfile; browsers cached on the installed `@playwright/test` version | `working-directory` (default: `.`), `target-url` (`BASE_URL`), `project`, `browsers` (default: `chromium`), `shard-index`/`shard-total`, `extra-args`, `node-version`, `install-command`, `pnpm-version`, `artifact-name` (default: `playwright`). Outputs: `tests-total`, `tests-failed`, `tests-skipped`, `playwright-version`, `out` |
 | K8s Policy | [`k8s-policy`](.github/actions/k8s-policy/action.yml) | Renders Helm charts / Kustomize overlays and evaluates them with conftest against the bundled org policy set ([`policies/`](.github/actions/k8s-policy/policies)); error annotations + job summary per violation. Installs a checksum-verified conftest binary | `version` (default: `0.71.1`), `charts-dir` (default: `charts`), `kustomize-dir` (default: `""`), `policy-path` (default: `""`), `data-path` (default: `""`), `fail-on-severity` (default: `high`), `require-tags` (default: `true`). Outputs `deny-count`, `warn-count`. x64 and arm64 |
 | Hadolint | [`hadolint`](.github/actions/hadolint/action.yml) | Dockerfile lint (hadolint rules, CIS practices, shellcheck on `RUN`) plus a digest-pin check on every `FROM`; annotations + SARIF; gate per `fail-on-severity`. Installs hadolint checked against a SHA-256 recorded in the action (Linux x64 or arm64). `sarif-upload` needs `security-events: write` on the job; set it to `false` without that | `version` (default: `2.15.1`), `version-sha256` (needed for a non-default version), `dockerfile-pattern` (default: `**/Dockerfile*,**/*.dockerfile`), `fail-on-severity` (default: `high`), `ignore-rules` (default: `""`), `require-digest-pin` (default: `true`), `sarif-upload` (default: `true`) |
+| Semgrep | [`semgrep`](.github/actions/semgrep/action.yml) | Pattern-based SAST (semgrep registry packs or local rules); inline annotations, step-summary counts, SARIF; gate per `fail-on-severity`. Installed from PyPI with `--require-hashes` against a committed lock file | `config` (default: `p/default`), `directory` (default: `.`), `fail-on-severity` (default: `high`), `exclude` (default: `""`), `python-version` (default: `3.12`), `sarif-upload` (default: `true`), `sarif-category` (default: `semgrep`); outputs `max-severity`, `error-count`, `critical-count` |
 | Infracost | [`infracost`](.github/actions/infracost/action.yml) | Checksum-verified Infracost with `breakdown`, `diff` (plus the `gate.py` threshold gate) and `comment` modes over per-stack plan JSON; `plan.sh` and `mkconfig.sh` next to it produce the plans and the config file | `mode` (required), `api-key`, `stacks-file`, `plans-dir`, `usage-file`, `compare-to`, `out-file`, `max-monthly-increase` (default: `0`), `max-percent-increase` (default: `0`), `pull-request`, `github-token`, `version` (default: `0.10.46`) |
 | Verification Map | [`verify-map`](.github/actions/verify-map/action.yml) | Validates `verify.yml` with jsonschema, maps the changed files, checks the PR body table, writes `verify-map.json` | `map-path` (default: `verify.yml`), `high-risk-globs`, `changed-list`, `pr-body-path`, `require-table` (default: `false`), `strict-high-risk` (default: `false`), `output-path` |
 | Threat Feeds | [`threat-feeds`](.github/actions/threat-feeds/action.yml) | Downloads the daily threat-intelligence snapshot from this repo's releases, checks each file against `SHA256SUMS` and the envelope `schema_version`, warns when stale, caches per snapshot; exposes `feeds-dir` with one JSON per feed. GitHub is the only egress | `feeds` (default: `kev,epss,feodo`), `ref` (default: `latest`), `repository` (default: `sparkgeo/github-actions`), `token` (default: `github.token`), `max-age-days` (default: `3`) |
@@ -698,6 +700,46 @@ k8s_policy:
 The bundle is versioned with this repo: `actions-ref` selects both the composite and the policies, so a consumer pinned to a SHA never picks up a new rule unnoticed. If the rules later need to be applied in-cluster (Gatekeeper/Kyverno) or by other tooling, extract `policies/` to its own repo and keep the same package layout.
 
 Findings are emitted as job-level error annotations naming the chart/overlay and the `Kind/name container <name>` — rendered manifests have no source-line mapping, so inline annotations aren't possible.
+
+### SAST Pre-commit (semgrep)
+
+The fast SAST tier. [semgrep](https://semgrep.dev) matches code against rule packs in seconds: the same rules run as a pre-commit hook on the developer machine and in CI so a PR from someone without the hook is still gated. The deep data-flow tier is CodeQL (`sast-scan.yml`, #19).
+
+```yaml
+# .github/workflows/sast.yml  (in each consuming repo)
+name: SAST
+on: [pull_request]
+jobs:
+  semgrep:
+    uses: sparkgeo/github-actions/.github/workflows/sast-precommit.yml@<SHA>
+    permissions:
+      contents: read
+      security-events: write   # required for SARIF upload
+      # actions: read          # private repos: upload-sarif reads the workflow run
+    with:
+      actions-ref: <SHA>
+      config: p/default        # or p/python, p/owasp-top-ten, a local rules path, comma-separated
+      fail-on-severity: high   # semgrep ERROR; 'medium' adds WARNING
+```
+
+**Rule packs.** `p/default` auto-selects by language and is the default. Targeted packs: `p/python`, `p/javascript`, `p/typescript`, `p/golang`, `p/java`, `p/django`, `p/flask`, `p/react`, `p/owasp-top-ten`. Registry packs are fetched from `semgrep.dev` at scan time (metrics and the version check are off); a path to local rules works offline. `auto` logs the project URL with the registry; prefer a named pack.
+
+**Severity.** semgrep rules use the legacy levels (ERROR, WARNING, INFO) or the newer ones (CRITICAL, HIGH, MEDIUM, LOW). `critical` blocks on CRITICAL, `high` (default) also on ERROR and HIGH, `medium` also on WARNING and MEDIUM, `low` also on INFO and LOW; `none` reports only. INVENTORY and EXPERIMENT results are not findings. A scan that covers no files fails unless the threshold is `none`, so an over-broad `exclude` or `.semgrepignore` cannot pass the gate silently: put `.semgrepignore` under CODEOWNERS, since a PR can edit it. Registry packs are not pinned, so rule content can change between runs; vendor the rules and pass a local path for a reproducible gate.
+
+**Ignoring.** Semgrep's built-in ignore list skips `tests/`, `vendor/`, `node_modules/`, minified files and more. A `.semgrepignore` at the repo root replaces those defaults, so start it with `:include .gitignore`. Inline: append `# nosemgrep: <rule-id>` to the line with a reason in a comment.
+
+**Pre-commit hook.** Same tool and pack locally:
+
+```yaml
+repos:
+  - repo: https://github.com/semgrep/pre-commit
+    rev: v1.188.0
+    hooks:
+      - id: semgrep
+        args: [--config, p/default, --error, --metrics, "off", --skip-unknown-extensions]
+```
+
+**Install.** semgrep publishes no standalone binary, so the composite installs from PyPI with `pip install --require-hashes --no-deps` against `.github/actions/semgrep/requirements.txt`, a complete hash-locked set of semgrep and its dependencies. The lock overrides semgrep's `mcp==1.29.0` pin with a patched mcp; the header of the file gives the `uv pip compile` command to regenerate it. Bumps come from the central Renovate runner (#86).
 
 ### Tagging standard
 

@@ -1,0 +1,32 @@
+{
+  "version": "1.179.0",
+  "results": [
+    {
+      "check_id": "python.lang.security.deserialization.pickle.avoid-pickle",
+      "path": "tests/sast-precommit/fixtures/insecure/app.py",
+      "start": {
+        "line": 16,
+        "col": 12
+      },
+      "end": {
+        "line": 16
+      },
+      "extra": {
+        "severity": "WARNING",
+        "message": "Avoid using `pickle`, which is known to lead to code execution vulnerabilities. When unpickling, the serialized data could be manipulated to run arbitrary code. Instead, consider serializing the relevant data as JSON or a similar text-based serialization format.",
+        "metadata": {
+          "category": "security",
+          "cwe": [
+            "CWE-502: Deserialization of Untrusted Data"
+          ]
+        }
+      }
+    }
+  ],
+  "errors": [],
+  "paths": {
+    "scanned": [
+      "tests/sast-precommit/fixtures/insecure/app.py"
+    ]
+  }
+}
