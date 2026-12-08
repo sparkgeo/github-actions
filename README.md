@@ -23,6 +23,7 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | Secrets Pre-commit | [`secrets-precommit.yml`](.github/workflows/secrets-precommit.yml) | `workflow_call` | Reusable Gitleaks gate — call from a consuming repo's PR workflow to block secrets in CI |
 | Secrets PR Scan | [`secrets-scan.yml`](.github/workflows/secrets-scan.yml) | `workflow_call` | Reusable TruffleHog gate — verifies matched credentials are live; hard-blocks on verified secrets; uploads SARIF to the Security tab |
 | Lint Pre-commit | [`lint-precommit.yml`](.github/workflows/lint-precommit.yml) | `workflow_call` | Reusable gate that runs the consuming repo's `.pre-commit-config.yaml` hooks in CI; language-agnostic; shared across app/IaC/Helm lint stages |
+| Dependency Scan (Go) | [`dep-scan-go.yml`](.github/workflows/dep-scan-go.yml) | `workflow_call` | Reusable govulncheck gate for Go modules: fails only on advisories whose vulnerable function the code calls; imported-not-called and module-only advisories are informational one SLA row down; govulncheck SARIF to the Security tab (#180). Inputs `runs-on` (default Blacksmith 2 vCPU), `timeout-minutes` (default 20), `actions-ref` (default `main`, #282) |
 | Lint App | [`lint-app.yml`](.github/workflows/lint-app.yml) | `workflow_call` | Reusable MegaLinter gate — auto-detects all languages, blocks on any linter error, uploads SARIF to the Security tab |
 | Lint IaC | [`lint-iac.yml`](.github/workflows/lint-iac.yml) | `workflow_call` | Reusable tflint gate — recursive Terraform/OpenTofu lint, provider-agnostic via `.tflint.hcl`, inline PR annotations, plugin caching; enforces the [tagging standard](#tagging-standard) with `require-tags` |
 | License Scan | [`license-scan.yml`](.github/workflows/license-scan.yml) | `workflow_call` | Reusable licence gate — dependency review with the allowlist from [`docs/license-policy.md`](docs/license-policy.md); `allow-with-notice` adds the weak-copyleft class; blocks on vulnerable additions by `fail-on-severity`; `runs-on` defaults to Blacksmith x64 (#69) |
@@ -114,6 +115,7 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | Kani | [`kani`](.github/actions/kani/action.yml) | Detects `kani::proof` in tracked `.rs` files, installs `kani-verifier` pinned, runs `cargo kani` per crate | `working-directory` (default: `.`), `kani-version` (default: `0.68.0`), `output-dir`, `gate` (default: `true`) |
 | Cosign Sign / Verify | [`cosign`](.github/actions/cosign/action.yml) | Signs (`mode: sign`) or verifies (`mode: verify`) a container image digest with Sigstore keyless signing; rejects tag references. Installs cosign checked against a recorded sha256 (x64 only) | `version` (default: `3.1.6`), `version-sha256` (change with `version`), `mode` (required), `image` (required, digest reference), `certificate-identity-regexp` (default: `""`), `certificate-oidc-issuer` (default: `https://token.actions.githubusercontent.com`), `certificate-github-workflow-repository` (required for verify), `certificate-github-workflow-ref` (default: `""`) |
 | k6 Load Test | [`k6`](.github/actions/k6/action.yml) | Runs a k6 script with `BASE_URL` set to `target-url`; fails when the script's thresholds are crossed; renders requests, p95, error rate, checks and every threshold into the job summary. Installs a k6 binary checked against a recorded sha256 (x64 only) | `version` (default: `2.4.0`), `version-sha256`, `script` (default: `tests/load/script.js`), `target-url` (required), `vus` and `duration` (default empty: the script's options apply), `extra-args` (whitespace-split), `summary-file` (default `$RUNNER_TEMP/k6-summary.json`); x64 Linux only. Outputs `thresholds-failed`, `thresholds-total`, `p95-ms`, `error-rate`, `requests`, `rps`, `summary-file` |
+| govulncheck | [`govulncheck`](.github/actions/govulncheck/action.yml) | Installs the stable Go toolchain and a pinned govulncheck; classifies every advisory as reachable, imported or module-only from the JSON call traces; inline error annotation at the calling line for reachable ones, notice for imported ones; uploads govulncheck SARIF; fails on reachable advisories when `fail-on` is `reachable` | `working-directory` (default: `.`), `go-version` (default: `stable`), `version` (default: `v1.9.0`), `fail-on` (default: `reachable`), `packages` (default: `./...`), `sarif-upload` (default: `true`), `sarif-category` (default: `govulncheck`) |
 
 ### GitHub Actionlint
 
@@ -1588,6 +1590,25 @@ jobs:
 ```
 
 The script reads `__ENV.BASE_URL`. [`docs/examples/k6/stac-search.js`](docs/examples/k6/stac-search.js) exercises `GET /collections` and `POST /search` with a bbox on a STAC API with thresholds `p(95)<800`, `rate<0.01` failed requests and over 99 % of checks passing; copy it to `tests/load/script.js` and adjust the bbox. `vus` and `duration` default to empty, which leaves the script's own options; a value overrides the script's `scenarios` and `stages`. `extra-args` is split on whitespace and quotes are not honoured. The workflow declares no secrets: a target that needs credentials is out of scope for now, so do not pass tokens through `extra-args` (inputs are not masked). Give each call in one run its own `artifact-name` (default `k6-summary`). Outputs: `p95-ms`, `error-rate`, `requests`, `thresholds-failed`, `thresholds-total`. The job summary shows requests, requests per second, p95 and max latency, error rate, checks and a pass/fail row per threshold; `k6-summary.json` is the artefact. k6's usage report is disabled (`K6_NO_USAGE_REPORT`).
+
+### Dependency Scan (Go) — govulncheck reachability gate
+
+`osv-scanner` reports every advisory in `go.sum`, called or not. `govulncheck` builds the call graph and reports which vulnerable functions the binary reaches, so the gate fires on what can be exploited (SecOps plan Step 3 Baseline; Step 25 reachability: a dependency CVE in code the application never calls drops one SLA row). Go repositories call this workflow next to `dep-scan-app.yml`; govulncheck carries no CVSS, so the CVSS posture stays with the OSV gate.
+
+```yaml
+jobs:
+  govulncheck:
+    permissions:
+      contents: read
+      security-events: write  # drop when sarif-upload: false
+    uses: sparkgeo/github-actions/.github/workflows/dep-scan-go.yml@<SHA>
+    with:
+      working-directory: .
+      fail-on: reachable      # or none for an advisory rollout
+      actions-ref: <SHA>      # same SHA as above; the default main floats (#282)
+```
+
+Three levels, one per advisory (the deepest level wins): **reachable**, a vulnerable function is called, inline `::error` at the calling line, fails the job; **imported**, the vulnerable package is imported but no vulnerable function is called, `::notice`, informational; **module-only**, the module is required but the package is not imported, summary only. The job summary lists every advisory with its aliases, fixed version and call site. `tests/govulncheck/fixtures/module` is a module with one of each kind (`golang.org/x/text v0.3.6` calling `language.MustParse`); `tests/govulncheck/run.sh` checks the classifier against its recorded output. The `govulncheck` CI job runs the composite on it, and the `govulncheck-workflow` job runs this workflow on it at the PR head and checks both counts.
 
 ## Consuming repo CI setup
 
