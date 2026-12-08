@@ -1,0 +1,169 @@
+name: "Hadolint Dockerfile Lint"
+description: |
+  Lints Dockerfiles with hadolint (Dockerfile AST rules, CIS Docker Benchmark
+  practices, shellcheck on RUN lines) and enforces digest-pinned base images.
+  No image build or Docker daemon needed, so it runs at pre-commit speed.
+
+  Installs a pinned hadolint binary checked against a SHA-256 recorded here
+  (Linux x64 or arm64). Produces SARIF
+  (optionally uploaded to the Security tab) and one annotation per finding.
+  Gate semantics follow docs/gate-policy.md: fail-on-severity high blocks on
+  hadolint `error` findings, medium on `warning`, low on `info` and
+  `style`, none reports only. Base image digest pinning (require-digest-pin) is a
+  separate check that blocks regardless of severity.
+
+  Intentional exceptions use the inline comment above the instruction:
+    # hadolint ignore=DL3008
+
+  Required permissions on calling job: contents: read (plus security-events:
+  write when sarif-upload is true).
+inputs:
+  version:
+    description: "hadolint version to install (no leading 'v'). Another version than the default needs version-sha256."
+    default: "2.15.1"
+  version-sha256:
+    description: "SHA-256 of hadolint-linux-<arch> for a non-default version (the recorded value is used for the default)."
+    default: ""
+  dockerfile-pattern:
+    description: "Comma-separated glob patterns of Dockerfiles to lint, relative to the repo root. Hidden directories are searched; .git, the composite's own checkout and template or ignore files (*.dockerignore, *.j2, *.tmpl, ...) are skipped."
+    default: "**/Dockerfile*,**/*.dockerfile"
+  fail-on-severity:
+    description: "Lowest severity that fails the build: critical, high, medium, low, or none (docs/gate-policy.md)."
+    default: "high"
+  ignore-rules:
+    description: "Comma-separated hadolint rule IDs to ignore for the whole run (prefer inline '# hadolint ignore=' with a reason)."
+    default: ""
+  require-digest-pin:
+    description: "Fail when any FROM references an image without @sha256:... (stage aliases and scratch exempt)."
+    default: "true"
+  sarif-upload:
+    description: "Upload SARIF results to the GitHub Security tab. Needs security-events: write on the calling job; set false without it."
+    default: "true"
+outputs:
+  finding-count:
+    description: "Number of hadolint findings at any severity."
+    value: ${{ steps.lint.outputs.finding-count }}
+  unpinned-count:
+    description: "Number of FROM lines without a digest."
+    value: ${{ steps.digest.outputs.unpinned-count }}
+runs:
+  using: "composite"
+  steps:
+    - name: Install hadolint
+      shell: bash
+      env:
+        HADOLINT_VERSION: ${{ inputs.version }}
+        HADOLINT_SHA256: ${{ inputs.version-sha256 }}
+      run: |
+        set -euo pipefail
+        case "$(uname -m)" in
+          x86_64) ARCH=x86_64 ;;
+          aarch64|arm64) ARCH=arm64 ;;
+          *) echo "::error title=hadolint::unsupported runner architecture $(uname -m) (Linux x64 or arm64)"; exit 1 ;;
+        esac
+        # Recorded from the release's checksums.sha256, the GitHub asset digest
+        # and a local download, all three equal. The release's own checksum file
+        # is not used: it comes from the same place as the binary.
+        declare -A KNOWN=(
+          [2.15.1/x86_64]=c7187db94eeeeca956519a6af171adc31453941a1e777961f6e680f697c8c507
+          [2.15.1/arm64]=f6198ef8090f404dbb771abfee086eb8c48ac177f30da7fd3510aca35b344b5d
+        )
+        SHA="${HADOLINT_SHA256:-${KNOWN[${HADOLINT_VERSION}/${ARCH}]:-}}"
+        [ -n "${SHA}" ] || { echo "::error title=hadolint::no recorded SHA-256 for hadolint ${HADOLINT_VERSION} (${ARCH}); pass version-sha256"; exit 1; }
+        TMP="$(mktemp -d)"
+        curl -sSfL --retry 3 --connect-timeout 20 -o "${TMP}/hadolint" \
+          "https://github.com/hadolint/hadolint/releases/download/v${HADOLINT_VERSION}/hadolint-linux-${ARCH}"
+        echo "${SHA}  ${TMP}/hadolint" | sha256sum -c --quiet
+        install "${TMP}/hadolint" "${RUNNER_TEMP}/hadolint"
+        "${RUNNER_TEMP}/hadolint" --version
+
+    - name: Find Dockerfiles
+      id: files
+      shell: bash
+      env:
+        PATTERNS: ${{ inputs.dockerfile-pattern }}
+      run: |
+        set -euo pipefail
+        # dotglob: .devcontainer/Dockerfile and other hidden directories count
+        shopt -s globstar nullglob dotglob
+        IFS=',' read -ra PATS <<< "${PATTERNS}"
+        files=()
+        for p in "${PATS[@]}"; do
+          p="${p## }"; p="${p%% }"
+          # shellcheck disable=SC2086  # the pattern is meant to glob
+          for f in ${p}; do [ -f "${f}" ] && files+=("${f}"); done
+        done
+        : > "${RUNNER_TEMP}/dockerfiles.txt"
+        if [ "${#files[@]}" -gt 0 ]; then
+          # De-duplicate; skip .git, this composite's checkout, and files that
+          # match Dockerfile* but are not Dockerfiles (ignore files, templates).
+          printf '%s\n' "${files[@]}" \
+            | grep -Ev '(^|/)\.git/|(^|/)\.sparkgeo-github-actions/|\.(dockerignore|j2|jinja2?|tmpl|tpl|template|md|txt|orig|bak|swp)$' \
+            | sort -u > "${RUNNER_TEMP}/dockerfiles.txt" || true
+        fi
+        COUNT="$(grep -c . "${RUNNER_TEMP}/dockerfiles.txt" || true)"
+        echo "count=${COUNT}" >> "${GITHUB_OUTPUT}"
+        echo "${COUNT} Dockerfile(s) matched"
+        [ "${COUNT}" -gt 0 ] || echo "::notice title=hadolint::no Dockerfiles matched; nothing to lint"
+
+    - name: Lint
+      id: lint
+      if: ${{ steps.files.outputs.count != '0' }}
+      shell: bash
+      env:
+        FAIL_ON: ${{ inputs.fail-on-severity }}
+        IGNORE: ${{ inputs.ignore-rules }}
+      run: |
+        set -euo pipefail
+        mapfile -t files < "${RUNNER_TEMP}/dockerfiles.txt"
+        # Canonical vocabulary (docs/gate-policy.md) mapped to hadolint levels.
+        case "${FAIL_ON}" in
+          critical|high)   THRESH=error ;;
+          medium|moderate) THRESH=warning ;;
+          low)             THRESH=style ;;
+          none)            THRESH=none ;;
+          *) echo "::error title=hadolint::invalid fail-on-severity '${FAIL_ON}' (critical|high|medium|low|none)"; exit 1 ;;
+        esac
+        args=()
+        if [ -n "${IGNORE}" ]; then
+          IFS=',' read -ra RULES <<< "${IGNORE}"
+          for r in "${RULES[@]}"; do args+=(--ignore "${r}"); done
+        fi
+        OUT="${RUNNER_TEMP}/hadolint-out"; mkdir -p "${OUT}"
+        # JSON for annotations and the count; SARIF for the Security tab;
+        # exit code from the threshold run is the gate.
+        "${RUNNER_TEMP}/hadolint" --no-fail --format json "${args[@]}" "${files[@]}" > "${OUT}/results.json"
+        "${RUNNER_TEMP}/hadolint" --no-fail --format sarif "${args[@]}" "${files[@]}" > "${OUT}/results.sarif"
+        jq -r '.[] | "\(.file)\t\(.line)\t\(.level)\t\(.code)\t\(.message)"' "${OUT}/results.json" \
+          | while IFS=$'\t' read -r file line level code message; do
+              case "${level}" in error) kind=error ;; warning) kind=warning ;; *) kind=notice ;; esac
+              echo "::${kind} file=${file},line=${line},title=hadolint ${code}::${message}"
+            done
+        COUNT="$(jq 'length' "${OUT}/results.json")"
+        echo "finding-count=${COUNT}" >> "${GITHUB_OUTPUT}"
+        if [ "$(jq '.runs | length' "${OUT}/results.sarif")" -gt 0 ]; then
+          echo "sarif=${OUT}/results.sarif" >> "${GITHUB_OUTPUT}"
+        else
+          echo "sarif=" >> "${GITHUB_OUTPUT}"
+        fi
+        echo "hadolint: ${COUNT} finding(s); threshold '${FAIL_ON}' (hadolint ${THRESH})"
+        if [ "${THRESH}" != "none" ]; then
+          "${RUNNER_TEMP}/hadolint" --failure-threshold "${THRESH}" --format tty "${args[@]}" "${files[@]}" >/dev/null \
+            || { echo "::error title=hadolint::findings at or above '${FAIL_ON}' severity."; exit 1; }
+        fi
+
+    - name: Upload SARIF to GitHub Security tab
+      if: ${{ always() && inputs.sarif-upload != 'false' && steps.lint.outputs.sarif != '' }}
+      uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
+      with:
+        sarif_file: ${{ steps.lint.outputs.sarif }}
+        category: hadolint
+
+    - name: Require digest-pinned base images
+      id: digest
+      if: ${{ always() && inputs.require-digest-pin != 'false' && steps.files.outputs.count != '0' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        mapfile -t files < "${RUNNER_TEMP}/dockerfiles.txt"
+        python3 -I "${GITHUB_ACTION_PATH}/digest-check.py" "${files[@]}"
