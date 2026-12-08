@@ -146,7 +146,7 @@ Attach the AWS managed `ReadOnlyAccess` policy alongside it for the provider's `
 
 ### Asset drift role (read-only)
 
-`asset-drift.yml` (issue #117) assumes one role per account to read every taggable resource through the Resource Groups Tagging API. The role needs no write permission of any kind; attach this policy and the standard trust policy above, scoped to the repository that runs the drift schedule:
+[`docs/examples/asset-drift.yml`](examples/asset-drift.yml) (issue #117) assumes one role per account to read every tagged resource through the Resource Groups Tagging API. The role needs no write permission of any kind; attach this policy and the standard trust policy above, scoped to the private repository that runs the drift schedule and to its default branch (scheduled runs use it; do not widen the trust to `pull_request` or other branches):
 
 ```json
 {
@@ -155,14 +155,14 @@ Attach the AWS managed `ReadOnlyAccess` policy alongside it for the provider's `
     {
       "Sid": "ReadTaggedResources",
       "Effect": "Allow",
-      "Action": ["tag:GetResources", "tag:GetTagKeys", "tag:GetTagValues", "sts:GetCallerIdentity"],
+      "Action": ["tag:GetResources", "tag:GetTagKeys", "tag:GetTagValues"],
       "Resource": "*"
     }
   ]
 }
 ```
 
-`tag:GetResources` returns ARNs and tags only; the role cannot describe, list or modify the resources themselves. If a later query needs resource details (for example `aws_s3_bucket` for encryption state), add the matching `Describe*`/`Get*`/`List*` actions one at a time and record them here.
+`sts:GetCallerIdentity` needs no permission. `tag:GetResources` returns ARNs and tags only; the role cannot describe, list or modify the resources themselves. If a later query needs resource details (for example `aws_s3_bucket` for encryption state), add the matching `Describe*`/`Get*`/`List*` actions one at a time and record them here.
 
 ## GitHub environments and environment-scoped secrets
 

@@ -58,7 +58,7 @@
     },
     "resource": {
       "type": "object",
-      "required": ["id", "type", "name", "stack", "account", "region", "identifier", "taggable", "tags", "tag_violations", "source"],
+      "required": ["id", "type", "name", "stack", "account", "region", "taggable", "tags", "tag_violations", "source"],
       "additionalProperties": false,
       "properties": {
         "id": { "type": "string", "description": "OpenTofu address (module path, for_each or count index included) or CloudFormation logical id" },

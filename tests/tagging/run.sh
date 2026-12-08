@@ -53,6 +53,8 @@ for p in ("required_tags_aspect.py", "required-tags-aspect.ts"):
     mirrors[p] = set(re.findall(r"^\s*['\"]?([a-z-]+)['\"]?\s*:\s*\{", src, re.M))
 inv = open(f"{tags}/../../.github/actions/asset-inventory/inventory.py").read()
 mirrors["asset-inventory/inventory.py"] = set(re.search(r'^DEFAULT_REQUIRED = "([^"]*)"', inv, re.M).group(1).split(","))
+drift = open(f"{tags}/../../.github/actions/asset-drift/drift.py").read()
+mirrors["asset-drift/drift.py"] = set(re.search(r'^DEFAULT_REQUIRED = "([^"]*)"', drift, re.M).group(1).split(","))
 bad = {p: sorted(k) for p, k in mirrors.items() if k != want}
 print("want", sorted(want))
 assert not bad, f"mismatch: {bad}"
