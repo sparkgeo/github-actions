@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016  # report assertions match literal Markdown backticks
 # Checks inventory.py: OpenTofu plan and CDK template parsers, tag violations,
 # the inventory merge, diff against a base inventory, report escaping and caps,
 # DOT and Mermaid snapshots, JSON Schema.
