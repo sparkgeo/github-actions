@@ -2367,12 +2367,16 @@ jobs:
         with:
           egress-policy: audit
 
+      # The trivy DB keeps adding low and medium entries for the pinned
+      # Chainguard image, so max-severity is checked as a valid value below
+      # the default critical gate, not as an exact one. run.sh holds the
+      # exact-value tests on recorded output.
       - name: Assert outputs
         env:
           GOT: ${{ needs.container-scan-workflow.outputs.max-severity }}/${{ needs.container-scan-workflow.outputs.secret-count }}/${{ needs.container-scan-workflow.outputs.vex-suppressed-count }}
         run: |
-          if [ "${GOT}" != "none/0/0" ]; then
-            echo "::error title=container-scan::outputs '${GOT}', want none/0/0"
+          if ! [[ "${GOT}" =~ ^(none|low|medium|high)/0/0$ ]]; then
+            echo "::error title=container-scan::outputs '${GOT}', want <none|low|medium|high>/0/0"
             exit 1
           fi
 
