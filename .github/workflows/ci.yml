@@ -2031,6 +2031,113 @@ jobs:
         run: |
           [ "${OUT}" = "0/0" ] || { echo "::error title=verify-gobra::gobra/blocking '${OUT}' (want 0/0)"; exit 1; }
 
+  verify-models:
+    name: Verify Models
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Fixtures (recorded output)
+        run: tests/verify-models/run.sh
+
+      # Live: the examples hold (TLC, Apalache and Alloy); the violated
+      # fixtures give one TLC invariant violation, one Alloy counterexample
+      # and one vacuous run (KnownFlaw's `expect 1` passes).
+      - id: tla-example
+        uses: ./.github/actions/tlaplus
+        with:
+          specs-dir: docs/examples/verify/models/specs
+          use-apalache: 'true'
+          output-dir: ${{ runner.temp }}/models-example-tla
+
+      - id: alloy-example
+        uses: ./.github/actions/alloy
+        with:
+          specs-dir: docs/examples/verify/models/specs
+          output-dir: ${{ runner.temp }}/models-example-alloy
+
+      - name: TLA+ on the violated fixtures
+        uses: ./.github/actions/tlaplus
+        with:
+          specs-dir: tests/verify-models/fixtures/violated
+          output-dir: ${{ runner.temp }}/models-violated
+          gate: 'false'
+
+      - name: Alloy on the violated fixtures
+        uses: ./.github/actions/alloy
+        with:
+          specs-dir: tests/verify-models/fixtures/violated
+          output-dir: ${{ runner.temp }}/models-violated
+          gate: 'false'
+
+      # The default gate must fail the step on a violation: run it once on the
+      # violated TLA+ fixture and expect a failure with one blocking finding.
+      - id: tla-gate
+        name: TLA+ gate on the violated fixtures (must fail)
+        continue-on-error: true
+        uses: ./.github/actions/tlaplus
+        with:
+          specs-dir: tests/verify-models/fixtures/violated
+          output-dir: ${{ runner.temp }}/models-gate
+
+      - name: Outcome
+        env:
+          TLA: ${{ steps.tla-example.outputs.tla }}
+          ALLOY: ${{ steps.alloy-example.outputs.alloy }}
+          ART: ${{ runner.temp }}/models-violated
+          GATE_OUTCOME: ${{ steps.tla-gate.outcome }}
+          GATE_JSON: ${{ runner.temp }}/models-gate/gate.json
+        run: |
+          set -euo pipefail
+          got="${GATE_OUTCOME}/$(jq '.fail | length' "${GATE_JSON}" 2>/dev/null || echo none)"
+          [ "${got}" = "failure/1" ] || { echo "::error title=verify-models::the default gate on a violation gave outcome/blocking '${got}' (want failure/1)"; exit 1; }
+          python3 -I .github/actions/tlaplus/models.py brief --art "${ART}" > "${ART}/brief.txt" || true
+          fails="$(jq -r '.fail | join(" | ")' "${ART}/gate.json")"
+          { [ "${TLA}" = "0" ] && [ "${ALLOY}" = "0" ] && [ "$(jq '.fail | length' "${ART}/gate.json")" = "3" ] \
+            && grep -q 'TLC invariant in tests/verify-models/fixtures/violated/NoDedup.tla: AppliedAtMostOnce' <<< "${fails}" \
+            && grep -q 'Alloy counterexample in tests/verify-models/fixtures/violated/leaky.als: check NoCrossTenantAccess' <<< "${fails}" \
+            && grep -q 'Alloy no instance (vacuous)' <<< "${fails}"; } \
+            || { echo "::error title=verify-models::expected examples to hold and three violations; got tla=${TLA} alloy=${ALLOY} fails=${fails}"; exit 1; }
+
+  verify-models-workflow:
+    name: Verify Models (workflow)
+    uses: ./.github/workflows/verify-models.yml
+    permissions:
+      contents: read
+    with:
+      specs: docs/examples/verify/models/specs/IdempotentRetry.tla,docs/examples/verify/models/specs/tenancy.als
+      use-apalache: true
+      runs-on: blacksmith-2vcpu-ubuntu-2404
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  verify-models-workflow-verify:
+    name: Verify Models (workflow outputs)
+    needs: verify-models-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Workflow outputs (both specs hold, nothing blocks)
+        env:
+          OUT: ${{ needs.verify-models-workflow.outputs.tla }}/${{ needs.verify-models-workflow.outputs.alloy }}/${{ needs.verify-models-workflow.outputs.blocking }}
+        run: |
+          [ "${OUT}" = "0/0/0" ] || { echo "::error title=verify-models::tla/alloy/blocking '${OUT}' (want 0/0/0)"; exit 1; }
+
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
   # is its exit code, which needs continue-on-error + if:always; those are
