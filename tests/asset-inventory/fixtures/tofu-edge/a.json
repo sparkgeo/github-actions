@@ -1,0 +1,198 @@
+{
+  "format_version": "1.2",
+  "variables": {
+    "region": {
+      "value": "ca-central-1"
+    }
+  },
+  "planned_values": {
+    "root_module": {
+      "resources": [
+        {
+          "address": "aws_s3_bucket.home",
+          "mode": "managed",
+          "type": "aws_s3_bucket",
+          "name": "home",
+          "provider_name": "registry.opentofu.org/hashicorp/aws",
+          "values": {
+            "bucket": "home",
+            "tags_all": {
+              "owner": "team-edge",
+              "project": "prescient",
+              "environment": "dev",
+              "data-class": "internal"
+            }
+          }
+        },
+        {
+          "address": "aws_s3_bucket.pending",
+          "mode": "managed",
+          "type": "aws_s3_bucket",
+          "name": "pending",
+          "provider_name": "registry.opentofu.org/hashicorp/aws",
+          "values": {
+            "bucket": "pending",
+            "tags": {
+              "data-class": "internal"
+            }
+          }
+        },
+        {
+          "address": "aws_s3_bucket.west",
+          "mode": "managed",
+          "type": "aws_s3_bucket",
+          "name": "west",
+          "provider_name": "registry.opentofu.org/hashicorp/aws",
+          "values": {
+            "bucket": "west",
+            "tags_all": {
+              "owner": "team-edge",
+              "project": "prescient",
+              "environment": "dev",
+              "data-class": "internal"
+            }
+          }
+        },
+        {
+          "address": "aws_sqs_queue.partial",
+          "mode": "managed",
+          "type": "aws_sqs_queue",
+          "name": "partial",
+          "provider_name": "registry.opentofu.org/hashicorp/aws",
+          "values": {
+            "name": "partial",
+            "tags_all": {
+              "project": "prescient",
+              "environment": "dev",
+              "data-class": "internal"
+            }
+          }
+        }
+      ],
+      "child_modules": [
+        {
+          "address": "module.edge",
+          "resources": [
+            {
+              "address": "module.edge.aws_sns_topic.alerts",
+              "mode": "managed",
+              "type": "aws_sns_topic",
+              "name": "alerts",
+              "provider_name": "registry.opentofu.org/hashicorp/aws",
+              "values": {
+                "name": "alerts",
+                "tags_all": {
+                  "owner": "team-edge",
+                  "project": "prescient",
+                  "environment": "dev",
+                  "data-class": "internal"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "resource_changes": [
+    {
+      "address": "aws_s3_bucket.pending",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "after_unknown": {
+          "arn": true,
+          "tags_all": true
+        }
+      }
+    },
+    {
+      "address": "aws_sqs_queue.partial",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "after_unknown": {
+          "arn": true,
+          "tags_all": {
+            "owner": true
+          }
+        }
+      }
+    }
+  ],
+  "configuration": {
+    "provider_config": {
+      "aws": {
+        "name": "aws",
+        "full_name": "registry.opentofu.org/hashicorp/aws",
+        "expressions": {
+          "region": {
+            "references": [
+              "var.region"
+            ]
+          }
+        }
+      },
+      "aws.west": {
+        "name": "aws",
+        "full_name": "registry.opentofu.org/hashicorp/aws",
+        "alias": "west",
+        "expressions": {
+          "region": {
+            "constant_value": "us-west-2"
+          }
+        }
+      }
+    },
+    "root_module": {
+      "resources": [
+        {
+          "address": "aws_s3_bucket.home",
+          "mode": "managed",
+          "type": "aws_s3_bucket",
+          "name": "home",
+          "provider_config_key": "aws"
+        },
+        {
+          "address": "aws_s3_bucket.pending",
+          "mode": "managed",
+          "type": "aws_s3_bucket",
+          "name": "pending",
+          "provider_config_key": "aws"
+        },
+        {
+          "address": "aws_s3_bucket.west",
+          "mode": "managed",
+          "type": "aws_s3_bucket",
+          "name": "west",
+          "provider_config_key": "aws.west"
+        },
+        {
+          "address": "aws_sqs_queue.partial",
+          "mode": "managed",
+          "type": "aws_sqs_queue",
+          "name": "partial",
+          "provider_config_key": "aws"
+        }
+      ],
+      "module_calls": {
+        "edge": {
+          "source": "./modules/edge",
+          "module": {
+            "resources": [
+              {
+                "address": "aws_sns_topic.alerts",
+                "mode": "managed",
+                "type": "aws_sns_topic",
+                "name": "alerts",
+                "provider_config_key": "edge:aws"
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

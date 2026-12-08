@@ -1,0 +1,63 @@
+{
+  "Resources": {
+    "Param": {
+      "Type": "AWS::SSM::Parameter",
+      "Properties": {
+        "Type": "String",
+        "Value": "x",
+        "Tags": {
+          "owner": "team-edge",
+          "project": "prescient",
+          "environment": "dev",
+          "data-class": "internal"
+        }
+      },
+      "Metadata": {
+        "aws:cdk:path": "Edge/Param/Resource"
+      }
+    },
+    "Zone": {
+      "Type": "AWS::Route53::HostedZone",
+      "Properties": {
+        "Name": "example.com",
+        "HostedZoneTags": [
+          {
+            "Key": "owner",
+            "Value": "team-edge"
+          },
+          {
+            "Key": "project",
+            "Value": "prescient"
+          },
+          {
+            "Key": "environment",
+            "Value": "dev"
+          },
+          {
+            "Key": "data-class",
+            "Value": "internal"
+          }
+        ]
+      },
+      "Metadata": {
+        "aws:cdk:path": "Edge/Zone/Resource"
+      }
+    },
+    "Nat": {
+      "Type": "AWS::EC2::NatGateway",
+      "Properties": {
+        "SubnetId": "subnet-1"
+      },
+      "Metadata": {
+        "aws:cdk:path": "Edge/Nat"
+      }
+    },
+    "Widget": {
+      "Type": "AWS::Example::Widget",
+      "Properties": {},
+      "Metadata": {
+        "aws:cdk:path": "Edge/Widget"
+      }
+    }
+  }
+}

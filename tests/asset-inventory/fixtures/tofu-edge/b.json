@@ -1,0 +1,44 @@
+{
+  "format_version": "1.2",
+  "planned_values": {
+    "root_module": {
+      "resources": [
+        {
+          "address": "aws_s3_bucket.home",
+          "mode": "managed",
+          "type": "aws_s3_bucket",
+          "name": "home",
+          "provider_name": "registry.opentofu.org/hashicorp/aws",
+          "values": {
+            "bucket": "home-b",
+            "tags_all": {}
+          }
+        }
+      ]
+    }
+  },
+  "configuration": {
+    "provider_config": {
+      "aws": {
+        "name": "aws",
+        "full_name": "registry.opentofu.org/hashicorp/aws",
+        "expressions": {
+          "region": {
+            "constant_value": "us-east-1"
+          }
+        }
+      }
+    },
+    "root_module": {
+      "resources": [
+        {
+          "address": "aws_s3_bucket.home",
+          "mode": "managed",
+          "type": "aws_s3_bucket",
+          "name": "home",
+          "provider_config_key": "aws"
+        }
+      ]
+    }
+  }
+}

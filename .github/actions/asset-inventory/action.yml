@@ -1,0 +1,104 @@
+name: "Asset Inventory"
+description: |
+  Builds inventory.json (one record per planned resource with its tags,
+  stack, region and missing required tags) from OpenTofu plan JSON or CDK
+  synth templates, plus a Graphviz diagram (DOT and SVG) and a Mermaid
+  block grouped project -> environment -> owner, coloured by data-class with
+  violations outlined in red (issue #115). stack: inventory merges and
+  re-renders inventory.json files built earlier (asset-inventory.yml does
+  this). With base-inventory it also reports added, removed and retagged
+  resources. Never fails on findings or unreadable input; the tagging gates
+  (#114) enforce, this is the register.
+
+  Run it in the job that already holds the plan JSON, so the plan never
+  leaves the runner: plan JSON carries every planned value, sensitive ones
+  included. Upload only the output directory.
+
+  Schema: docs/asset-inventory.schema.json. Needs no token scopes; installing
+  graphviz for the SVG needs sudo apt-get (skipped with a warning without it).
+inputs:
+  stack:
+    description: "tofu (plan JSON files, any depth), cdk (cdk.out *.template.json) or inventory (inventory.json files to merge)."
+    required: true
+  input-dir:
+    description: "Directory holding the plan JSONs, the cdk.out folder or the inventory.json files."
+    required: true
+  required-tags:
+    description: "Comma-separated tag keys a taggable resource must carry. Empty: the tagging standard (policies/tags/standard.yml)."
+    default: ""
+  account:
+    description: "Cloud account id to record on every resource (plans do not carry it)."
+    default: ""
+  base-inventory:
+    description: "Path to a previously published inventory.json to diff against. Empty for no diff."
+    default: ""
+  mermaid-max-nodes:
+    description: "Embed the Mermaid diagram in the report only up to this many resources."
+    default: "60"
+  svg:
+    description: "Render inventory.svg with graphviz (installed with apt when missing). false in a plan job whose output asset-inventory.yml re-renders."
+    default: "true"
+  output-dir:
+    description: "Where inventory.json, inventory.dot, inventory.svg, inventory.mmd, report.md and SHA256SUMS are written."
+    default: "asset-inventory"
+outputs:
+  resource-count:
+    description: "Resources in the inventory."
+    value: ${{ steps.build.outputs.resource-count }}
+  violation-count:
+    description: "Resources missing at least one required tag."
+    value: ${{ steps.build.outputs.violation-count }}
+  added-count:
+    description: "Resources not in the base inventory (0 without one)."
+    value: ${{ steps.build.outputs.added-count }}
+  report-path:
+    description: "Markdown report (starts with the <!-- asset-inventory --> marker)."
+    value: ${{ steps.build.outputs.report-path }}
+runs:
+  using: "composite"
+  steps:
+    # GitHub-hosted and Blacksmith images do not ship graphviz. The SVG is
+    # optional, so a failed install is a warning.
+    - name: Install graphviz
+      if: inputs.svg == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        if command -v dot >/dev/null; then
+          exit 0
+        fi
+        if ! command -v apt-get >/dev/null; then
+          echo "::warning title=asset-inventory::graphviz not found and apt-get unavailable; SVG will not be rendered"
+        elif ! { sudo apt-get install -y -qq --no-install-recommends graphviz >/dev/null 2>&1 \
+                 || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends graphviz; }; }; then
+          echo "::warning title=asset-inventory::graphviz install failed; SVG will not be rendered"
+        fi
+
+    - name: Build inventory
+      id: build
+      shell: bash
+      env:
+        STACK: ${{ inputs.stack }}
+        INPUT_DIR: ${{ inputs.input-dir }}
+        REQUIRED_TAGS: ${{ inputs.required-tags }}
+        ACCOUNT: ${{ inputs.account }}
+        BASE: ${{ inputs.base-inventory }}
+        MAX_NODES: ${{ inputs.mermaid-max-nodes }}
+        SVG: ${{ inputs.svg }}
+        OUTPUT_DIR: ${{ inputs.output-dir }}
+        REPO: ${{ github.repository }}
+      run: |
+        set -euo pipefail
+        mkdir -p "${OUTPUT_DIR}"
+        args=(--stack "${STACK}" --input "${INPUT_DIR}" --repo "${REPO}" --mermaid-max-nodes "${MAX_NODES}"
+              --output "${OUTPUT_DIR}/inventory.json" --dot "${OUTPUT_DIR}/inventory.dot"
+              --mermaid "${OUTPUT_DIR}/inventory.mmd" --report "${OUTPUT_DIR}/report.md")
+        if [ -n "${REQUIRED_TAGS}" ]; then args+=(--required-tags "${REQUIRED_TAGS}"); fi
+        if [ -n "${ACCOUNT}" ]; then args+=(--account "${ACCOUNT}"); fi
+        if [ -n "${BASE}" ]; then args+=(--diff-base "${BASE}"); fi
+        if [ "${SVG}" = "true" ]; then args+=(--svg "${OUTPUT_DIR}/inventory.svg"); fi
+        python3 -I "${GITHUB_ACTION_PATH}/inventory.py" "${args[@]}"
+        cd "${OUTPUT_DIR}"
+        sums=(inventory.json inventory.mmd)
+        if [ -f inventory.svg ]; then sums+=(inventory.svg); fi
+        sha256sum "${sums[@]}" > SHA256SUMS
