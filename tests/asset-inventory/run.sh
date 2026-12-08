@@ -84,7 +84,7 @@ PY
 [ "$(output tofu violation-count)" = "3" ] || fail "violation-count output"
 [ "$(output tofu report-path)" = "${TMP}/tofu/report.md" ] || fail "report-path output"
 [ "$(grep -c '^::warning title=asset-inventory::' "${TMP}/tofu/log")" = "3" ] || fail "one warning per resource with violations"
-grep -qF '| `aws_iam_role.app` | `stacks/prod` | owner, project, environment, data-class |  |' "${TMP}/tofu/report.md" || fail "violations table row"
+grep -qF '| `aws_iam_role.app` | `stacks/prod` | owner, project, environment, data-class, exposure |  |' "${TMP}/tofu/report.md" || fail "violations table row"
 grep -q '^<!-- asset-inventory -->' "${TMP}/tofu/report.md" || fail "report marker"
 grep -q 'asset-inventory' "${TMP}/tofu/summary" || fail "step summary"
 
@@ -111,7 +111,7 @@ ${actual}"
 [ "$(inv cdk '.resources[] | select(.id == "AppRole4D5E6F") | .identifier')" = "null" ] || fail "cdk identifier null without a *Name property"
 [ "$(inv cdk '.counts | "\(.resources) \(.taggable) \(.violations)"')" = "4 3 2" ] || fail "cdk counts $(inv cdk '.counts')"
 grep -q '^## Asset inventory: 4 resources, 2 with missing tags' "${TMP}/cdk/report.md" || fail "cdk report heading"
-grep -qF '| `AppRole4D5E6F` | `Prod` | owner, project, environment, data-class |  |' "${TMP}/cdk/report.md" || fail "cdk violations row"
+grep -qF '| `AppRole4D5E6F` | `Prod` | owner, project, environment, data-class, exposure |  |' "${TMP}/cdk/report.md" || fail "cdk violations row"
 [ "$(output cdk resource-count)/$(output cdk violation-count)/$(output cdk added-count)" = "4/2/0" ] || fail "cdk outputs"
 
 echo "== tofu edge cases: provider alias, region variable, inherited module provider, unknown tags, flat folder"
@@ -126,7 +126,7 @@ a aws_s3_bucket.pending ca-central-1 - true
 a aws_s3_bucket.west us-west-2 - false
 a aws_sqs_queue.partial ca-central-1 - false
 a module.edge.aws_sns_topic.alerts ca-central-1 - false
-b aws_s3_bucket.home us-east-1 data-class,environment,owner,project false
+b aws_s3_bucket.home us-east-1 data-class,environment,exposure,owner,project false
 EOT
 )"
 actual="$(inv edge '.resources[] | "\(.stack) \(.id) \(.region) \(if .tag_violations == [] then "-" else (.tag_violations | sort | join(",")) end) \(.tags_unknown // false)"')"
@@ -144,7 +144,7 @@ printf '[1, 2]' > "${TMP}/cdk-edge-in/List.template.json"
 run cdkedge cdk "${TMP}/cdk-edge-in"
 [ "${rc}" -eq 0 ] || fail "cdk edge rc ${rc}: $(cat "${TMP}/cdkedge/log")"
 expected="$(cat <<'EOT'
-Nat AWS::EC2::NatGateway true data-class,environment,owner,project
+Nat AWS::EC2::NatGateway true data-class,environment,exposure,owner,project
 Param AWS::SSM::Parameter true -
 Widget AWS::Example::Widget false -
 Zone AWS::Route53::HostedZone true -

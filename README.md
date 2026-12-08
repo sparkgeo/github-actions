@@ -543,7 +543,7 @@ Findings are emitted as job-level error annotations naming the chart/overlay and
 
 ### Tagging standard
 
-Every cloud resource and Kubernetes workload carries four tags or labels: `owner`, `project`, `environment` and `data-class` (SecOps plan Step 31, issue #114). The standard lives in [`policies/tags/standard.yml`](policies/tags/standard.yml) and is explained in [`docs/tagging-standard.md`](docs/tagging-standard.md); `tags.rego` reads that file; the other enforcement points mirror it, and `tests/tagging/run.sh` fails when a mirror's tag keys drift from it.
+Every cloud resource and Kubernetes workload carries five tags or labels: `owner`, `project`, `environment`, `data-class` and `exposure` (SecOps plan Step 31, issue #114). The standard lives in [`policies/tags/standard.yml`](policies/tags/standard.yml) and is explained in [`docs/tagging-standard.md`](docs/tagging-standard.md); `tags.rego` reads that file; the other enforcement points mirror it, and `tests/tagging/run.sh` fails when a mirror's tag keys drift from it.
 
 | Stack | Enforcement | Switch |
 |---|---|---|

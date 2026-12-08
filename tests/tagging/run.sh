@@ -40,7 +40,7 @@ for line in open(f"{tags}/standard.yml"):
         want.add(m.group(1))
     elif block and re.match(r"^ {0,2}\S", line):
         block = False
-assert len(want) == 4, f"standard.yml required keys: {sorted(want)}"
+assert len(want) == 5, f"standard.yml required keys: {sorted(want)}"
 mirrors = {}
 for p in ("tflint/aws.tflint.hcl", "tflint/azurerm.tflint.hcl"):
     m = re.search(r"tags\s*=\s*(\[[^\]]*\])", open(f"{tags}/{p}").read())
