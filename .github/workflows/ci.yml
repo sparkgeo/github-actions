@@ -1988,7 +1988,7 @@ jobs:
         uses: ./.github/actions/gobra
         with:
           working-directory: tests/verify-gobra/fixtures/mod
-          packages: bad,generic,purity
+          packages: bad,generic,purity,annot
           output-dir: ${{ runner.temp }}/gobra-fixtures
           gate: 'false'
 
@@ -2001,6 +2001,35 @@ jobs:
         run: |
           { [ "${EXAMPLE}" = "0" ] && [ "${VERIFICATION}" = "1" ] && [ "${UNSUPPORTED}" = "1" ] && [ "${BLOCKING}" = "3" ]; } \
             || { echo "::error title=verify-gobra::expected the example verified and one blocking finding per category; got example=${EXAMPLE} verification=${VERIFICATION} unsupported=${UNSUPPORTED} blocking=${BLOCKING}"; exit 1; }
+
+  verify-gobra-workflow:
+    name: Verify Gobra (workflow)
+    uses: ./.github/workflows/verify-gobra.yml
+    permissions:
+      contents: read
+    with:
+      working-directory: docs/examples/verify/go-gobra
+      packages: orient
+      runs-on: blacksmith-2vcpu-ubuntu-2404
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  verify-gobra-workflow-verify:
+    name: Verify Gobra (workflow outputs)
+    needs: verify-gobra-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Workflow outputs (verified, nothing blocks)
+        env:
+          OUT: ${{ needs.verify-gobra-workflow.outputs.gobra }}/${{ needs.verify-gobra-workflow.outputs.blocking }}
+        run: |
+          [ "${OUT}" = "0/0" ] || { echo "::error title=verify-gobra::gobra/blocking '${OUT}' (want 0/0)"; exit 1; }
 
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
