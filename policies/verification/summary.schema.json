@@ -20,6 +20,7 @@
     "go_vet": {"type": ["integer", "null"], "description": "go vet exit code on changed packages; non-zero blocks."},
     "go_crashers": {"type": ["integer", "null"], "description": "New files under testdata/fuzz after the per-PR fuzz. Any blocks."},
     "go_fuzz_targets": {"type": ["integer", "null"], "description": "Fuzz* targets run."},
+    "go_uncovered": {"type": ["integer", "null"], "description": "Exported functions on mapped paths that no Fuzz* target calls. Any blocks."},
     "ts_errors_changed": {"type": ["integer", "null"], "description": "tsc errors under the strictest flags in files this PR changed. Blocks when strict."},
     "ts_property_files": {"type": ["integer", "null"], "description": "Changed test files using fast-check."},
     "ts_no_property_high_risk": {"type": ["integer", "null"], "description": "Changed high-risk TypeScript files that no fast-check test imports (verify-ts). Blocks at tier standard, otherwise warns."},

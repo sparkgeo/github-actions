@@ -1712,6 +1712,56 @@ jobs:
         run: |
           [ "${OUT}" = "0/0" ] || { echo "::error title=verify-python::counterexamples/blocking '${OUT}' (want 0/0)"; exit 1; }
 
+  verify-go:
+    name: Verify Go
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      # The example at tier standard with a fixed changed list and a map that
+      # marks quadkey/quadkey.go high risk: vet, staticcheck, nilaway,
+      # errcheck, fuzz-target coverage, a 20 s fuzz, properties and gremlins;
+      # nothing may block.
+      - name: Changed list
+        run: printf 'quadkey/quadkey.go\nquadkey/quadkey_test.go\n' > "${RUNNER_TEMP}/changed.txt"
+
+      - id: self
+        uses: ./.github/actions/verify-go
+        with:
+          working-directory: docs/examples/verify/go
+          changed-list: ${{ runner.temp }}/changed.txt
+          map-json: ${{ github.workspace }}/tests/verify-go/fixtures/map/verify-map.json
+          fuzz-time: 20s
+          tier: standard
+          mutation-threshold: 80
+          output-dir: ${{ runner.temp }}/verify-go
+
+      - name: Fixtures
+        run: tests/verify-go/run.sh
+
+      - name: Outcome
+        env:
+          VET: ${{ steps.self.outputs.vet }}
+          CRASHERS: ${{ steps.self.outputs.crashers }}
+          TARGETS: ${{ steps.self.outputs.fuzz-targets }}
+          UNCOVERED: ${{ steps.self.outputs.uncovered }}
+          SCORE: ${{ steps.self.outputs.mutation-score }}
+          BLOCKING: ${{ steps.self.outputs.blocking }}
+        run: |
+          { [ "${VET}" = "0" ] && [ "${CRASHERS}" = "0" ] && [ "${TARGETS:-0}" -ge 1 ] && [ "${UNCOVERED}" = "0" ] \
+            && awk -v s="${SCORE}" 'BEGIN { exit !(s != "" && s + 0 >= 80) }' && [ "${BLOCKING}" = "0" ]; } \
+            || { echo "::error title=verify-go::expected a clean standard-tier run with a fuzz target and a gremlins score of at least 80; got vet=${VET} crashers=${CRASHERS} targets=${TARGETS} uncovered=${UNCOVERED} score=${SCORE} blocking=${BLOCKING}"; exit 1; }
+
   verify-ts:
     name: Verify TypeScript
     runs-on: blacksmith-2vcpu-ubuntu-2404
@@ -1763,6 +1813,34 @@ jobs:
   # The reusable workflow end to end on the example at tier baseline: the
   # split ts/report jobs, the map step, the Gate. contents: read only, so the
   # report job's comment degrades to a warning here.
+  verify-go-workflow:
+    name: Verify Go (workflow)
+    uses: ./.github/workflows/verify-go.yml
+    permissions:
+      contents: read
+    with:
+      working-directory: docs/examples/verify/go
+      runs-on: blacksmith-2vcpu-ubuntu-2404
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  verify-go-workflow-verify:
+    name: Verify Go (workflow outputs)
+    needs: verify-go-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Workflow outputs (baseline passes; nothing blocks)
+        env:
+          OUT: ${{ needs.verify-go-workflow.outputs.crashers }}/${{ needs.verify-go-workflow.outputs.blocking }}
+        run: |
+          [ "${OUT}" = "0/0" ] || { echo "::error title=verify-go::crashers/blocking '${OUT}' (want 0/0)"; exit 1; }
+
   verify-ts-workflow:
     name: Verify TypeScript (workflow)
     uses: ./.github/workflows/verify-ts.yml
@@ -2161,7 +2239,7 @@ jobs:
           # MPL-2.0, a test tool the verify-python composite installs into its
           # CI venv (.github/actions/verify-python/requirements.txt); never
           # redistributed.
-          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis
+          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid
 
   # Unit and drift checks for the licence gate scripts (#69): the allowlist
   # resolution, the no-licence denial, and the doc and hook lists.
@@ -2197,7 +2275,7 @@ jobs:
       actions-ref: ${{ github.event.pull_request.head.sha }}
       comment-summary-in-pr: never
       # Same exemptions as the dependency-review job above.
-      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis
+      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid
 
   # Verify Terramate and OpenTofu are installed correctly.
   # Terramate stack steps are no-ops in this repo (no stacks defined).
