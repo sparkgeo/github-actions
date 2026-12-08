@@ -48,6 +48,12 @@ C="${TMP}/false"; mkdir -p "${C}"
 python3 -I "${PY}" lean --log "${LOGS}/false.txt" --rc 1 --output "${C}/lean.json" > /dev/null
 [ "$(j "${C}/lean.json" '.issues[0] | .kind + ":" + .message')" = "error:omega could not prove the goal:" ] || fail "false: $(cat "${C}/lean.json")"
 
+echo "== lean: the Lean-native form (file:line:col: level: msg) is located too"
+F="${TMP}/native"; mkdir -p "${F}"
+printf 'Fixture.lean:3:2: error: omega could not prove the goal:\nFixture.lean:5:8: warning: declaration uses '"'"'sorry'"'"'\n' > "${F}/log.txt"
+python3 -I "${PY}" lean --log "${F}/log.txt" --rc 1 --root p/ --output "${F}/lean.json" > /dev/null
+[ "$(j "${F}/lean.json" '.issues | map(.kind + "@" + .file + ":" + (.line|tostring)) | join(",")')" = "error@p/Fixture.lean:3,sorry@p/Fixture.lean:5" ] || fail "native form: $(cat "${F}/lean.json")"
+
 echo "== lean: an unpositioned warning fails under --wfail and is reported as the cause"
 G="${TMP}/warn"; mkdir -p "${G}"
 python3 -I "${PY}" lean --log "${LOGS}/module-warning.txt" --rc 1 --root docs/examples/verify/lean/ --output "${G}/lean.json" > /dev/null
@@ -65,6 +71,16 @@ brief "${D}"
 grep -q '^| `tests/verify-lean/fixtures/kani` | 1 | \*\*1\*\* |$' "${D}/verify-brief.md" || fail "kani row"
 [ "$(j "${D}/summary.json" '(.lean // "null") + ":" + .kani')" = "null:failure" ] || fail "kani summary"
 grep -q '^kani=failure$' "${D}/out.txt" || fail "outputs"
+
+echo "== kani: every harness verified passes; a second wanted crate with no result blocks"
+K="${TMP}/kani-ok"; mkdir -p "${K}"
+printf 'Checking harness proofs::a...\nVERIFICATION:- SUCCESSFUL\nChecking harness proofs::b...\nVERIFICATION:- SUCCESSFUL\nComplete - 2 successfully verified harnesses, 0 failures, 2 total.\n' > "${TMP}/kani-ok.txt"
+python3 -I "${PY}" kani --log "${TMP}/kani-ok.txt" --rc 0 --crate crates/a --output "${K}/kani-000-a.json" > /dev/null
+brief "${K}"
+{ [ "${rc}" -eq 0 ] && [ "$(j "${K}/summary.json" '.kani')" = "success" ] && grep -q '^kani=success$' "${K}/out.txt"; } || fail "kani ok: $(cat "${K}/brief.log")"
+printf 'crates/a\ncrates/b\n' > "${K}/kani-wanted.txt"
+brief "${K}"
+{ [ "${rc}" -eq 1 ] && grep -q 'FAIL: no Kani result for crates/b' "${K}/brief.log" && ! grep -q 'no Kani result for crates/a' "${K}/brief.log"; } || fail "kani missing crate: $(cat "${K}/brief.log")"
 
 echo "== kani: non-zero exit with no harness result is a failure"
 printf 'error: could not compile `kani-fixture`\n' > "${TMP}/broken.txt"
@@ -92,6 +108,9 @@ GITHUB_OUTPUT="${P}/out.txt" python3 -I "${PY}" brief --art "${P}" --part lean >
 Q="${TMP}/partk"; mkdir -p "${Q}"
 GITHUB_OUTPUT="${Q}/out.txt" python3 -I "${PY}" brief --art "${Q}" --part kani > /dev/null
 [ ! -s "${Q}/verify-brief.md" ] || fail "part kani with nothing in scope should write an empty section"
+# report-only mode (no --gate) exits 0 even when its gate.json has a failure
+set +e; GITHUB_OUTPUT="${P}/out.txt" python3 -I "${PY}" brief --art "${P}" --part lean > /dev/null 2>&1; prc=$?; set -e
+[ "${prc}" -eq 0 ] || fail "brief without --gate must exit 0, got ${prc}"
 
 echo "== escaping: | and backticks stay inside the cell; annotation properties escaped"
 X="${TMP}/esc"; mkdir -p "${X}"
@@ -100,5 +119,15 @@ python3 -I "${PY}" lean --log "${X}/log.txt" --rc 1 --output "${X}/lean.json" > 
 grep -q '^::error file=a%2Cb.lean,line=3,col=1,title=Lean error::' "${X}/parse.log" || fail "annotation escaping: $(cat "${X}/parse.log")"
 brief "${X}"
 grep -q "^| \`a,b.lean:3\` | error | type mismatch 'x \\\\| y' |\$" "${X}/verify-brief.md" || fail "cell escaping: $(grep '^| `a' "${X}/verify-brief.md")"
+
+echo "== escaping: % in a message cannot start a workflow command; the table stops at 25 rows"
+printf 'error: c.lean:1:1: 100%% done %%0A::error::x\n' > "${X}/pct.txt"
+python3 -I "${PY}" lean --log "${X}/pct.txt" --rc 1 --output "${X}/pct.json" > "${X}/pct.log"
+grep -qF 'title=Lean error::100%25 done %250A::error::x' "${X}/pct.log" || fail "percent escaping: $(cat "${X}/pct.log")"
+T26="${TMP}/many"; mkdir -p "${T26}"
+for i in $(seq 1 26); do printf 'error: m.lean:%d:1: e%d\n' "${i}" "${i}"; done > "${T26}/log.txt"
+python3 -I "${PY}" lean --log "${T26}/log.txt" --rc 1 --output "${T26}/lean.json" > /dev/null
+brief "${T26}"
+{ [ "$(grep -c '^| `m.lean:' "${T26}/verify-brief.md")" -eq 25 ] && grep -q '1 more in the build log' "${T26}/verify-brief.md"; } || fail "row cap"
 
 echo "all lean checks passed"

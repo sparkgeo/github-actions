@@ -2141,6 +2141,7 @@ jobs:
   verify-lean:
     name: Verify Lean
     runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -2193,13 +2194,14 @@ jobs:
           T: ${{ runner.temp }}
         run: |
           { [ "${OK}" = "success" ] && [ "${SORRY}" = "failure" ] && [ "${WRONG}" = "failure" ] && [ "${EXAMPLE}" = "success" ] \
-            && [ "$(jq -r '.issues[0].kind' "${T}/lean-sorry/lean.json")" = "sorry" ] \
-            && [ "$(jq -r '.issues[0].kind' "${T}/lean-false/lean.json")" = "error" ]; } \
+            && [ "$(jq -r '.issues[0] | .kind + "@" + (.file | split("/") | last) + ":" + (.line | tostring)' "${T}/lean-sorry/lean.json")" = "sorry@Fixture.lean:2" ] \
+            && [ "$(jq -r '.issues[0] | .kind + "@" + (.file | split("/") | last) + ":" + (.line | tostring)' "${T}/lean-false/lean.json")" = "error@Fixture.lean:3" ]; } \
             || { echo "::error title=verify-lean::expected ok and example proven, sorry and false failing; got ok=${OK} sorry=${SORRY} false=${WRONG} example=${EXAMPLE}"; exit 1; }
 
   verify-kani:
     name: Verify Kani
     runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -2258,6 +2260,39 @@ jobs:
           OUT: ${{ needs.verify-lean-workflow.outputs.lean }}/${{ needs.verify-lean-workflow.outputs.kani }}/${{ needs.verify-lean-workflow.outputs.blocking }}
         run: |
           [ "${OUT}" = "success//0" ] || { echo "::error title=verify-lean::lean/kani/blocking '${OUT}' (want success//0)"; exit 1; }
+
+  # The failing path end to end: a sorry project and the overflow harness,
+  # report-only so CI stays green while the outputs are checked.
+  verify-lean-workflow-failing:
+    name: Verify Lean (workflow, failing fixtures)
+    uses: ./.github/workflows/verify-lean.yml
+    permissions:
+      contents: read
+    with:
+      project-dir: tests/verify-lean/fixtures/sorry
+      kani-dir: tests/verify-lean/fixtures/kani
+      artifact-name: verify-lean-failing
+      gate: false
+      runs-on: blacksmith-2vcpu-ubuntu-2404
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  verify-lean-workflow-failing-verify:
+    name: Verify Lean (workflow outputs, failing fixtures)
+    needs: verify-lean-workflow-failing
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Workflow outputs (sorry and overflow both fail, both block)
+        env:
+          OUT: ${{ needs.verify-lean-workflow-failing.outputs.lean }}/${{ needs.verify-lean-workflow-failing.outputs.kani }}/${{ needs.verify-lean-workflow-failing.outputs.blocking }}
+        run: |
+          [ "${OUT}" = "failure/failure/2" ] || { echo "::error title=verify-lean::lean/kani/blocking '${OUT}' (want failure/failure/2)"; exit 1; }
 
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate

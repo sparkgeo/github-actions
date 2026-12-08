@@ -44,15 +44,20 @@ runs:
       run: |
         set -euo pipefail
         ART="$(mkdir -p "${OUT}" && cd "${OUT}" && pwd)"
-        # the crate of each harness file: the nearest directory up with a Cargo.toml
-        git ls-files '*.rs' | xargs -r grep -l 'kani::proof' 2>/dev/null | while IFS= read -r f; do
+        # the crate of each harness file: the nearest directory up with a Cargo.toml.
+        # NUL-separated end to end: a path with spaces or non-ASCII bytes must not
+        # be split or quoted, or its harness would be missed and Kani never run.
+        git ls-files -z -- '*.rs' | xargs -0 -r grep -l --null -e 'kani::proof' 2>/dev/null | while IFS= read -r -d '' f; do
           d="$(dirname "${f}")"
           while [ "${d}" != "." ] && [ ! -f "${d}/Cargo.toml" ]; do d="$(dirname "${d}")"; done
-          echo "${d}"
+          printf '%s\n' "${d}"
         done | sort -u > "${ART}/kani-crates.txt" || true
-        # the crates that must get a result, as the brief names them (repository paths)
+        # the crates that must get a result, as the brief names them (repository
+        # paths; plain string joins, so '&' or '|' in a path is kept as is)
         PREFIX="$(git rev-parse --show-prefix 2>/dev/null || true)"
-        sed "s|^|${PREFIX}|" "${ART}/kani-crates.txt" > "${ART}/kani-wanted.txt"
+        while IFS= read -r c; do
+          if [ "${c}" = "." ]; then p="${PREFIX%/}"; printf '%s\n' "${p:-.}"; else printf '%s%s\n' "${PREFIX}" "${c}"; fi
+        done < "${ART}/kani-crates.txt" > "${ART}/kani-wanted.txt"
         found=false; [ -s "${ART}/kani-crates.txt" ] && found=true
         echo "  kani::proof found: ${found} ($(wc -l < "${ART}/kani-crates.txt") crate(s))"
         { echo "found=${found}"; echo "art=${ART}"; } >> "${GITHUB_OUTPUT}"
@@ -76,17 +81,20 @@ runs:
       run: |
         set -euo pipefail
         PREFIX="$(git rev-parse --show-prefix 2>/dev/null || true)"
+        # as kani-wanted.txt names it: repository path, no trailing "/."
+        crate_name() { if [ "$1" = "." ]; then local p="${PREFIX%/}"; printf '%s' "${p:-.}"; else printf '%s%s' "${PREFIX}" "$1"; fi; }
         outcome=success
         i=0
         while IFS= read -r crate; do
           # indexed, so a/b and a_b never share a result file
           i=$((i + 1)); n="$(printf '%03d' "${i}")-$(printf "%s" "$(basename "${crate}")" | tr -c 'A-Za-z0-9_-' '_')"
           rc=0
-          ( cd "${crate}" && cargo kani ) > "${ART}/kani-${n}.txt" 2>&1 || rc=$?
+          # stdin from /dev/null: cargo must not read the rest of the crate list
+          ( cd "${crate}" && cargo kani ) < /dev/null > "${ART}/kani-${n}.txt" 2>&1 || rc=$?
           grep -E '^Complete - ' "${ART}/kani-${n}.txt" || tail -5 "${ART}/kani-${n}.txt"
           [ "${rc}" -eq 0 ] || outcome=failure
           python3 -I "${GITHUB_ACTION_PATH}/../lean/lean.py" kani --log "${ART}/kani-${n}.txt" --rc "${rc}" \
-            --crate "${PREFIX}${crate}" --output "${ART}/kani-${n}.json"
+            --crate "$(crate_name "${crate}")" --output "${ART}/kani-${n}.json"
         done < "${ART}/kani-crates.txt"
         echo "outcome=${outcome}" >> "${GITHUB_OUTPUT}"
 

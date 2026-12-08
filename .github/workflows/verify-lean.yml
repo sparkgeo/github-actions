@@ -75,6 +75,12 @@ on:
           appended. Give each call in one run its own name.
         default: 'verify-lean'
         type: string
+      gate:
+        description: >-
+          Fail the run on a blocking result. false reports only: the comment
+          and the outputs (blocking counts the failures) are unchanged.
+        default: true
+        type: boolean
     outputs:
       lean:
         description: 'success or failure; empty when there is no Lean project'
@@ -122,16 +128,18 @@ jobs:
             .github/actions/lean
           persist-credentials: false
 
-      # Toolchains and the Mathlib cache, keyed on the manifest and toolchain.
+      # Toolchains and the Mathlib cache, keyed on the manifest and toolchain
+      # only: one entry per Mathlib version, not one per push (the Mathlib
+      # cache is several GB and the repository quota is 10 GB).
       - name: Restore Lean cache
+        id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: |
             ~/.elan
             ~/.cache/mathlib
             ${{ inputs.project-dir }}/.lake
-          key: lean-${{ hashFiles(format('{0}/lean-toolchain', inputs.project-dir), format('{0}/lake-manifest.json', inputs.project-dir)) }}-${{ github.sha }}
-          restore-keys: lean-${{ hashFiles(format('{0}/lean-toolchain', inputs.project-dir), format('{0}/lake-manifest.json', inputs.project-dir)) }}-
+          key: lean-${{ hashFiles(format('{0}/lean-toolchain', inputs.project-dir), format('{0}/lake-manifest.json', inputs.project-dir)) }}
 
       - id: lean
         uses: ./.sparkgeo-github-actions/.github/actions/lean
@@ -145,14 +153,14 @@ jobs:
       # Default branch only: a pull request's .lake build (PR code) must not
       # seed other runs.
       - name: Save Lean cache
-        if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
+        if: steps.cache.outputs.cache-hit != 'true' && steps.lean.outputs.lean != '' && github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: |
             ~/.elan
             ~/.cache/mathlib
             ${{ inputs.project-dir }}/.lake
-          key: lean-${{ hashFiles(format('{0}/lean-toolchain', inputs.project-dir), format('{0}/lake-manifest.json', inputs.project-dir)) }}-${{ github.sha }}
+          key: lean-${{ hashFiles(format('{0}/lean-toolchain', inputs.project-dir), format('{0}/lake-manifest.json', inputs.project-dir)) }}
 
       - id: brief
         if: always()
@@ -169,6 +177,7 @@ jobs:
           name: ${{ inputs.artifact-name }}-lean-${{ github.event.pull_request.number || github.run_id }}
           path: ${{ runner.temp }}/verify-lean
           retention-days: 30
+          overwrite: true  # a re-run of the job replaces its own upload
 
       - name: Keep the proof evidence (.olean tree, build log)
         if: always() && steps.lean.outputs.lean != ''
@@ -180,7 +189,9 @@ jobs:
             ${{ inputs.project-dir }}/.lake/build
             ${{ inputs.project-dir }}/lean-toolchain
             ${{ inputs.project-dir }}/lake-manifest.json
-          retention-days: ${{ inputs.retain-artifacts-days }}
+          # the long retention is for the merged state; a PR run's evidence is superseded by the next push
+          retention-days: ${{ github.event_name == 'pull_request' && 30 || inputs.retain-artifacts-days }}
+          overwrite: true
 
   kani:
     name: Kani
@@ -231,6 +242,7 @@ jobs:
           name: ${{ inputs.artifact-name }}-kani-${{ github.event.pull_request.number || github.run_id }}
           path: ${{ runner.temp }}/verify-kani
           retention-days: 30
+          overwrite: true  # a re-run of the job replaces its own upload
 
   # One comment and one gate over both jobs, last, so a red build always
   # arrives with its explanation attached to the PR. Runs no actions-ref code.
@@ -263,6 +275,8 @@ jobs:
       # means something was not checked.
       - id: join
         env:
+          # each call in one run gets its own comment: the marker names a non-default artifact-name
+          NAME: ${{ inputs.artifact-name }}
           LEAN_RESULT: ${{ needs.lean.result }}
           KANI_RESULT: ${{ needs.kani.result }}
         run: |
@@ -279,8 +293,19 @@ jobs:
           jq -n '$ARGS.positional' --args "${extra[@]}" > verify/extra.json
           jq -s '{tier: "standard", fail: (.[0] + ([.[1:][] | .fail] | add // [])), warn: ([.[1:][] | .warn // []] | add // [])}' \
             verify/extra.json "${gates[@]}" > verify/gate.json
+          # one summary.json for the run: each job's owned field; a job that
+          # did not finish reports failure for its tool, never a silent null
+          merged='{}'
+          for t in lean kani; do
+            if jq -e 'type == "object"' "verify/${t}/summary.json" > /dev/null 2>&1; then
+              merged="$(jq -s 'add' <(printf '%s' "${merged}") "verify/${t}/summary.json")"
+            fi
+            r="LEAN_RESULT"; [ "${t}" = kani ] && r="KANI_RESULT"
+            { [ "${!r}" = "success" ] && [ -f "verify/${t}/gate.json" ]; } || merged="$(jq --arg t "${t}" '.[$t] = "failure"' <<< "${merged}")"
+          done
+          jq '. + {strict: true, tool: "lean"}' <<< "${merged}" > verify/summary.json
           {
-            echo '<!-- verify-lean -->'
+            if [ "${NAME}" = verify-lean ]; then echo '<!-- verify-lean -->'; else printf '<!-- verify-lean:%s -->\n' "${NAME}"; fi
             echo '## Verification brief (Lean, Kani)'
             echo
             body="$(cat verify/lean/verify-brief.md verify/kani/verify-brief.md 2>/dev/null || true)"
@@ -290,6 +315,18 @@ jobs:
           } > verify/verify-brief.md
           cat verify/verify-brief.md >> "${GITHUB_STEP_SUMMARY}"
           echo "blocking=$(jq '.fail | length' verify/gate.json)" >> "${GITHUB_OUTPUT}"
+
+      - name: Keep the combined result (brief, gate.json, summary.json)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ${{ inputs.artifact-name }}-${{ github.event.pull_request.number || github.run_id }}
+          path: |
+            verify/verify-brief.md
+            verify/gate.json
+            verify/summary.json
+          retention-days: 30
+          overwrite: true
 
       # One comment per PR, found by its marker among this token's own comments
       # and edited in place, so another workflow's bot comment is never
@@ -330,8 +367,10 @@ jobs:
       - name: Gate
         env:
           GATE: verify/gate.json
+          ENFORCE: ${{ inputs.gate }}
         run: |
           [ -f "${GATE}" ] || { echo "::error title=verify-lean::no gate.json; the report could not join the results"; exit 1; }
           jq -r '.warn[] | "  warn: " + .' "${GATE}"
           jq -r '.fail[] | "  FAIL: " + .' "${GATE}"
+          if [ "${ENFORCE}" != "true" ]; then echo "  gate false: reporting only"; exit 0; fi
           jq -e '.fail | length == 0' "${GATE}" > /dev/null

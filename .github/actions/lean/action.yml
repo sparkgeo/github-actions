@@ -57,20 +57,21 @@ runs:
         SHA="${SHA:-${KNOWN[${VERSION}]:-}}"
         [ -n "${SHA}" ] || { echo "::error title=lean::no recorded checksum for elan ${VERSION}; set elan-sha256"; exit 1; }
         export ELAN_HOME="${HOME}/.elan"
-        if [ ! -x "${ELAN_HOME}/bin/elan" ]; then
-          D="${RUNNER_TEMP}/elan-${VERSION}"; mkdir -p "${D}"
-          curl -fsSL -o "${D}/elan.tar.gz" "https://github.com/leanprover/elan/releases/download/v${VERSION}/elan-x86_64-unknown-linux-gnu.tar.gz"
-          echo "${SHA}  ${D}/elan.tar.gz" | sha256sum -c --quiet
-          tar -xzf "${D}/elan.tar.gz" -C "${D}"
-          "${D}/elan-init" -y --default-toolchain none --no-modify-path > /dev/null
-        fi
+        # always from the verified tarball: an elan binary restored from a cache
+        # is never trusted (toolchains under ~/.elan may still come from it)
+        D="${RUNNER_TEMP}/elan-${VERSION}"; mkdir -p "${D}"
+        curl -fsSL --retry 3 --retry-all-errors --connect-timeout 20 --max-time 300 \
+          -o "${D}/elan.tar.gz" "https://github.com/leanprover/elan/releases/download/v${VERSION}/elan-x86_64-unknown-linux-gnu.tar.gz"
+        echo "${SHA}  ${D}/elan.tar.gz" | sha256sum -c --quiet
+        tar -xzf "${D}/elan.tar.gz" -C "${D}"
+        "${D}/elan-init" -y --default-toolchain none --no-modify-path > /dev/null
         ART="$(mkdir -p "${OUT}" && cd "${OUT}" && pwd)"
         { echo "elan-home=${ELAN_HOME}"; echo "art=${ART}"; } >> "${GITHUB_OUTPUT}"
 
     - id: build
       shell: bash
-      working-directory: ${{ inputs.project-dir }}
       env:
+        PROJECT: ${{ inputs.project-dir }}
         ELAN_HOME: ${{ steps.install.outputs.elan-home }}
         TOOLCHAIN: ${{ inputs.lean-toolchain }}
         MATHLIB_CACHE: ${{ inputs.use-mathlib-cache }}
@@ -78,6 +79,9 @@ runs:
       run: |
         set -euo pipefail
         export PATH="${ELAN_HOME}/bin:${PATH}"
+        # no project directory is no Lean project (a caller may use the workflow for Kani only)
+        if [ ! -d "${PROJECT}" ]; then echo "  no ${PROJECT} directory; skipped"; exit 0; fi
+        cd "${PROJECT}"
         if [ ! -f lakefile.lean ] && [ ! -f lakefile.toml ]; then echo "  no lakefile in $(pwd); skipped"; exit 0; fi
         PREFIX="$(git rev-parse --show-prefix 2>/dev/null || true)"
         # a project that must have a result: the brief blocks if lean.json never appears
@@ -91,7 +95,7 @@ runs:
         rc=0
         lake build --wfail > "${ART}/lake-build.txt" 2>&1 || rc=$?
         if [ "${rc}" -eq 0 ]; then tail -2 "${ART}/lake-build.txt"
-        else grep -v '^trace:' "${ART}/lake-build.txt" | tail -80; fi
+        else { grep -v '^trace:' "${ART}/lake-build.txt" || true; } | tail -80; fi
         python3 -I "${GITHUB_ACTION_PATH}/lean.py" lean --log "${ART}/lake-build.txt" --rc "${rc}" --root "${PREFIX}" --output "${ART}/lean.json"
         echo "outcome=$([ "${rc}" -eq 0 ] && echo success || echo failure)" >> "${GITHUB_OUTPUT}"
 
