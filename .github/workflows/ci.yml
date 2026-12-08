@@ -2467,17 +2467,15 @@ jobs:
         run: |
           [ "${OUT}" = "none/0" ] || { echo "::error title=sast-precommit::max-severity/error-count '${OUT}' (want none/0)"; exit 1; }
 
-  # CodeQL on this repo's own workflow files (language: actions), then the
-  # gate composite on the resulting SARIF; the gate script is unit-tested
-  # against CodeQL-shaped fixtures first.
+  # The codeql-gate script's unit tests, then the composite itself on the
+  # insecure fixture: report-only must pass with a critical count, the default
+  # gate must fail. The live CodeQL run is the sast-scan-workflow job below.
   codeql:
-    name: CodeQL
+    name: CodeQL Gate (fixtures)
     runs-on: blacksmith-2vcpu-ubuntu-2404
-    timeout-minutes: 30
+    timeout-minutes: 5
     permissions:
       contents: read
-      actions: read
-      security-events: write  # Code Scanning upload
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
@@ -2492,21 +2490,32 @@ jobs:
         shell: bash
         run: bash tests/sast-scan/run.sh
 
-      - name: Initialize CodeQL
-        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
-        with:
-          languages: actions
-          queries: security-extended
+      - name: Stage the insecure fixture (CodeQL extensions shape)
+        run: |
+          mkdir -p "${RUNNER_TEMP}/codeql-fixture"
+          cp tests/sast-scan/fixtures/results-insecure-extensions.sarif "${RUNNER_TEMP}/codeql-fixture/python.sarif"
 
-      - name: Analyze
-        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
+      - name: Gate, report only
+        id: report
+        uses: ./.github/actions/codeql-gate
         with:
-          category: /language:actions
-          output: ${{ runner.temp }}/codeql-sarif
+          sarif-dir: ${{ runner.temp }}/codeql-fixture
+          fail-on-severity: none
 
-      - uses: ./.github/actions/codeql-gate
+      - name: Gate, default threshold (must fail)
+        id: block
+        continue-on-error: true
+        uses: ./.github/actions/codeql-gate
         with:
-          sarif-dir: ${{ runner.temp }}/codeql-sarif
+          sarif-dir: ${{ runner.temp }}/codeql-fixture
+
+      - name: Composite outputs and outcome
+        env:
+          REPORT: ${{ steps.report.outputs.max-severity }}/${{ steps.report.outputs.critical-count }}/${{ steps.report.outputs.high-count }}/${{ steps.report.outputs.medium-count }}/${{ steps.report.outputs.low-count }}/${{ steps.report.outputs.info-count }}
+          BLOCK: ${{ steps.block.outcome }}
+        run: |
+          [ "${REPORT}" = "critical/1/1/1/0/1" ] || { echo "::error title=codeql-gate::report-only outputs '${REPORT}' (want critical/1/1/1/0/1)"; exit 1; }
+          [ "${BLOCK}" = "failure" ] || { echo "::error title=codeql-gate::default gate outcome '${BLOCK}' (want failure)"; exit 1; }
 
   # Dogfood the reusable workflow at the PR head on this repo's own
   # workflow files (language: actions), without the Code Scanning upload.

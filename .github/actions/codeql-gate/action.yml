@@ -7,14 +7,17 @@ description: |
 
   Severity comes from each rule's `security-severity` (a CVSS-like score on
   CodeQL security queries), mapped per docs/gate-policy.md: critical >= 9.0,
-  high >= 7.0, medium >= 4.0, low > 0. Results from code-quality queries carry
-  no score; they are reported and never block.
+  high >= 7.0, medium >= 4.0, low >= 0.1. Results from code-quality queries
+  carry no score (or one below 0.1); they are reported and never block. No
+  SARIF, a file that is not SARIF, or a score that is not a number fails the
+  gate. Code Scanning dismissals do not reach this gate: it reads the local
+  SARIF only.
 inputs:
   sarif-dir:
     description: "Directory containing the *.sarif files from codeql-action/analyze (its `output` input)."
     required: true
   fail-on-severity:
-    description: "Lowest severity that fails the build: critical, high, medium, low, or none."
+    description: "Lowest severity that fails the build: critical, high, medium (alias moderate), low, or none."
     default: "high"
 outputs:
   max-severity:
@@ -26,6 +29,15 @@ outputs:
   high-count:
     description: "Number of high results."
     value: ${{ steps.gate.outputs.high-count }}
+  medium-count:
+    description: "Number of medium results."
+    value: ${{ steps.gate.outputs.medium-count }}
+  low-count:
+    description: "Number of low results."
+    value: ${{ steps.gate.outputs.low-count }}
+  info-count:
+    description: "Number of results with no security score (quality queries); these never block."
+    value: ${{ steps.gate.outputs.info-count }}
 runs:
   using: "composite"
   steps:
