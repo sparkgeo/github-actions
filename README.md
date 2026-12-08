@@ -19,6 +19,7 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | IOC Check | [`ioc-check.yml`](.github/workflows/ioc-check.yml) | `workflow_call` | Reusable gate — matches IPs, CIDRs, domains and URLs in IaC, container and dependency sources against the Feodo Tracker (default), ThreatFox and URLhaus C2 and malware feeds; advisory by default; changed files only on PRs, one updating PR comment; `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#110) |
 | Dependency Reputation | [`dependency-reputation.yml`](.github/workflows/dependency-reputation.yml) | `workflow_call` | Reusable gate — for every dependency added in a PR, asks deps.dev for OSV malicious-package advisories, the upstream OpenSSF Scorecard and release recency; blocks on `MAL-*` and on a score below `min-scorecard`; one updating PR comment |
 | Asset Inventory | [`asset-inventory.yml`](.github/workflows/asset-inventory.yml) | `workflow_call` | Reusable register — merges the `inventory.json` artefacts that plan jobs build with the `asset-inventory` composite, renders a tag-grouped diagram, diffs against the last published inventory on PRs and publishes a rolling `asset-inventory-latest` release on the default branch |
+| Load Test | [`load-test.yml`](.github/workflows/load-test.yml) | `workflow_call` | Reusable pre-release load test — runs the repo's k6 script against a staging URL; the script's thresholds (p95, error rate, checks) are the gate; summary JSON as artefact and in the job summary. `runs-on` defaults to Blacksmith x64 (use `ubuntu-latest` without Blacksmith); `timeout-minutes` (default 30); `actions-ref` defaults to `main` (#282) |
 | Secrets Pre-commit | [`secrets-precommit.yml`](.github/workflows/secrets-precommit.yml) | `workflow_call` | Reusable Gitleaks gate — call from a consuming repo's PR workflow to block secrets in CI |
 | Secrets PR Scan | [`secrets-scan.yml`](.github/workflows/secrets-scan.yml) | `workflow_call` | Reusable TruffleHog gate — verifies matched credentials are live; hard-blocks on verified secrets; uploads SARIF to the Security tab |
 | Lint Pre-commit | [`lint-precommit.yml`](.github/workflows/lint-precommit.yml) | `workflow_call` | Reusable gate that runs the consuming repo's `.pre-commit-config.yaml` hooks in CI; language-agnostic; shared across app/IaC/Helm lint stages |
@@ -40,13 +41,17 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | SBOM Generate | [`sbom-generate.yml`](.github/workflows/sbom-generate.yml) | `workflow_call` | Reusable syft build step — generates CycloneDX and SPDX SBOMs, uploads them as a workflow artefact, attaches them to the GitHub release on `release` events; `runs-on` defaults to Blacksmith x64 (#62) |
 | SBOM Scan | [`sbom-scan.yml`](.github/workflows/sbom-scan.yml) | `workflow_call` | Reusable grype gate — downloads the SBOM artefact, matches it against the vulnerability database, blocks at or above `fail-on-severity` via the shared severity gate, uploads SARIF to the Security tab; `runs-on` defaults to Blacksmith x64 (#63) |
 | SAST Pre-commit | [`sast-precommit.yml`](.github/workflows/sast-precommit.yml) | `workflow_call` | Reusable semgrep gate — fast pattern-based SAST for any language via registry packs; inline PR annotations; SARIF to Security tab; blocks on `fail-on-severity`. Outputs `max-severity`, `error-count`. `runs-on` defaults to Blacksmith x64 (use `ubuntu-latest` without the Blacksmith app); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
+| SAST Scan | [`sast-scan.yml`](.github/workflows/sast-scan.yml) | `workflow_call` | Reusable CodeQL gate — data-flow and taint analysis, one job per language, auto-detected; alerts to Code Scanning; blocks on `fail-on-severity` via the SARIF. Outputs `max-severity` and per-severity counts; fails closed when an analysis fails or produces no SARIF. `runs-on` defaults to Blacksmith x64 (use `ubuntu-latest` without the Blacksmith app); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
 | VEX | [`vex.yml`](.github/workflows/vex.yml) | `workflow_call` | Reusable VEX publisher: checks the reviewed OpenVEX statements under `vex/`, merges them into `vex.openvex.json`, writes a CycloneDX VEX copy for Dependency-Track, uploads both as an artefact and attaches them to the release beside the SBOM; `sbom-scan.yml` takes the artefact as `vex-artifact` (#232) |
 | Build Provenance | [`build-provenance.yml`](.github/workflows/build-provenance.yml) | `workflow_call` | Reusable release step (#64) — signed SLSA build provenance (Build L2) for release files or an image digest via GitHub artifact attestations, plus an optional SBOM attestation; verified at deploy with `gh attestation verify` |
 | Test (Python) | [`test-python.yml`](.github/workflows/test-python.yml) | `workflow_call` | Reusable pytest gate — fails on failed tests or line coverage below the threshold; defines the per-runtime test contract. See [Test (Python)](#test-python) |
 | Test (Node) | [`test-node.yml`](.github/workflows/test-node.yml) | `workflow_call` | Reusable vitest / jest gate with the same contract. See [Test (Node)](#test-node) |
 | Test (Go) | [`test-go.yml`](.github/workflows/test-go.yml) | `workflow_call` | Reusable `go test -race` gate with the same contract. See [Test (Go)](#test-go) |
 | K8s Policy | [`k8s-policy.yml`](.github/workflows/k8s-policy.yml) | `workflow_call` | Reusable conftest gate — renders Helm charts / Kustomize overlays and enforces Sparkgeo org policy (approved registries, pinned images, resource requests/limits, non-root, no privileged) with the bundled Rego, plus the [tagging standard](#tagging-standard) as required labels (`require-tags`); blocks on `fail-on-severity` (a deny is `high`, a warn `medium`), on a render failure, or when nothing was found; outputs `deny-count`, `warn-count`; `runs-on` defaults to Blacksmith x64 (x64 or arm64); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#77) |
+| K8s Scan | [`k8s-scan.yml`](.github/workflows/k8s-scan.yml) | `workflow_call` | Reusable trivy gate for Helm charts and Kustomize overlays — Kubernetes misconfigurations, secrets, and CVEs in every image the rendered manifests reference (CVSS-gated by `severity-gate`); SARIF to Code Scanning. Fails closed on render, scan or image-pull failures. Outputs `max-severity`, `critical-count`, `high-count`, `medium-count`, `low-count` (misconfigurations), `secret-count`, `image-max-severity`. `runs-on` defaults to Blacksmith x64 (use `ubuntu-latest` without the Blacksmith app); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
 | Container Lint | [`container-lint.yml`](.github/workflows/container-lint.yml) | `workflow_call` | Reusable hadolint gate — Dockerfile best practices and shellcheck on `RUN`, inline PR annotations, SARIF to Security tab; blocks on `fail-on-severity` and on any base image not pinned by digest. Outputs `finding-count`, `unpinned-count`. `runs-on` defaults to Blacksmith x64 (arm64 works too; use `ubuntu-latest` without the Blacksmith app); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
+| Container Sign | [`container-sign.yml`](.github/workflows/container-sign.yml) | `workflow_call` | Reusable cosign step — signs a pushed image digest keylessly (certificate identity: `container-sign.yml@<ref>`; the caller's repository and ref are certificate claims); signature stored in the registry. `runs-on` defaults to Blacksmith x64 (use `ubuntu-latest` without the Blacksmith app); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
+| Container Verify | [`container-verify.yml`](.github/workflows/container-verify.yml) | `workflow_call` | Reusable cosign pre-deploy gate — blocks unless the image digest carries a signature from the expected workflow identity, repository (`source-repository`, required) and ref (`source-ref`). Output `identity` (empty for bundle-format signatures). `runs-on` defaults to Blacksmith x64; `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
 
 ## Composite Actions
 
@@ -72,6 +77,7 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | TFLint | [`tflint`](.github/actions/tflint/action.yml) | Recursive Terraform/OpenTofu lint; provider rule sets via consuming-repo `.tflint.hcl`; inline PR annotations. Installs a checksum-verified tflint binary | `version` (default: `0.63.1`), `directory` (default: `.`), `fail-on-severity` (default: `high`; see [gate policy](docs/gate-policy.md)), `minimum-failure-severity` (deprecated alias, default: `""`), `require-tags` (default: `true`), `tags-provider` (default: `aws`) |
 | Checkov | [`checkov`](.github/actions/checkov/action.yml) | IaC misconfiguration scan (Terraform, OpenTofu, CloudFormation, Kubernetes, Helm, …); PR annotations + SARIF; gate per `fail-on-severity`. Installs the pinned checkov release binary verified against a recorded sha256 (x86_64 only) | `version` (default: `3.3.25`), `version-sha256`, `directory` (default: `.`), `frameworks` (default: `terraform,terraform_json,cloudformation`), `fail-on-severity` (default: `high`), `skip-checks` (default: `""`), `download-external-modules` (default: `false`), `sarif-upload` (default: `true`), `sarif-category` (default: `checkov-<directory>`) |
 | Kubeconform | [`kubeconform`](.github/actions/kubeconform/action.yml) | Renders Helm charts (`helm template`) and Kustomize overlays (`kustomize build`) and validates output against Kubernetes API schemas. Installs a checksum-verified kubeconform binary | `version` (default: `0.8.0`), `charts-dir` (default: `charts`), `kustomize-dir` (default: `""`), `kubernetes-version` (default: `1.32.0`), `ignore-missing-schemas` (default: `false`) |
+| Helm/Kustomize Trivy Scan | [`k8s-scan`](.github/actions/k8s-scan/action.yml) | PR scan gate for deployment packages: trivy Kubernetes misconfiguration checks on Helm charts (inline template annotations) and rendered Kustomize overlays, secrets in chart sources and rendered overlays, and CVEs in every image the rendered manifests reference (gated on CVSS by the shared `severity-gate`). Fails closed on render, scan or image-pull failures. Checksum-verified trivy binary, cached DB, SARIF upload | `version` (default: `0.75.0`), `version-sha256` (change with `version`), `charts-dir` (default: `charts`), `kustomize-dir` (default: `""`), `fail-on-severity` (default: `high`), `scan-images` (default: `true`), `ignore-unfixed` (default: `false`), `trivyignore-path` (default: `.trivyignore`), `sarif-upload` (default: `true`), `sarif-category` (default: `trivy-k8s`) |
 | OSV-Scanner | [`osv-scanner`](.github/actions/osv-scanner/action.yml) | Scans lockfiles against the OSV database; job-level annotations + SARIF; fails at/above the CVSS threshold. Installs a checksum-verified osv-scanner binary (x64 or arm64) | `version` (default: `2.4.0`), `directory` (default: `.`), `fail-on-severity` (default: `critical`), `fail-on-malicious` (default: `true`), `sarif-upload` (default: `true`) |
 | Severity Gate | [`severity-gate`](.github/actions/severity-gate/action.yml) | Shared pass/fail gate for scanners without a native threshold: reads a findings file, annotates per package, outputs `max-score`/`max-severity`, fails at/above `fail-on-severity`; for `osv-json`, any OpenSSF malicious-package (`MAL-*`) advisory fails unless `fail-on-malicious` is `false`. Vocabulary in [docs/gate-policy.md](docs/gate-policy.md) | `findings-file` (required), `format` (`osv-json` default, or `grype-json`), `fail-on-severity` (default: `critical`), `fail-on-malicious` (default: `true`) |
 | Syft SBOM | [`syft`](.github/actions/syft/action.yml) | Generates a Software Bill of Materials (CycloneDX JSON, SPDX JSON) from a directory or an image reference; writes `sbom/sbom.cyclonedx.json` and `sbom/sbom.spdx.json`. Installs a checksum-verified syft binary (x64 or arm64) | `version` (default: `1.54.1`), `target` (default: `.`), `formats` (default: `cyclonedx-json,spdx-json`), `output-dir` (default: `sbom`) |
@@ -86,6 +92,7 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | K8s Policy | [`k8s-policy`](.github/actions/k8s-policy/action.yml) | Renders Helm charts / Kustomize overlays and evaluates them with conftest against the bundled org policy set ([`policies/`](.github/actions/k8s-policy/policies)); error annotations + job summary per violation. Installs a checksum-verified conftest binary | `version` (default: `0.71.1`), `charts-dir` (default: `charts`), `kustomize-dir` (default: `""`), `policy-path` (default: `""`), `data-path` (default: `""`), `fail-on-severity` (default: `high`), `require-tags` (default: `true`). Outputs `deny-count`, `warn-count`. x64 and arm64 |
 | Hadolint | [`hadolint`](.github/actions/hadolint/action.yml) | Dockerfile lint (hadolint rules, CIS practices, shellcheck on `RUN`) plus a digest-pin check on every `FROM`; annotations + SARIF; gate per `fail-on-severity`. Installs hadolint checked against a SHA-256 recorded in the action (Linux x64 or arm64). `sarif-upload` needs `security-events: write` on the job; set it to `false` without that | `version` (default: `2.15.1`), `version-sha256` (needed for a non-default version), `dockerfile-pattern` (default: `**/Dockerfile*,**/*.dockerfile`), `fail-on-severity` (default: `high`), `ignore-rules` (default: `""`), `require-digest-pin` (default: `true`), `sarif-upload` (default: `true`) |
 | Semgrep | [`semgrep`](.github/actions/semgrep/action.yml) | Pattern-based SAST (semgrep registry packs or local rules); inline annotations, step-summary counts, SARIF; gate per `fail-on-severity`. Installed from PyPI with `--require-hashes` against a committed lock file | `config` (default: `p/default`), `directory` (default: `.`), `fail-on-severity` (default: `high`), `exclude` (default: `""`), `python-version` (default: `3.12`), `sarif-upload` (default: `true`), `sarif-category` (default: `semgrep`); outputs `max-severity`, `error-count`, `critical-count` |
+| CodeQL Gate | [`codeql-gate`](.github/actions/codeql-gate/action.yml) | Turns `codeql-action/analyze` SARIF into a pass/fail check: inline annotations, step-summary counts, gate on each rule's `security-severity` | `sarif-dir` (required), `fail-on-severity` (default: `high`) |
 | Infracost | [`infracost`](.github/actions/infracost/action.yml) | Checksum-verified Infracost with `breakdown`, `diff` (plus the `gate.py` threshold gate) and `comment` modes over per-stack plan JSON; `plan.sh` and `mkconfig.sh` next to it produce the plans and the config file | `mode` (required), `api-key`, `stacks-file`, `plans-dir`, `usage-file`, `compare-to`, `out-file`, `max-monthly-increase` (default: `0`), `max-percent-increase` (default: `0`), `pull-request`, `github-token`, `version` (default: `0.10.46`) |
 | Verification Map | [`verify-map`](.github/actions/verify-map/action.yml) | Validates `verify.yml` with jsonschema, maps the changed files, checks the PR body table, writes `verify-map.json` | `map-path` (default: `verify.yml`), `high-risk-globs`, `changed-list`, `pr-body-path`, `require-table` (default: `false`), `strict-high-risk` (default: `false`), `output-path` |
 | Threat Feeds | [`threat-feeds`](.github/actions/threat-feeds/action.yml) | Downloads the daily threat-intelligence snapshot from this repo's releases, checks each file against `SHA256SUMS` and the envelope `schema_version`, warns when stale, caches per snapshot; exposes `feeds-dir` with one JSON per feed. GitHub is the only egress | `feeds` (default: `kev,epss,feodo`), `ref` (default: `latest`), `repository` (default: `sparkgeo/github-actions`), `token` (default: `github.token`), `max-age-days` (default: `3`) |
@@ -105,6 +112,8 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | Alloy | [`alloy`](.github/actions/alloy/action.yml) | Alloy 6 CLI from the checksum-verified release; every `check` and `run`, with `expect` | `specs-dir` (default: `specs/`), `specs-list`, `alloy-version` (default: `6.2.0`), `alloy-sha256`, `timeout-seconds` (default: `480`), `output-dir`, `gate` (default: `true`) |
 | Lean | [`lean`](.github/actions/lean/action.yml) | elan from the checksum-verified release, the project's toolchain, the Mathlib cache, `lake build --wfail`; annotates errors and `sorry` | `project-dir` (default: `proofs/`), `lean-toolchain`, `use-mathlib-cache` (default: `true`), `elan-version` (default: `4.2.4`), `elan-sha256`, `output-dir`, `gate` (default: `true`) |
 | Kani | [`kani`](.github/actions/kani/action.yml) | Detects `kani::proof` in tracked `.rs` files, installs `kani-verifier` pinned, runs `cargo kani` per crate | `working-directory` (default: `.`), `kani-version` (default: `0.68.0`), `output-dir`, `gate` (default: `true`) |
+| Cosign Sign / Verify | [`cosign`](.github/actions/cosign/action.yml) | Signs (`mode: sign`) or verifies (`mode: verify`) a container image digest with Sigstore keyless signing; rejects tag references. Installs cosign checked against a recorded sha256 (x64 only) | `version` (default: `3.1.6`), `version-sha256` (change with `version`), `mode` (required), `image` (required, digest reference), `certificate-identity-regexp` (default: `""`), `certificate-oidc-issuer` (default: `https://token.actions.githubusercontent.com`), `certificate-github-workflow-repository` (required for verify), `certificate-github-workflow-ref` (default: `""`) |
+| k6 Load Test | [`k6`](.github/actions/k6/action.yml) | Runs a k6 script with `BASE_URL` set to `target-url`; fails when the script's thresholds are crossed; renders requests, p95, error rate, checks and every threshold into the job summary. Installs a k6 binary checked against a recorded sha256 (x64 only) | `version` (default: `2.4.0`), `version-sha256`, `script` (default: `tests/load/script.js`), `target-url` (required), `vus` and `duration` (default empty: the script's options apply), `extra-args` (whitespace-split), `summary-file` (default `$RUNNER_TEMP/k6-summary.json`); x64 Linux only. Outputs `thresholds-failed`, `thresholds-total`, `p95-ms`, `error-rate`, `requests`, `rps`, `summary-file` |
 
 ### GitHub Actionlint
 
@@ -593,6 +602,41 @@ Findings are emitted as job-level error annotations naming the failing chart/ove
 
 For the local fast-feedback stage, copy [`examples/helm.pre-commit-config.yaml`](examples/helm.pre-commit-config.yaml) to your repo root as `.pre-commit-config.yaml` (`helm lint`) and gate it in CI with `lint-precommit.yml`.
 
+### K8s Scan (trivy on Helm / Kustomize)
+
+The PR-stage security gate for deployment packages, next to [Lint Helm](#lint-helm-kubeconform) (schema validity). Runs [trivy](https://trivy.dev) three ways in one job: Kubernetes misconfiguration checks (NSA/CISA hardening, `KSV-*` rules) on every Helm chart under `charts-dir` and every rendered Kustomize overlay under `kustomize-dir` (found the same way as Lint Helm and K8s Policy: any depth, vendored subcharts and Kustomize Components skipped); secret detection on chart sources (values files, templates) and rendered overlays; and a vulnerability scan of every container image the rendered manifests reference. Findings are inline PR annotations on Helm templates (job-level for rendered overlays and images), summarised in the job, uploaded as SARIF, and the job blocks per `fail-on-severity` (default `high`). Image CVEs are scored on CVSS by the shared `severity-gate`, as in Container Scan; misconfigurations have only trivy's label (see [gate policy](docs/gate-policy.md)). A secret blocks unless `fail-on-severity` is `none`. A chart or overlay that fails to render, a failed trivy run, or an image that cannot be pulled always fails the job; finding nothing to scan fails unless the gate is `none`.
+
+```yaml
+# .github/workflows/k8s-scan.yml
+name: K8s Scan
+on: [pull_request]
+permissions:
+  contents: read
+  security-events: write   # SARIF upload
+jobs:
+  trivy:
+    uses: sparkgeo/github-actions/.github/workflows/k8s-scan.yml@<SHA>
+    with:
+      actions-ref: <SHA>          # pin to the SAME SHA so the composite is immutable too
+      charts-dir: charts          # default; a single chart directory also works
+      # kustomize-dir: deploy/overlays
+      # fail-on-severity: high    # default
+      # ignore-unfixed: true      # skip CVEs with no fix yet
+```
+
+**Images.** References are collected from `helm template` / `kustomize build` output, so whatever `values.yaml` or `images:` pins is what gets scanned. Public registries (Docker Hub, GHCR, GCR, ECR Public) need nothing. For a private registry the login must happen before the scan in the same job, which a reusable workflow cannot do: use the composite directly instead (`aws-oidc-auth` + `aws ecr get-login-password | docker login`, then `uses: sparkgeo/github-actions/.github/actions/k8s-scan@<SHA>`). An image that cannot be pulled fails the job (it would otherwise pass unscanned). `scan-images: false` turns the image stage off.
+
+**Accepted risks.** A `.trivyignore` at the repo root (one `KSV-xxxx` or `CVE-xxxx` per line, with an expiry comment) is applied to every stage. Inline, Helm templates also accept `# trivy:ignore:KSV-0014` on the offending line.
+
+**Renovate for image tags.** Trivy gates what is pinned; Renovate keeps it current. For charts that pin tags in `values.yaml`, enable the `helm-values` manager and, for a private registry, give Renovate credentials in its own host configuration (`hostRules` in the self-hosted or app settings, never a token in `renovate.json`; see Renovate's private registry docs):
+
+```json
+{
+  "helm-values": { "enabled": true },
+  "kustomize": { "enabled": true }
+}
+```
+
 ### Container Lint (hadolint)
 
 The pre-build gate for Dockerfiles. [hadolint](https://github.com/hadolint/hadolint) parses the Dockerfile into an AST and checks it against Docker best practices and the CIS Docker Benchmark, running shellcheck on every `RUN` line. No image build and no Docker daemon, so it is fast enough for pre-commit. The composite adds one check hadolint does not have: every `FROM` must be pinned by digest.
@@ -740,6 +784,38 @@ repos:
 ```
 
 **Install.** semgrep publishes no standalone binary, so the composite installs from PyPI with `pip install --require-hashes --no-deps` against `.github/actions/semgrep/requirements.txt`, a complete hash-locked set of semgrep and its dependencies. The lock overrides semgrep's `mcp==1.29.0` pin with a patched mcp; the header of the file gives the `uv pip compile` command to regenerate it. Bumps come from the central Renovate runner (#86).
+
+### SAST Scan (CodeQL)
+
+The deep SAST tier. [CodeQL](https://codeql.github.com/) builds a database of the code and runs data-flow and taint queries that follow untrusted input across files and function calls, which pattern matching (`sast-precommit.yml`) cannot do. Alerts appear in the Security tab under Code scanning; the `codeql-gate` composite makes them a blocking check.
+
+```yaml
+# .github/workflows/sast.yml  (in each consuming repo)
+name: SAST
+on: [pull_request]
+jobs:
+  codeql:
+    uses: sparkgeo/github-actions/.github/workflows/sast-scan.yml@<SHA>
+    permissions:
+      contents: read
+      actions: read
+      security-events: write   # Code Scanning upload
+    with:
+      actions-ref: <SHA>
+      # languages: python,javascript-typescript   # empty auto-detects
+      queries: security-extended
+      fail-on-severity: high
+```
+
+**Languages.** One analysis job per language. Empty `languages` maps the repository's GitHub language list onto CodeQL identifiers and adds `actions` whenever `.github/workflows` has files, so workflow injection queries always run. Supported: `actions`, `cpp`, `csharp`, `go`, `java-kotlin`, `javascript-typescript`, `python`, `ruby`, `rust`. `swift` needs a macOS runner and is rejected; auto-detect skips it. A repository with no supported language fails the detect job: set `languages`, or do not call the workflow. Interpreted languages always use `build-mode: none` and `go` always uses `autobuild`. For `cpp`, `csharp`, `java-kotlin` and `rust`, `build-mode` is `none` (default, no build step) or `autobuild`; `manual` is not supported, because a reusable workflow cannot run the caller's build steps.
+
+**Query suites.** `security-extended` (default; OWASP Top 10 plus extended CWE coverage), `security-and-quality` (adds maintainability queries, which the gate reports but never blocks on), `default` (core, fastest).
+
+**Severity.** CodeQL attaches a CVSS-like `security-severity` to every security query. The gate maps it per the gate policy: `critical` ≥ 9.0, `high` ≥ 7.0 (default threshold), `medium` ≥ 4.0 (alias `moderate`), `low` ≥ 0.1, `none` reports only. Quality findings have no score and never block. The gate fails closed: it fails when detect or any analyze job fails, when no SARIF arrives, when a file is not SARIF, or when a score is not a number. Outputs: `max-severity` and `critical-count`, `high-count`, `medium-count`, `low-count`, `info-count`.
+
+**Accepted risk.** The gate reads the SARIF from this run, not Code Scanning, so dismissing an alert in the Security tab does not stop it blocking. Exclude an accepted finding in a CodeQL config file passed as `config-file`: `query-filters` (exclude a query id) or `paths-ignore`, with the reason in a comment. The config file is read from the pull request's checkout, so put it under CODEOWNERS: a PR that edits it can switch queries off. Dismiss the alert in the Security tab as well, so the record is audited.
+
+**Private repositories.** Code Scanning upload needs GitHub Code Security. Set `sarif-upload: false`; the gate still runs on the SARIF kept as a workflow artifact.
 
 ### Tagging standard
 
@@ -1438,6 +1514,80 @@ CVE-2024-12345
 **VEX.** When a finding has been triaged as not affected, record it as an OpenVEX statement rather than a `.trivyignore` line. `vex.yml` (#232) publishes the statements beside the SBOM; pass its artefact as `vex-artifact: vex`. trivy runs with `--vex --show-suppressed`, so a covered finding becomes a "not affected per VEX" notice, is counted in the job summary, and is left out of the gate. Name the package URL as the product (for example `pkg:apk/alpine/busybox@1.36.0-r9`). trivy and grype both match that form, so one statement serves the image scan and the SBOM scan.
 
 **Egress.** The vulnerability DB comes from `ghcr.io` (`aquasecurity/trivy-db`), cached per day; the image registry (`ghcr.io`, ECR, `cgr.dev`, …) when `image-ref` is used.
+
+### Container Sign / Verify (cosign)
+
+The registry stage of container security. The PR gate (`container-scan.yml`, issue #14) answers "is this image clean?"; these two answer "is the image being deployed the exact artefact that passed CI?". [cosign](https://github.com/sigstore/cosign) signs the image **digest** keylessly: the signing identity comes from the workflow's GitHub Actions OIDC token, so there is no key to store or rotate, the signature lives in the registry next to the image, and the Rekor transparency log records it. Verification before deploy blocks any image that was not signed by the expected workflow: a tampered image, an image pushed around CI, or an image from a side channel.
+
+```yaml
+# .github/workflows/deploy.yml
+jobs:
+  build-and-push:
+    # ... docker/build-push-action with outputs.digest ...
+
+  sign:
+    needs: build-and-push
+    uses: sparkgeo/github-actions/.github/workflows/container-sign.yml@<SHA>
+    permissions:
+      contents: read    # sparse checkout of the cosign composite
+      id-token: write   # Sigstore keyless signing
+      packages: write   # write the signature next to the image on GHCR
+    with:
+      actions-ref: <SHA>
+      image-digest: ghcr.io/sparkgeo/app@${{ needs.build-and-push.outputs.digest }}
+
+  verify:
+    needs: [build-and-push, sign]
+    uses: sparkgeo/github-actions/.github/workflows/container-verify.yml@<SHA>
+    permissions:
+      contents: read
+      packages: read
+    with:
+      actions-ref: <SHA>
+      image-digest: ghcr.io/sparkgeo/app@${{ needs.build-and-push.outputs.digest }}
+      # The certificate identity is the workflow that ran cosign: container-sign.yml at the pinned SHA.
+      certificate-identity-regexp: '^https://github\.com/sparkgeo/github-actions/\.github/workflows/container-sign\.yml@<SHA>$'
+      # Who called it, and from which ref: without these, any repo calling container-sign.yml passes.
+      source-repository: sparkgeo/app
+      source-ref: refs/heads/main
+
+  deploy:
+    needs: verify
+    # ...
+```
+
+Both workflows log in to GHCR with the job token automatically. For another registry (ECR, Docker Hub) pass `registry-username` and `registry-password` as workflow secrets; for ECR obtain them in a prior job with `aws-oidc-auth` and `aws ecr get-login-password`. Only digest references are accepted; a tag can be re-pointed after signing, so signing a tag proves nothing. Fulcio records the workflow that ran cosign as the certificate identity, so a signature made through `container-sign.yml` carries `container-sign.yml@<SHA>`, not the caller's workflow; the caller's repository and ref are separate certificate claims. `source-repository` is therefore required and `source-ref` recommended: the identity alone matches any repository that calls the same reusable workflow. The identity regexp must start with `^` (verify refuses anything else) and should end with `$`. Signing uses the public Sigstore instance, so the certificate, which names the caller's repository, workflow, ref and commit SHA, is published in the public Rekor log for good: a private repository whose name or branches must stay private should not sign this way (GitHub artifact attestations use a private Sigstore instance for private repositories). A workflow that runs the `cosign` composite itself (no reusable workflow) has its own file as the identity. The verify workflow's `identity` output names the signer for legacy-format signatures only; cosign v3 signs in the Sigstore bundle format, for which cosign does not report the subject, so treat the regexp as the record of what was enforced.
+
+### Load Test (k6)
+
+A load test is a gate, not a report: the k6 script in the consuming repo declares thresholds, and [`load-test.yml`](.github/workflows/load-test.yml) fails when any is crossed (issue #74). Run it against staging or a preview URL before a production release, never against production.
+
+```yaml
+# .github/workflows/load-test.yml in the consuming repo
+on:
+  workflow_dispatch:
+    inputs:
+      target-url:
+        # A fixed list, so a dispatcher cannot aim the load at production
+        # or a third-party host.
+        type: choice
+        options:
+          - https://stac-staging.example.com
+          - https://stac-preview.example.com
+jobs:
+  load:
+    permissions:
+      contents: read
+    uses: sparkgeo/github-actions/.github/workflows/load-test.yml@<SHA>
+    with:
+      actions-ref: <SHA>
+      script: tests/load/script.js
+      target-url: ${{ inputs.target-url }}
+      vus: 20
+      duration: 2m
+```
+
+The script reads `__ENV.BASE_URL`. [`docs/examples/k6/stac-search.js`](docs/examples/k6/stac-search.js) exercises `GET /collections` and `POST /search` with a bbox on a STAC API with thresholds `p(95)<800`, `rate<0.01` failed requests and over 99 % of checks passing; copy it to `tests/load/script.js` and adjust the bbox. `vus` and `duration` default to empty, which leaves the script's own options; a value overrides the script's `scenarios` and `stages`. `extra-args` is split on whitespace and quotes are not honoured. The workflow declares no secrets: a target that needs credentials is out of scope for now, so do not pass tokens through `extra-args` (inputs are not masked). Give each call in one run its own `artifact-name` (default `k6-summary`). Outputs: `p95-ms`, `error-rate`, `requests`, `thresholds-failed`, `thresholds-total`. The job summary shows requests, requests per second, p95 and max latency, error rate, checks and a pass/fail row per threshold; `k6-summary.json` is the artefact. k6's usage report is disabled (`K6_NO_USAGE_REPORT`).
 
 ## Consuming repo CI setup
 

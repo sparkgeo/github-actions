@@ -1,0 +1,120 @@
+name: Load Test
+
+# Reusable pre-release load test (issue #74): runs the consuming repo's k6
+# script against a staging or preview URL and fails the job when the script's
+# thresholds (p95 latency, error rate, checks) are crossed. The summary JSON
+# is kept as an artefact and rendered into the job summary.
+#
+# Deliberately does NOT use step-security/harden-runner: this workflow runs in
+# the caller's context and may be consumed by private repos where third-party
+# CI telemetry is not acceptable. See docs/approved-actions.md.
+
+on:
+  workflow_call:
+    inputs:
+      script:
+        description: 'Path to the k6 script in the consuming repo'
+        default: 'tests/load/script.js'
+        type: string
+      target-url:
+        description: 'Base URL under test, exported to the script as BASE_URL'
+        required: true
+        type: string
+      vus:
+        description: 'Virtual users (k6 --vus). Empty leaves the script options; a value overrides its scenarios and stages'
+        default: ''
+        type: string
+      duration:
+        description: 'Run duration, e.g. 1m. Empty leaves the script options; a value overrides its scenarios and stages'
+        default: ''
+        type: string
+      extra-args:
+        description: 'Extra arguments passed to k6 run, split on whitespace (quotes not honoured)'
+        default: ''
+        type: string
+      artifact-name:
+        description: 'Name of the summary artefact; give each call in one run its own'
+        default: 'k6-summary'
+        type: string
+      actions-ref:
+        description: >-
+          Ref or commit SHA of sparkgeo/github-actions to load the k6
+          composite from. Pin this to the SAME SHA you pinned load-test.yml
+          to; the default main floats (#282).
+        default: 'main'
+        type: string
+      runs-on:
+        description: 'Runner label. x64 only; use ubuntu-latest without Blacksmith'
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      timeout-minutes:
+        description: 'Job timeout; keep it above duration plus setup'
+        default: 30
+        type: number
+    outputs:
+      p95-ms:
+        description: 'http_req_duration p(95) in milliseconds'
+        value: ${{ jobs.k6.outputs.p95-ms }}
+      error-rate:
+        description: 'http_req_failed rate in percent'
+        value: ${{ jobs.k6.outputs.error-rate }}
+      requests:
+        description: 'HTTP requests made'
+        value: ${{ jobs.k6.outputs.requests }}
+      thresholds-failed:
+        description: 'Thresholds crossed'
+        value: ${{ jobs.k6.outputs.thresholds-failed }}
+      thresholds-total:
+        description: 'Thresholds declared'
+        value: ${{ jobs.k6.outputs.thresholds-total }}
+
+# No permissions block: a reusable workflow inherits the caller job's granted
+# permissions. The caller grants `contents: read`. See README.
+jobs:
+  k6:
+    name: k6
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    outputs:
+      p95-ms: ${{ steps.k6.outputs.p95-ms }}
+      error-rate: ${{ steps.k6.outputs.error-rate }}
+      requests: ${{ steps.k6.outputs.requests }}
+      thresholds-failed: ${{ steps.k6.outputs.thresholds-failed }}
+      thresholds-total: ${{ steps.k6.outputs.thresholds-total }}
+    steps:
+      - name: Checkout repository under test
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      # Load the composite action at actions-ref into a fixed path, then invoke
+      # it locally. Immutable only when the caller pins actions-ref to a SHA;
+      # the default main floats (#282).
+      - name: Checkout k6 composite action
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          persist-credentials: false
+          dissociate: true
+          sparse-checkout: |
+            .github/actions/k6
+
+      - id: k6
+        uses: ./.sparkgeo-github-actions/.github/actions/k6
+        with:
+          script: ${{ inputs.script }}
+          target-url: ${{ inputs.target-url }}
+          vus: ${{ inputs.vus }}
+          duration: ${{ inputs.duration }}
+          extra-args: ${{ inputs.extra-args }}
+          summary-file: ${{ runner.temp }}/k6-summary.json
+
+      - name: Upload summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ runner.temp }}/k6-summary.json
+          if-no-files-found: ignore

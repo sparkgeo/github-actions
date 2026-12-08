@@ -1,0 +1,15 @@
+{
+  "SchemaVersion": 2,
+  "ArtifactName": "rendered",
+  "ArtifactType": "filesystem",
+  "Results": [
+    {
+      "Target": "kustomize overlay synthetic (rendered)",
+      "Class": "config",
+      "Misconfigurations": [
+        { "ID": "KSV-0003", "Title": "Unknown severity", "Message": "m", "Severity": "UNKNOWN", "Status": "FAIL" },
+        { "ID": "KSV-0004", "Title": "Passing check", "Message": "m", "Severity": "CRITICAL", "Status": "PASS" }
+      ]
+    }
+  ]
+}
