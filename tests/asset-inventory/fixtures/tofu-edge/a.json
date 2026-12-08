@@ -20,7 +20,8 @@
               "owner": "team-edge",
               "project": "prescient",
               "environment": "dev",
-              "data-class": "internal"
+              "data-class": "internal",
+              "exposure": "internal"
             }
           }
         },
@@ -33,7 +34,8 @@
           "values": {
             "bucket": "pending",
             "tags": {
-              "data-class": "internal"
+              "data-class": "internal",
+              "exposure": "internal"
             }
           }
         },
@@ -49,7 +51,8 @@
               "owner": "team-edge",
               "project": "prescient",
               "environment": "dev",
-              "data-class": "internal"
+              "data-class": "internal",
+              "exposure": "internal"
             }
           }
         },
@@ -64,7 +67,8 @@
             "tags_all": {
               "project": "prescient",
               "environment": "dev",
-              "data-class": "internal"
+              "data-class": "internal",
+              "exposure": "internal"
             }
           }
         }
@@ -85,7 +89,8 @@
                   "owner": "team-edge",
                   "project": "prescient",
                   "environment": "dev",
-                  "data-class": "internal"
+                  "data-class": "internal",
+                  "exposure": "internal"
                 }
               }
             }

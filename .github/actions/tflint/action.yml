@@ -130,9 +130,9 @@ runs:
         # exit 2 = issues found; exit 1 = tflint could not run, which always fails.
         if [ "${rc}" -eq 2 ]; then
           if [ "${BLOCK}" = "true" ]; then
-            echo "::error title=tflint::resources are missing required tags (owner, project, environment, data-class); see https://github.com/sparkgeo/github-actions/blob/main/docs/tagging-standard.md"
+            echo "::error title=tflint::resources are missing required tags (owner, project, environment, data-class, exposure); see https://github.com/sparkgeo/github-actions/blob/main/docs/tagging-standard.md"
           else
-            echo "::warning title=tflint::resources are missing required tags (owner, project, environment, data-class); reported only at fail-on-severity ${FAIL_ON}"
+            echo "::warning title=tflint::resources are missing required tags (owner, project, environment, data-class, exposure); reported only at fail-on-severity ${FAIL_ON}"
             rc=0
           fi
         fi

@@ -2,7 +2,7 @@
 """Live-account drift against the org asset register (issue #117).
 
 Usage: drift.py --live rows.json --register assets.json --output drift.json --report report.md
-                [--account ID] [--required-tags owner,project,environment,data-class]
+                [--account ID] [--required-tags owner,project,environment,data-class,exposure]
 
 --live is `steampipe query --output json` of aws_tagging_resource (arn, name,
 region, account_id, tags). --register is assets.json from the asset-register
@@ -31,7 +31,7 @@ from pathlib import Path
 
 TITLE = "asset-drift"
 # Mirrors policies/tags/standard.yml; tests/tagging/run.sh fails when it drifts.
-DEFAULT_REQUIRED = "owner,project,environment,data-class"
+DEFAULT_REQUIRED = "owner,project,environment,data-class,exposure"
 MAX_ANNOTATIONS = 10   # GitHub shows 10 warnings per step; the rest go into one line
 MAX_ROWS = 50          # per report list; the full lists are in drift.json
 # Register type prefix to ARN service, where the two differ. Others: the

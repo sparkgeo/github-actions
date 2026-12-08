@@ -9,7 +9,8 @@
           "owner": "team-edge",
           "project": "prescient",
           "environment": "dev",
-          "data-class": "internal"
+          "data-class": "internal",
+          "exposure": "internal"
         }
       },
       "Metadata": {
@@ -35,6 +36,10 @@
           },
           {
             "Key": "data-class",
+            "Value": "internal"
+          },
+          {
+            "Key": "exposure",
             "Value": "internal"
           }
         ]
