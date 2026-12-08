@@ -2728,16 +2728,17 @@ jobs:
   # that must fail.
   k6:
     name: k6
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411  # v2.19.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
         with:
           egress-policy: audit
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
 
@@ -2783,6 +2784,37 @@ jobs:
           [ "${PASS_REQUESTS}" -gt 0 ] || { echo "::error title=k6::passing run made no requests"; exit 1; }
           [ "${CROSSED}" = "failure" ] || { echo "::error title=k6::crossed-threshold run did not fail"; exit 1; }
           [ "${CROSSED_FAILED}" = "1" ] || { echo "::error title=k6::expected 1 crossed threshold, got ${CROSSED_FAILED}"; exit 1; }
+
+  # Dogfood load-test.yml. Its job runs on another runner, so the local target
+  # above is out of reach; the noop script makes no HTTP requests and checks
+  # the wiring (checkout, composite at actions-ref, outputs).
+  load-test-workflow:
+    name: Load Test (workflow)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/load-test.yml
+    with:
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      script: tests/k6/fixtures/noop.js
+      target-url: http://127.0.0.1:9
+      vus: 1
+      duration: 2s
+      timeout-minutes: 10
+
+  load-test-workflow-verify:
+    name: Load Test (workflow outputs)
+    needs: load-test-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Workflow outputs
+        env:
+          P95: ${{ needs.load-test-workflow.outputs.p95-ms }}
+          ERRORS: ${{ needs.load-test-workflow.outputs.error-rate }}
+        run: |
+          # No HTTP requests: no p95, and a 0.0 error rate.
+          [ -z "${P95}" ] && [ "${ERRORS}" = "0.0" ] || { echo "::error title=k6::outputs p95='${P95}' error-rate='${ERRORS}' (want '' and 0.0)"; exit 1; }
 
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
