@@ -49,6 +49,8 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | K8s Policy | [`k8s-policy.yml`](.github/workflows/k8s-policy.yml) | `workflow_call` | Reusable conftest gate — renders Helm charts / Kustomize overlays and enforces Sparkgeo org policy (approved registries, pinned images, resource requests/limits, non-root, no privileged) with the bundled Rego, plus the [tagging standard](#tagging-standard) as required labels (`require-tags`); blocks on `fail-on-severity` (a deny is `high`, a warn `medium`), on a render failure, or when nothing was found; outputs `deny-count`, `warn-count`; `runs-on` defaults to Blacksmith x64 (x64 or arm64); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#77) |
 | K8s Scan | [`k8s-scan.yml`](.github/workflows/k8s-scan.yml) | `workflow_call` | Reusable trivy gate for Helm charts and Kustomize overlays — Kubernetes misconfigurations, secrets, and CVEs in every image the rendered manifests reference (CVSS-gated by `severity-gate`); SARIF to Code Scanning. Fails closed on render, scan or image-pull failures. Outputs `max-severity`, `critical-count`, `high-count`, `medium-count`, `low-count` (misconfigurations), `secret-count`, `image-max-severity`. `runs-on` defaults to Blacksmith x64 (use `ubuntu-latest` without the Blacksmith app); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
 | Container Lint | [`container-lint.yml`](.github/workflows/container-lint.yml) | `workflow_call` | Reusable hadolint gate — Dockerfile best practices and shellcheck on `RUN`, inline PR annotations, SARIF to Security tab; blocks on `fail-on-severity` and on any base image not pinned by digest. Outputs `finding-count`, `unpinned-count`. `runs-on` defaults to Blacksmith x64 (arm64 works too; use `ubuntu-latest` without the Blacksmith app); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
+| Container Sign | [`container-sign.yml`](.github/workflows/container-sign.yml) | `workflow_call` | Reusable cosign step — signs a pushed image digest keylessly with the calling workflow's OIDC identity; signature stored in the registry. `runs-on` defaults to Blacksmith x64 (use `ubuntu-latest` without the Blacksmith app); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
+| Container Verify | [`container-verify.yml`](.github/workflows/container-verify.yml) | `workflow_call` | Reusable cosign pre-deploy gate — blocks unless the image digest carries a signature from the expected workflow identity. Output `identity` (empty for bundle-format signatures). `runs-on` defaults to Blacksmith x64; `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
 
 ## Composite Actions
 
@@ -109,6 +111,7 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | Alloy | [`alloy`](.github/actions/alloy/action.yml) | Alloy 6 CLI from the checksum-verified release; every `check` and `run`, with `expect` | `specs-dir` (default: `specs/`), `specs-list`, `alloy-version` (default: `6.2.0`), `alloy-sha256`, `timeout-seconds` (default: `480`), `output-dir`, `gate` (default: `true`) |
 | Lean | [`lean`](.github/actions/lean/action.yml) | elan from the checksum-verified release, the project's toolchain, the Mathlib cache, `lake build --wfail`; annotates errors and `sorry` | `project-dir` (default: `proofs/`), `lean-toolchain`, `use-mathlib-cache` (default: `true`), `elan-version` (default: `4.2.4`), `elan-sha256`, `output-dir`, `gate` (default: `true`) |
 | Kani | [`kani`](.github/actions/kani/action.yml) | Detects `kani::proof` in tracked `.rs` files, installs `kani-verifier` pinned, runs `cargo kani` per crate | `working-directory` (default: `.`), `kani-version` (default: `0.68.0`), `output-dir`, `gate` (default: `true`) |
+| Cosign Sign / Verify | [`cosign`](.github/actions/cosign/action.yml) | Signs (`mode: sign`) or verifies (`mode: verify`) a container image digest with Sigstore keyless signing; rejects tag references. Installs cosign checked against a recorded sha256 (x64 only) | `version` (default: `3.1.6`), `version-sha256` (change with `version`), `mode` (required), `image` (required, digest reference), `certificate-identity-regexp` (default: `""`), `certificate-oidc-issuer` (default: `https://token.actions.githubusercontent.com`) |
 
 ### GitHub Actionlint
 
@@ -1509,6 +1512,45 @@ CVE-2024-12345
 **VEX.** When a finding has been triaged as not affected, record it as an OpenVEX statement rather than a `.trivyignore` line. `vex.yml` (#232) publishes the statements beside the SBOM; pass its artefact as `vex-artifact: vex`. trivy runs with `--vex --show-suppressed`, so a covered finding becomes a "not affected per VEX" notice, is counted in the job summary, and is left out of the gate. Name the package URL as the product (for example `pkg:apk/alpine/busybox@1.36.0-r9`). trivy and grype both match that form, so one statement serves the image scan and the SBOM scan.
 
 **Egress.** The vulnerability DB comes from `ghcr.io` (`aquasecurity/trivy-db`), cached per day; the image registry (`ghcr.io`, ECR, `cgr.dev`, …) when `image-ref` is used.
+
+### Container Sign / Verify (cosign)
+
+The registry stage of container security. The PR gate (`container-scan.yml`, issue #14) answers "is this image clean?"; these two answer "is the image being deployed the exact artefact that passed CI?". [cosign](https://github.com/sigstore/cosign) signs the image **digest** keylessly: the signing identity is the calling workflow's GitHub Actions OIDC token, so there is no key to store or rotate, the signature lives in the registry next to the image, and the Rekor transparency log records it. Verification before deploy blocks any image that was not signed by the expected workflow: a tampered image, an image pushed around CI, or an image from a side channel.
+
+```yaml
+# .github/workflows/deploy.yml
+jobs:
+  build-and-push:
+    # ... docker/build-push-action with outputs.digest ...
+
+  sign:
+    needs: build-and-push
+    uses: sparkgeo/github-actions/.github/workflows/container-sign.yml@<SHA>
+    permissions:
+      id-token: write   # Sigstore keyless signing
+      packages: write   # write the signature next to the image on GHCR
+    with:
+      actions-ref: <SHA>
+      image-digest: ghcr.io/sparkgeo/app@${{ needs.build-and-push.outputs.digest }}
+
+  verify:
+    needs: [build-and-push, sign]
+    uses: sparkgeo/github-actions/.github/workflows/container-verify.yml@<SHA>
+    permissions:
+      contents: read
+      packages: read
+    with:
+      actions-ref: <SHA>
+      image-digest: ghcr.io/sparkgeo/app@${{ needs.build-and-push.outputs.digest }}
+      # The signer is the workflow that called container-sign.yml, on the branch it ran from.
+      certificate-identity-regexp: '^https://github\.com/sparkgeo/app/\.github/workflows/deploy\.yml@refs/heads/main$'
+
+  deploy:
+    needs: verify
+    # ...
+```
+
+Both workflows log in to GHCR with the job token automatically. For another registry (ECR, Docker Hub) pass `registry-username` and `registry-password` as workflow secrets; for ECR obtain them in a prior job with `aws-oidc-auth` and `aws ecr get-login-password`. Only digest references are accepted; a tag can be re-pointed after signing, so signing a tag proves nothing. Keep the identity regexp anchored to the repo, workflow file, and branch; a bare `.*` accepts any GitHub Actions workflow anywhere. The verify workflow's `identity` output names the signer for legacy-format signatures only; cosign v3 signs in the Sigstore bundle format, for which cosign does not report the subject, so treat the regexp as the record of what was enforced.
 
 ## Consuming repo CI setup
 
