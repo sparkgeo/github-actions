@@ -2078,8 +2078,11 @@ jobs:
           # MPL-2.0 tool run in CI, never redistributed (also used by the
           # terramate-opentofu-setup composite). typing-extensions is
           # Python-2.0.1 (PSF, permissive) and only installs for the CDK
-          # tagging test (tests/tagging/cdk/requirements.txt).
-          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions
+          # tagging test (tests/tagging/cdk/requirements.txt). hypothesis is
+          # MPL-2.0, a test tool the verify-python composite installs into its
+          # CI venv (.github/actions/verify-python/requirements.txt); never
+          # redistributed.
+          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis
 
   # Unit and drift checks for the licence gate scripts (#69): the allowlist
   # resolution, the no-licence denial, and the doc and hook lists.
@@ -2115,7 +2118,7 @@ jobs:
       actions-ref: ${{ github.event.pull_request.head.sha }}
       comment-summary-in-pr: never
       # Same exemptions as the dependency-review job above.
-      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions
+      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis
 
   # Verify Terramate and OpenTofu are installed correctly.
   # Terramate stack steps are no-ops in this repo (no stacks defined).
