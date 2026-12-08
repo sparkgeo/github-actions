@@ -74,8 +74,8 @@ def lean(a):
         if kind != "warning":
             title = "unfinished proof (sorry)" if kind == "sorry" else "Lean error"
             print(f"::error file={prop(f)},line={d['line']},col={d['col']},title={title}::{esc(d['msg'][:300])}")
-    if a.rc != 0 and not any(i["kind"] in ("error", "sorry") for i in issues) and any(i["kind"] == "warning" for i in issues):
-        # --wfail: the warnings are what failed the build
+    if a.rc != 0 and any(i["kind"] == "warning" for i in issues):
+        # --wfail: every warning fails the build, beside a sorry or an error too
         for i in issues:
             if i["kind"] == "warning":
                 i["kind"] = "error"
@@ -105,7 +105,7 @@ def kani(a):
         if m and cur is not None:
             cur["result"] = m.group(1).lower()
     m = re.search(r"Complete - (\d+) successfully verified harnesses?, (\d+) failures?, (\d+) total", txt)
-    failed_checks = re.findall(r"^Check \d+: (\S+)\n\s+- Status: FAILURE\n\s+- Description: \"([^\"]*)\"", txt, re.M)
+    failed_checks = re.findall(r"^Check \d+: (.+)\n\s+- Status: FAILURE\n\s+- Description: \"([^\"]*)\"", txt, re.M)
     out = {"crate": a.crate, "rc": a.rc, "harnesses": harnesses,
            "verified": int(m.group(1)) if m else sum(1 for h in harnesses if h["result"] == "successful"),
            "failures": int(m.group(2)) if m else sum(1 for h in harnesses if h["result"] == "failed"),
@@ -113,6 +113,13 @@ def kani(a):
     if a.rc != 0 and not out["failures"]:
         out["failures"] = 1
         out["failed_checks"].append({"check": "cargo kani", "description": f"exited {a.rc} without a harness result (build or setup error)"})
+    elif a.rc == 0 and out["verified"] + out["failures"] == 0:
+        # the crate was selected for a kani::proof, so zero harnesses run is not a pass
+        out["failures"] = 1
+        out["failed_checks"].append({"check": "cargo kani", "description": "no harness ran, but this crate has a kani::proof "
+                                     "(plain cargo kani does not build #[cfg(test)] modules or tests/)"})
+    elif out["failures"] and not out["failed_checks"]:
+        out["failed_checks"].append({"check": "cargo kani", "description": f"{out['failures']} harness(es) failed; see the Kani log"})
     with open(a.output, "w") as fh:
         json.dump(out, fh, indent=1)
     for c in out["failed_checks"]:

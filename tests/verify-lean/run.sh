@@ -54,6 +54,11 @@ printf 'Fixture.lean:3:2: error: omega could not prove the goal:\nFixture.lean:5
 python3 -I "${PY}" lean --log "${F}/log.txt" --rc 1 --root p/ --output "${F}/lean.json" > /dev/null
 [ "$(j "${F}/lean.json" '.issues | map(.kind + "@" + .file + ":" + (.line|tostring)) | join(",")')" = "error@p/Fixture.lean:3,sorry@p/Fixture.lean:5" ] || fail "native form: $(cat "${F}/lean.json")"
 
+echo "== lean: a warning beside a sorry also fails under --wfail and is reported"
+printf 'warning: W.lean:2:8: declaration uses '"'"'sorry'"'"'\nwarning: W.lean:4:6: unused variable `h`\n' > "${TMP}/both.txt"
+python3 -I "${PY}" lean --log "${TMP}/both.txt" --rc 1 --output "${TMP}/both.json" > /dev/null
+[ "$(j "${TMP}/both.json" '.issues | map(.kind + "@" + (.line|tostring)) | join(",")')" = "sorry@2,error@4" ] || fail "warning beside sorry: $(cat "${TMP}/both.json")"
+
 echo "== lean: an unpositioned warning fails under --wfail and is reported as the cause"
 G="${TMP}/warn"; mkdir -p "${G}"
 python3 -I "${PY}" lean --log "${LOGS}/module-warning.txt" --rc 1 --root docs/examples/verify/lean/ --output "${G}/lean.json" > /dev/null
@@ -81,6 +86,16 @@ brief "${K}"
 printf 'crates/a\ncrates/b\n' > "${K}/kani-wanted.txt"
 brief "${K}"
 { [ "${rc}" -eq 1 ] && grep -q 'FAIL: no Kani result for crates/b' "${K}/brief.log" && ! grep -q 'no Kani result for crates/a' "${K}/brief.log"; } || fail "kani missing crate: $(cat "${K}/brief.log")"
+
+echo "== kani: zero harnesses run in a crate selected for a kani::proof is a failure"
+printf 'Complete - 0 successfully verified harnesses, 0 failures, 0 total.\n' > "${TMP}/kani-none.txt"
+python3 -I "${PY}" kani --log "${TMP}/kani-none.txt" --rc 0 --crate c --output "${TMP}/kani-none.json" > /dev/null
+[ "$(j "${TMP}/kani-none.json" '.failures')" = "1" ] || fail "zero harnesses: $(cat "${TMP}/kani-none.json")"
+
+echo "== kani: a failed check named after a trait impl (spaces) is reported"
+printf 'Check 1: <Tile as std::convert::TryFrom<u64>>::try_from.assertion.1\n\t - Status: FAILURE\n\t - Description: "attempt to add with overflow"\n\nComplete - 0 successfully verified harnesses, 1 failures, 1 total.\n' > "${TMP}/kani-trait.txt"
+python3 -I "${PY}" kani --log "${TMP}/kani-trait.txt" --rc 1 --crate c --output "${TMP}/kani-trait.json" > /dev/null
+[ "$(j "${TMP}/kani-trait.json" '.failed_checks[0].check')" = "<Tile as std::convert::TryFrom<u64>>::try_from.assertion.1" ] || fail "trait check: $(cat "${TMP}/kani-trait.json")"
 
 echo "== kani: non-zero exit with no harness result is a failure"
 printf 'error: could not compile `kani-fixture`\n' > "${TMP}/broken.txt"
