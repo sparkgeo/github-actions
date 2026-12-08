@@ -69,12 +69,13 @@ else
   echo "FAIL results-alpine-3.18.0-vex.json -> expected vex-suppressed-count=1 and a VEX notice"; fails=$((fails+1))
 fi
 rm -f "$out" "$log"
-# The trivy pin is recorded in three places (both composites and
+# The trivy pin is recorded in four places (three composites and
 # serverless-scan.yml); a bump must change all of them together.
-pins="$(grep -ho '[0-9a-f]\{64\}' "$ROOT/.github/actions/trivy/action.yml" "$ROOT/.github/actions/trivy-image/action.yml" "$ROOT/.github/workflows/serverless-scan.yml" | sort -u | wc -l)"
-vers="$(grep -hA2 -E '^  version:|^      trivy-version:' "$ROOT/.github/actions/trivy/action.yml" "$ROOT/.github/actions/trivy-image/action.yml" "$ROOT/.github/workflows/serverless-scan.yml" | grep -o "default: [\"']\?[0-9.]*" | grep -o '[0-9.]*$' | sort -u | wc -l)"
+PINNED=("$ROOT/.github/actions/trivy/action.yml" "$ROOT/.github/actions/trivy-image/action.yml" "$ROOT/.github/actions/k8s-scan/action.yml" "$ROOT/.github/workflows/serverless-scan.yml")
+pins="$(grep -ho '[0-9a-f]\{64\}' "${PINNED[@]}" | sort -u | wc -l)"
+vers="$(grep -hA2 -E '^  version:|^      trivy-version:' "${PINNED[@]}" | grep -o "default: [\"']\?[0-9.]*" | grep -o '[0-9.]*$' | sort -u | wc -l)"
 if [ "$pins" = 1 ] && [ "$vers" = 1 ]; then
-  echo "ok   trivy version and sha256 equal in both composites and serverless-scan.yml"
+  echo "ok   trivy version and sha256 equal in the trivy, trivy-image and k8s-scan composites and serverless-scan.yml"
 else
   echo "FAIL trivy pin differs across composites ($pins sha256 values, $vers versions)"; fails=$((fails+1))
 fi

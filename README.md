@@ -47,6 +47,7 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | Test (Node) | [`test-node.yml`](.github/workflows/test-node.yml) | `workflow_call` | Reusable vitest / jest gate with the same contract. See [Test (Node)](#test-node) |
 | Test (Go) | [`test-go.yml`](.github/workflows/test-go.yml) | `workflow_call` | Reusable `go test -race` gate with the same contract. See [Test (Go)](#test-go) |
 | K8s Policy | [`k8s-policy.yml`](.github/workflows/k8s-policy.yml) | `workflow_call` | Reusable conftest gate — renders Helm charts / Kustomize overlays and enforces Sparkgeo org policy (approved registries, pinned images, resource requests/limits, non-root, no privileged) with the bundled Rego, plus the [tagging standard](#tagging-standard) as required labels (`require-tags`); blocks on `fail-on-severity` (a deny is `high`, a warn `medium`), on a render failure, or when nothing was found; outputs `deny-count`, `warn-count`; `runs-on` defaults to Blacksmith x64 (x64 or arm64); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#77) |
+| K8s Scan | [`k8s-scan.yml`](.github/workflows/k8s-scan.yml) | `workflow_call` | Reusable trivy gate for Helm charts and Kustomize overlays — Kubernetes misconfigurations, secrets, and CVEs in every image the rendered manifests reference; SARIF to Code Scanning. Outputs `max-severity`, `critical-count`, `high-count`, `secret-count`. `runs-on` defaults to Blacksmith x64 (use `ubuntu-latest` without the Blacksmith app); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
 | Container Lint | [`container-lint.yml`](.github/workflows/container-lint.yml) | `workflow_call` | Reusable hadolint gate — Dockerfile best practices and shellcheck on `RUN`, inline PR annotations, SARIF to Security tab; blocks on `fail-on-severity` and on any base image not pinned by digest. Outputs `finding-count`, `unpinned-count`. `runs-on` defaults to Blacksmith x64 (arm64 works too; use `ubuntu-latest` without the Blacksmith app); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
 
 ## Composite Actions
@@ -73,6 +74,7 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | TFLint | [`tflint`](.github/actions/tflint/action.yml) | Recursive Terraform/OpenTofu lint; provider rule sets via consuming-repo `.tflint.hcl`; inline PR annotations. Installs a checksum-verified tflint binary | `version` (default: `0.63.1`), `directory` (default: `.`), `fail-on-severity` (default: `high`; see [gate policy](docs/gate-policy.md)), `minimum-failure-severity` (deprecated alias, default: `""`), `require-tags` (default: `true`), `tags-provider` (default: `aws`) |
 | Checkov | [`checkov`](.github/actions/checkov/action.yml) | IaC misconfiguration scan (Terraform, OpenTofu, CloudFormation, Kubernetes, Helm, …); PR annotations + SARIF; gate per `fail-on-severity`. Installs the pinned checkov release binary verified against a recorded sha256 (x86_64 only) | `version` (default: `3.3.25`), `version-sha256`, `directory` (default: `.`), `frameworks` (default: `terraform,terraform_json,cloudformation`), `fail-on-severity` (default: `high`), `skip-checks` (default: `""`), `download-external-modules` (default: `false`), `sarif-upload` (default: `true`), `sarif-category` (default: `checkov-<directory>`) |
 | Kubeconform | [`kubeconform`](.github/actions/kubeconform/action.yml) | Renders Helm charts (`helm template`) and Kustomize overlays (`kustomize build`) and validates output against Kubernetes API schemas. Installs a checksum-verified kubeconform binary | `version` (default: `0.8.0`), `charts-dir` (default: `charts`), `kustomize-dir` (default: `""`), `kubernetes-version` (default: `1.32.0`), `ignore-missing-schemas` (default: `false`) |
+| Helm/Kustomize Trivy Scan | [`k8s-scan`](.github/actions/k8s-scan/action.yml) | PR scan gate for deployment packages: trivy Kubernetes misconfiguration checks on Helm charts (inline template annotations) and rendered Kustomize overlays, secrets in chart sources, and CVEs in every image the rendered manifests reference. Checksum-verified trivy binary, cached DB, SARIF upload | `version` (default: `0.75.0`), `charts-dir` (default: `charts`), `kustomize-dir` (default: `""`), `fail-on-severity` (default: `high`), `scan-images` (default: `true`), `ignore-unfixed` (default: `false`), `trivyignore-path` (default: `.trivyignore`), `sarif-upload` (default: `true`) |
 | OSV-Scanner | [`osv-scanner`](.github/actions/osv-scanner/action.yml) | Scans lockfiles against the OSV database; job-level annotations + SARIF; fails at/above the CVSS threshold. Installs a checksum-verified osv-scanner binary (x64 or arm64) | `version` (default: `2.4.0`), `directory` (default: `.`), `fail-on-severity` (default: `critical`), `fail-on-malicious` (default: `true`), `sarif-upload` (default: `true`) |
 | Severity Gate | [`severity-gate`](.github/actions/severity-gate/action.yml) | Shared pass/fail gate for scanners without a native threshold: reads a findings file, annotates per package, outputs `max-score`/`max-severity`, fails at/above `fail-on-severity`; for `osv-json`, any OpenSSF malicious-package (`MAL-*`) advisory fails unless `fail-on-malicious` is `false`. Vocabulary in [docs/gate-policy.md](docs/gate-policy.md) | `findings-file` (required), `format` (`osv-json` default, or `grype-json`), `fail-on-severity` (default: `critical`), `fail-on-malicious` (default: `true`) |
 | Syft SBOM | [`syft`](.github/actions/syft/action.yml) | Generates a Software Bill of Materials (CycloneDX JSON, SPDX JSON) from a directory or an image reference; writes `sbom/sbom.cyclonedx.json` and `sbom/sbom.spdx.json`. Installs a checksum-verified syft binary (x64 or arm64) | `version` (default: `1.54.1`), `target` (default: `.`), `formats` (default: `cyclonedx-json,spdx-json`), `output-dir` (default: `sbom`) |
@@ -594,6 +596,44 @@ The PR-stage gate for Helm charts and Kustomize overlays. For each chart under `
 Findings are emitted as job-level error annotations naming the failing chart/overlay — rendered manifests have no source-line mapping, so inline annotations aren't possible.
 
 For the local fast-feedback stage, copy [`examples/helm.pre-commit-config.yaml`](examples/helm.pre-commit-config.yaml) to your repo root as `.pre-commit-config.yaml` (`helm lint`) and gate it in CI with `lint-precommit.yml`.
+
+### K8s Scan (trivy on Helm / Kustomize)
+
+The PR-stage security gate for deployment packages, next to [Lint Helm](#lint-helm-kubeconform) (schema validity). Runs [trivy](https://trivy.dev) three ways in one job: Kubernetes misconfiguration checks (NSA/CISA hardening, `KSV-*` rules) on every Helm chart under `charts-dir` and every rendered Kustomize overlay under `kustomize-dir`; secret detection on chart sources (values files, templates); and a vulnerability scan of every container image the rendered manifests reference. Findings are inline PR annotations on Helm templates (job-level for rendered overlays and images), summarised in the job, uploaded as SARIF, and the job blocks per `fail-on-severity` (default `high`; secrets always block).
+
+```yaml
+# .github/workflows/k8s-scan.yml
+name: K8s Scan
+on: [pull_request]
+permissions:
+  contents: read
+  security-events: write   # SARIF upload
+jobs:
+  trivy:
+    uses: sparkgeo/github-actions/.github/workflows/k8s-scan.yml@<SHA>
+    with:
+      actions-ref: <SHA>          # pin to the SAME SHA so the composite is immutable too
+      charts-dir: charts          # default; a single chart directory also works
+      # kustomize-dir: deploy/overlays
+      # fail-on-severity: high    # default
+      # ignore-unfixed: true      # skip CVEs with no fix yet
+```
+
+**Images.** References are collected from `helm template` / `kustomize build` output, so whatever `values.yaml` or `images:` pins is what gets scanned. Public registries (Docker Hub, GHCR, GCR, ECR Public) need nothing. For a private registry the login must happen before the scan in the same job, which a reusable workflow cannot do: use the composite directly instead (`aws-oidc-auth` + `aws ecr get-login-password | docker login`, then `uses: sparkgeo/github-actions/.github/actions/k8s-scan@<SHA>`). An image that cannot be pulled is a warning, not a failure. `scan-images: false` turns the image stage off.
+
+**Accepted risks.** A `.trivyignore` at the repo root (one `KSV-xxxx` or `CVE-xxxx` per line, with an expiry comment) is applied to every stage. Inline, Helm templates also accept `# trivy:ignore:KSV-0014` on the offending line.
+
+**Renovate for image tags.** Trivy gates what is pinned; Renovate keeps it current. For charts that pin tags in `values.yaml`, enable the `helm-values` manager and, for a private registry, a `hostRules` entry so Renovate can list tags:
+
+```json
+{
+  "helm-values": { "enabled": true },
+  "kustomize": { "enabled": true },
+  "hostRules": [
+    { "matchHost": "123456789012.dkr.ecr.us-west-2.amazonaws.com", "username": "AWS", "password": "{{ secrets.ECR_TOKEN }}" }
+  ]
+}
+```
 
 ### Container Lint (hadolint)
 

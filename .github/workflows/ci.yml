@@ -2553,6 +2553,72 @@ jobs:
             echo "::error title=sast-scan::max-severity/critical/high '${OUT}' (want <none|low|medium>/0/0)"; exit 1
           fi
 
+  # Helm/Kustomize scan gate: unit-test the gate script on recorded trivy
+  # JSON, then run the composite on the hardened fixture chart and overlay
+  # (max MEDIUM; passes at the default `high`) including the referenced
+  # chainguard/static image.
+  k8s-scan:
+    name: K8s Scan
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write  # SARIF upload to the Security tab
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Gate script fixtures
+        shell: bash
+        run: bash tests/k8s-scan/run.sh
+
+      - uses: ./.github/actions/k8s-scan
+        with:
+          charts-dir: tests/k8s-scan/fixtures/charts/hardened
+          kustomize-dir: tests/k8s-scan/fixtures/kustomize/overlays
+
+  # Dogfood the reusable workflow at the PR head on the hardened fixtures,
+  # without the SARIF upload.
+  k8s-scan-workflow:
+    name: K8s Scan (workflow)
+    uses: ./.github/workflows/k8s-scan.yml
+    permissions:
+      contents: read
+    with:
+      charts-dir: tests/k8s-scan/fixtures/charts/hardened
+      kustomize-dir: tests/k8s-scan/fixtures/kustomize/overlays
+      sarif-upload: false
+      runs-on: blacksmith-2vcpu-ubuntu-2404
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  # Image CVE counts move with the trivy DB, so the outputs are checked as
+  # valid values below the default high gate, not as exact ones.
+  k8s-scan-workflow-verify:
+    name: K8s Scan (workflow outputs)
+    needs: k8s-scan-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Workflow outputs
+        env:
+          OUT: ${{ needs.k8s-scan-workflow.outputs.max-severity }}/${{ needs.k8s-scan-workflow.outputs.critical-count }}/${{ needs.k8s-scan-workflow.outputs.high-count }}/${{ needs.k8s-scan-workflow.outputs.secret-count }}
+        run: |
+          if [[ ! "${OUT}" =~ ^(none|low|medium)/0/0/0$ ]]; then
+            echo "::error title=k8s-scan::max-severity/critical/high/secrets '${OUT}' (want <none|low|medium>/0/0/0)"; exit 1
+          fi
+
   # Lint the committed Dockerfile fixtures with hadolint and enforce digest
   # pinning; the digest-check script is unit-tested first.
   hadolint:
