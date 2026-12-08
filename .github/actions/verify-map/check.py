@@ -127,8 +127,9 @@ def resolve(changed, entries, high_risk):
 
 
 def covers_warnings(changed, entries):
-    """Code a model `covers` changed while the model did not: one warning per
-    covers glob, and one stale_models entry per model (verify-models.yml)."""
+    """Code a model `covers` changed while the model did not. Returns
+    (warnings, stale_models): one warning string per covers glob, and one
+    {"model", "code"} entry per model for verify-models.yml to check."""
     out, stale = [], []
     for e in entries:
         model_touched = any(glob_match(f, e["glob"]) for f in changed)

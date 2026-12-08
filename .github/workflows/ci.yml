@@ -2080,13 +2080,27 @@ jobs:
           output-dir: ${{ runner.temp }}/models-violated
           gate: 'false'
 
+      # The default gate must fail the step on a violation: run it once on the
+      # violated TLA+ fixture and expect a failure with one blocking finding.
+      - id: tla-gate
+        name: TLA+ gate on the violated fixtures (must fail)
+        continue-on-error: true
+        uses: ./.github/actions/tlaplus
+        with:
+          specs-dir: tests/verify-models/fixtures/violated
+          output-dir: ${{ runner.temp }}/models-gate
+
       - name: Outcome
         env:
           TLA: ${{ steps.tla-example.outputs.tla }}
           ALLOY: ${{ steps.alloy-example.outputs.alloy }}
           ART: ${{ runner.temp }}/models-violated
+          GATE_OUTCOME: ${{ steps.tla-gate.outcome }}
+          GATE_JSON: ${{ runner.temp }}/models-gate/gate.json
         run: |
           set -euo pipefail
+          got="${GATE_OUTCOME}/$(jq '.fail | length' "${GATE_JSON}" 2>/dev/null || echo none)"
+          [ "${got}" = "failure/1" ] || { echo "::error title=verify-models::the default gate on a violation gave outcome/blocking '${got}' (want failure/1)"; exit 1; }
           python3 -I .github/actions/tlaplus/models.py brief --art "${ART}" > "${ART}/brief.txt" || true
           fails="$(jq -r '.fail | join(" | ")' "${ART}/gate.json")"
           { [ "${TLA}" = "0" ] && [ "${ALLOY}" = "0" ] && [ "$(jq '.fail | length' "${ART}/gate.json")" = "3" ] \

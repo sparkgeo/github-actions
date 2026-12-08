@@ -50,6 +50,8 @@ runs:
         OUT: ${{ inputs.output-dir }}
       run: |
         set -euo pipefail
+        # the release ships a linux-amd64 build only; fail here, not as "no receipt" per spec
+        [ "$(uname -m)" = "x86_64" ] || { echo "::error title=alloy::the Alloy CLI release is linux-amd64 only; run on an x64 runner (got $(uname -m))"; exit 1; }
         # the release publishes no checksum file; recorded from the download
         declare -A KNOWN=([6.2.0]=5a5494a4bac6e243e471590bb44a91e25a35794a5af1ae1f332be30b9c54a9e7)
         SHA="${SHA:-${KNOWN[${VERSION}]:-}}"
@@ -77,7 +79,8 @@ runs:
       run: |
         set -euo pipefail
         if [ -n "${SPECS_LIST}" ]; then grep -E '\.als$' "${SPECS_LIST}" > "${ART}/als-specs.txt" || true
-        else find "${SPECS_DIR}" -name '*.als' | sort > "${ART}/als-specs.txt"
+        elif [ -d "${SPECS_DIR}" ]; then find "${SPECS_DIR}" -name '*.als' | sort > "${ART}/als-specs.txt"
+        else : > "${ART}/als-specs.txt"  # no specs-dir: nothing to check, as tlaplus's select
         fi
         i=0
         while IFS= read -r spec; do
@@ -90,11 +93,11 @@ runs:
             echo "::error title=Alloy error::alloy exec exited ${rc} without a receipt (syntax or type error, or time out): see the log"
             tail -20 "${ART}/alloy-${n}.txt"
             jq -n --arg spec "${spec}" --arg rc "${rc}" \
-              '{spec: $spec, commands: [{name: "(model)", type: "check", source: ("alloy exec exited " + $rc), scope: null, expects: -1, verdict: "error", failed: true, instance: ""}]}' \
+              '{spec: $spec, commands: [{name: "(model)", type: "check", source: ("alloy exec exited " + $rc), scope: "-", expects: -1, verdict: "error", failed: true, instance: ""}]}' \
               > "${ART}/alloy-${n}.json"
             continue
           fi
-          python3 -I "${MODELS}" alloy --receipt "${sol}/receipt.json" --spec "${spec}" --solutions "${sol}" --output "${ART}/alloy-${n}.json"
+          python3 -I "${MODELS}" alloy --receipt "${sol}/receipt.json" --spec "${spec}" --solutions "${sol}" --rc "${rc}" --output "${ART}/alloy-${n}.json"
         done < "${ART}/als-specs.txt"
 
     - id: brief

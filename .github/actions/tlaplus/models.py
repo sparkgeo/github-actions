@@ -40,6 +40,11 @@ import os
 import re
 import sys
 
+# -I leaves the script directory off sys.path; riskglobs.py is stdlib only, and
+# using it keeps model globs matched exactly as verify-map matched them
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "verify-map"))
+from riskglobs import glob_match  # noqa: E402
+
 
 MARKER = "<!-- verify-models -->"
 
@@ -55,22 +60,9 @@ def prop(text):
 
 
 def cell(text):
-    """A markdown table cell: '|' (TLA+ records use |->) would end it."""
-    return str(text).replace("|", "\\|").replace("\r", " ").replace("\n", " ")
-
-
-def glob_match(path, pattern):
-    """Gitignore-style, as verify-map: ** spans directories."""
-    out, i = "", 0
-    while i < len(pattern):
-        if pattern.startswith("**/", i):
-            out += "(?:.*/)?"; i += 3; continue
-        if pattern.startswith("**", i):
-            out += ".*"; i += 2; continue
-        c = pattern[i]
-        out += "[^/]*" if c == "*" else "[^/]" if c == "?" else re.escape(c)
-        i += 1
-    return re.fullmatch(out, path) is not None
+    """A markdown table cell: '|' (TLA+ records use |->) would end it; a backtick
+    from a PR-controlled path would close the code span around it (as verify-map's cell)."""
+    return str(text).replace("|", "\\|").replace("`", "'").replace("\r", " ").replace("\n", " ")
 
 
 def lines(p):
@@ -83,6 +75,10 @@ def lines(p):
 
 def select(a):
     root = a.specs_dir.rstrip("/")
+    if not os.path.isdir(root):
+        # a wrong specs-dir would otherwise read as "nothing in scope" on every PR
+        print(f"::error title=verify-models::specs-dir {root}/ does not exist")
+        return 2
     every = []
     for d, _, files in os.walk(root):
         for f in sorted(files):
@@ -100,13 +96,24 @@ def select(a):
         chosen = every
     else:
         changed = set(lines(a.changed))
+        inside = [c for c in changed if c.endswith((".tla", ".als")) and os.path.normpath(c).startswith(root + "/")]
+        for c in sorted(changed - set(inside)):
+            if c.endswith((".tla", ".als")):
+                print(f"::warning title=verify-models::{esc(c)} changed but is outside specs-dir {esc(root)}/, so it is not checked")
+        # a changed module that is not a root spec (no .cfg: an EXTENDS/INSTANCE or
+        # `open` target) can break any spec, so check them all; list it too, so the
+        # tlaplus composite reports it as skipped
+        helpers = sorted(os.path.normpath(c) for c in inside if os.path.normpath(c) not in every)
         chosen = []
         for p in every:
             sib = p[:-4] + ".cfg" if p.endswith(".tla") else None
             hit = p in changed or (sib in changed) or any(p.endswith("/" + c) or c.endswith("/" + p) for c in changed)
             hit = hit or any(glob_match(p, s["model"]) or p.endswith("/" + s["model"]) for s in stale)
-            if hit:
+            if hit or helpers:
                 chosen.append(p)
+        if helpers:
+            print(f"  changed module(s) with no .cfg: {', '.join(helpers)}; checking every spec")
+            chosen = sorted(set(chosen) | {h for h in helpers if h.endswith(".tla") and os.path.isfile(h)})
     with open(a.output, "w") as fh:
         fh.write("".join(c + "\n" for c in chosen))
     if a.stale_output:
@@ -122,7 +129,7 @@ STATE = re.compile(r"^State (\d+): <(.*?)>\s*$")
 def tlc(a):
     out = {"spec": a.spec, "rc": a.rc, "violation": None, "kind": None, "trace": [], "distinct": None, "generated": None,
            "completed": False, "timeout": a.rc == 124}
-    cur = None
+    cur, last = None, None
     in_trace = False
     for l in open(a.log, encoding="utf-8", errors="ignore").read().splitlines():
         m = re.match(r"^Error: Invariant (\S+) is violated", l)
@@ -145,7 +152,18 @@ def tlc(a):
             continue
         if in_trace and cur is not None and l.startswith("/\\ ") and " = " in l:
             k, v = l[3:].split(" = ", 1)
-            cur["vars"][k.strip()] = v.strip()
+            last = k.strip()
+            cur["vars"][last] = v.strip()
+            continue
+        # a one-variable spec prints `x = 1`, with no conjunct prefix
+        m1 = re.match(r"^([A-Za-z_][A-Za-z0-9_]*) = (.*)$", l) if in_trace and cur is not None else None
+        if m1:
+            last = m1.group(1)
+            cur["vars"][last] = m1.group(2).strip()
+            continue
+        # TLC wraps a long value onto indented continuation lines
+        if in_trace and cur is not None and last in cur["vars"] and l.startswith(" ") and l.strip():
+            cur["vars"][last] += " " + l.strip()
             continue
         if in_trace and cur is not None and l.strip() == "" :
             continue
@@ -178,13 +196,14 @@ def apalache(a):
     viol = re.search(r"State \d+: (?:state invariant|action invariant|trace invariant) \d+ violated", txt) or re.search(r"(?:Invariant|invariant) (\S+) violated", txt)
     err = re.search(r"^.*(?:type input error|Error|error):\s*(.*)$", txt, re.M)
     length = re.search(r"up to computation length (\d+)", txt)
-    out = {"spec": a.spec, "rc": a.rc, "outcome": status or ("violation" if viol else "error" if a.rc else "unknown"),
+    # anything but an explicit NoError blocks: an exit 0 with no outcome line is not a pass
+    out = {"spec": a.spec, "rc": a.rc, "outcome": status or ("violation" if viol else "error"),
            "detail": (viol.group(0) if viol else (err.group(0).strip() if err and a.rc else ""))[:300],
            "length": int(length.group(1)) if length else None, "exitcode": m.group(0) if m else None}
     with open(a.output, "w") as fh:
         json.dump(out, fh, indent=1)
     print(f"  {a.spec} (apalache): {out['outcome']} {out['detail']}")
-    if out["outcome"] in ("violation", "error"):
+    if out["outcome"] != "NoError":
         print(f"::error file={prop(a.spec)},title=Apalache {out['outcome']}::{esc(out['detail'] or out['exitcode'])}")
     return 0
 
@@ -209,6 +228,11 @@ def alloy(a):
                 inst = "\n".join(open(p, encoding="utf-8", errors="ignore").read().splitlines()[:60])
         cmds.append({"name": name, "type": c.get("type"), "source": c.get("source"), "scope": c.get("overall"),
                      "expects": expects, "verdict": verdict, "failed": bad, "instance": inst})
+    if a.rc:
+        # a receipt from a run that did not exit 0 (killed by timeout, a command
+        # that errored) may be partial: the commands it lacks never ran
+        cmds.append({"name": "(model)", "type": "check", "source": f"alloy exec exited {a.rc}", "scope": "-",
+                     "expects": -1, "verdict": "error", "failed": True, "instance": ""})
     out = {"spec": a.spec, "commands": cmds}
     with open(a.output, "w") as fh:
         json.dump(out, fh, indent=1)
@@ -219,11 +243,18 @@ def alloy(a):
     return 0
 
 
-def trace_table(trace):
+def trace_table(trace, cap=40):
+    """At most `cap` rows: the first state and the last cap-1, so the state that
+    breaks the claim is always shown."""
     rows, prev = [], {}
-    for s in trace[:40]:
+    keep = set(range(len(trace))) if len(trace) <= cap else {0} | set(range(len(trace) - cap + 1, len(trace)))
+    for i, s in enumerate(trace):
         diff = {k: v for k, v in s["vars"].items() if prev.get(k) != v}
         prev = {**prev, **s["vars"]}
+        if i not in keep:
+            if i == 1:
+                rows.append(f"| ... | {len(trace) - cap} state(s) omitted (full trace in the artefact) | |")
+            continue
         cells = "<br>".join(f"`{cell(k)} = {cell(v[:80]).replace('`', chr(39))}`" for k, v in diff.items()) or "(unchanged)"
         rows.append(f"| {s['n']} | {cell(s['action'])} | {cells} |")
     return ["| State | Action | Changed variables |", "|---|---|---|"] + rows
@@ -248,18 +279,63 @@ def brief(a):
     tla, ap, al = load("tla-"), load("apalache-"), load("alloy-")
     stale = (jload(f"{art}/stale.json") or []) if os.path.isfile(f"{art}/stale.json") else []
     skipped = lines(f"{art}/skipped.txt")
-    # listed for a run but no result: the check step did not finish
-    want_tla = [x for x in lines(f"{art}/tla-specs.txt") if x not in skipped]
-    no_result = sorted(set(x for x in want_tla if x not in {t.get("spec") for t in tla})
-                       | set(x for x in lines(f"{art}/als-specs.txt") if x not in {x.get("spec") for x in al}))
-    M = [MARKER, "## Verification brief (models)", ""]
-    if not (tla or ap or al or no_result or lines(f"{art}/scope-error.txt")):
-        M += ["No TLA+ or Alloy spec in scope.", ""]
     scope_errors = lines(f"{art}/scope-error.txt")
+    selection_missing = a.expect_selection and not os.path.isfile(f"{art}/specs.txt")
+
+    # What should have a result: the workflow's selection (specs.txt) and what
+    # the composites listed. A spec with no result means a step did not finish
+    # (a failed download, a crash), so it blocks instead of reading as "not in scope".
+    wanted = set(lines(f"{art}/specs.txt")) | set(lines(f"{art}/tla-specs.txt")) | set(lines(f"{art}/als-specs.txt"))
+    want_tla = sorted(x for x in wanted if x.endswith(".tla") and x not in skipped)
+    want_als = sorted(x for x in wanted if x.endswith(".als"))
+    want_ap = [x for x in lines(f"{art}/apalache-specs.txt") if x not in skipped]
+    no_result = sorted(set(x for x in want_tla if x not in {t.get("spec") for t in tla})
+                       | set(x for x in want_als if x not in {x.get("spec") for x in al}))
+    no_apalache = sorted(x for x in want_ap if x not in {x.get("spec") for x in ap})
+
+    # one verdict per result, used by the comment, gate.json and summary.json alike
+    def tla_fail(t):
+        return f"TLC did not finish {t['spec']} within the time limit" if t.get("timeout") else \
+            f"TLC {t['kind']} in {t['spec']}: {t['violation']}" if t.get("kind") else None
+
+    def ap_fail(x):
+        return None if x.get("outcome") == "NoError" else f"Apalache {x.get('outcome')} in {x['spec']}"
+
+    def al_fails(x):
+        return [f"Alloy {c['verdict']} in {x['spec']}: {c['source']}" for c in x.get("commands", []) if c.get("failed")]
+
+    fail, warn = [], []
+    if selection_missing:
+        fail.append("spec selection did not run (no specs.txt): nothing was checked")
+    fail += [f"scope: {e}" for e in scope_errors]
+    fail += [f for f in map(tla_fail, tla) if f]
+    fail += [f for f in map(ap_fail, ap) if f]
+    fail += [f for x in al for f in al_fails(x)]
+    if no_result:
+        fail.append(f"no result for {', '.join(no_result)}: the check step did not finish")
+    if no_apalache:
+        fail.append(f"no Apalache result for {', '.join(no_apalache)}: the check step did not finish")
+    if unreadable:
+        fail.append(f"unreadable artefact(s) {', '.join(sorted(unreadable))}: a result that does not parse cannot pass")
+    if skipped:
+        warn.append(f"{len(skipped)} .tla spec(s) with no sibling .cfg, not checked: {', '.join(skipped)}")
+    if stale:
+        warn.append(f"{len(stale)} model(s) whose covered code changed without them")
+
+    tla_bad = any(map(tla_fail, tla)) or any(x.endswith(".tla") for x in no_result)
+    ap_bad = any(map(ap_fail, ap)) or bool(no_apalache)
+    al_bad = any(al_fails(x) for x in al) or any(x.endswith(".als") for x in no_result)
+
+    M = [MARKER, "## Verification brief (models)", ""]
+    details = []  # traces and instances: dropped first when the comment would be too long
+    if not (tla or ap or al or no_result or no_apalache or scope_errors or selection_missing):
+        M += ["No TLA+ or Alloy spec in scope.", ""]
+    if selection_missing:
+        M += ["**Spec selection did not run**: nothing was checked.", ""]
     if scope_errors:
         M += ["**Scope error:** " + "; ".join(cell(e) for e in scope_errors), ""]
-    if no_result:
-        M += ["**No result** for " + ", ".join(f"`{cell(x)}`" for x in no_result) + ": the check step did not finish.", ""]
+    if no_result or no_apalache:
+        M += ["**No result** for " + ", ".join(f"`{cell(x)}`" for x in no_result + no_apalache) + ": the check step did not finish.", ""]
     if tla:
         M += ["### TLA+ (TLC)", "", "| Spec | Result | Distinct states |", "|---|---|---|"]
         M += [f"| `{cell(t['spec'])}` | " + ("**time out**" if t["timeout"] else f"**{t['kind']}: {cell(t['violation'])}**" if t["kind"] else "invariants hold")
@@ -267,59 +343,48 @@ def brief(a):
         M += [""]
         for t in tla:
             if t["trace"]:
-                M += [f"<details><summary>Counterexample for <code>{html.escape(str(t['violation']))}</code> in <code>{html.escape(t['spec'])}</code> ({len(t['trace'])} states)</summary>", ""]
-                M += trace_table(t["trace"]) + ["", "</details>", ""]
+                details.append([f"<details><summary>Counterexample for <code>{html.escape(str(t['violation']))}</code> in <code>{html.escape(t['spec'])}</code> ({len(t['trace'])} states)</summary>", ""]
+                               + trace_table(t["trace"]) + ["", "</details>", ""])
     if ap:
         M += ["### TLA+ (Apalache)", "", "| Spec | Outcome | Detail |", "|---|---|---|"]
-        M += [f"| `{cell(x['spec'])}` | {x['outcome']}" + (f" (length {x['length']})" if x["length"] else "") + f" | {cell(x['detail'][:140])} |" for x in ap]
+        M += [f"| `{cell(x['spec'])}` | " + (x["outcome"] if not ap_fail(x) else f"**{x['outcome']}**") + (f" (length {x['length']})" if x["length"] else "")
+              + f" | {cell(x['detail'][:140])} |" for x in ap]
         M += [""]
     if al:
         M += ["### Alloy", "", "| Spec | Command | Scope | Result |", "|---|---|---|---|"]
-        M += [f"| `{cell(x['spec'])}` | `{cell(c['source'])}` | {cell(c['scope'])} | " + (f"**{c['verdict']}**" if c["failed"] else c["verdict"]) + " |"
+        M += [f"| `{cell(x['spec'])}` | `{cell(c['source'])}` | {cell(c['scope'] if c['scope'] is not None else '-')} | " + (f"**{c['verdict']}**" if c["failed"] else c["verdict"]) + " |"
               for x in al for c in x["commands"]]
         M += [""]
         for x in al:
             for c in x["commands"]:
                 if c["failed"] and c["instance"]:
-                    M += [f"<details><summary>{c['verdict']}: <code>{html.escape(c['name'])}</code></summary>", "", "````text", c["instance"].replace("````", "``\u200b``"), "````", "", "</details>", ""]
+                    details.append([f"<details><summary>{c['verdict']}: <code>{html.escape(c['name'])}</code></summary>", "", "````text",
+                                    c["instance"].replace("````", "``\u200b``"), "````", "", "</details>", ""])
     if skipped:
         M += ["Skipped (no sibling `.cfg`): " + ", ".join(f"`{cell(x)}`" for x in skipped), ""]
     if stale:
         M += ["> **Model drift review.** Code a model covers changed but the model did not: "
-              + "; ".join(f"`{s['model']}` covers {', '.join(f'`{c}`' for c in s['code'][:3])}" for s in stale)
+              + "; ".join(f"`{cell(s['model'])}` covers {', '.join(f'`{cell(c)}`' for c in s['code'][:3])}" for s in stale)
               + ". Confirm the model still describes the implementation, or update it in this PR.", ""]
-    M += ["> TLC and Alloy check the model within its bounds, not the implementation. A model that holds says the "
-          "design is right; the review checklist in docs/verification.md says whether the code follows it.", "",
-          "Rungs and verdicts: docs/verification.md."]
+    tail = ["> TLC and Alloy check the model within its bounds, not the implementation. A model that holds says the "
+            "design is right; the review checklist in docs/verification.md says whether the code follows it.", "",
+            "Rungs and verdicts: docs/verification.md."]
+    # GitHub rejects comments over 65,536 characters: keep the tables, drop details that do not fit
+    budget, out, dropped = 60000 - len("\n".join(M + tail)), [], 0
+    for d in details:
+        text = "\n".join(d)
+        if len(text) + 1 <= budget:
+            out += d
+            budget -= len(text) + 1
+        else:
+            dropped += 1
+    if dropped:
+        out += [f"{dropped} trace(s) or instance(s) left out to fit GitHub's comment limit: see the job artefact.", ""]
     with open(f"{art}/verify-brief.md", "w", encoding="utf-8") as fh:
-        fh.write("\n".join(M) + "\n")
-    fail, warn = [], []
-    for t in tla:
-        if t["timeout"]:
-            fail.append(f"TLC did not finish {t['spec']} within the time limit")
-        elif t["kind"]:
-            fail.append(f"TLC {t['kind']} in {t['spec']}: {t['violation']}")
-    for x in ap:
-        if x["outcome"] in ("violation", "error"):
-            fail.append(f"Apalache {x['outcome']} in {x['spec']}")
-    for x in al:
-        for c in x["commands"]:
-            if c["failed"]:
-                fail.append(f"Alloy {c['verdict']} in {x['spec']}: {c['source']}")
-    for e in lines(f"{art}/scope-error.txt"):
-        fail.append(f"scope: {e}")
-    if no_result:
-        fail.append(f"no result for {', '.join(no_result)}: the check step did not finish")
-    if unreadable:
-        fail.append(f"unreadable artefact(s) {', '.join(sorted(unreadable))}: a result that does not parse cannot pass")
-    if skipped:
-        warn.append(f"{len(skipped)} .tla spec(s) with no sibling .cfg, not checked: {', '.join(skipped)}")
-    if stale:
-        warn.append(f"{len(stale)} model(s) whose covered code changed without them")
-    tla_bad = any(t.get("kind") or t.get("timeout") for t in tla) or any(x.endswith(".tla") for x in no_result)
-    al_bad = any(c.get("failed") for x in al for c in x.get("commands", [])) or any(x.endswith(".als") for x in no_result)
+        fh.write("\n".join(M + out + tail) + "\n")
+
     summary = {"tla": None if not (tla or tla_bad) else int(tla_bad),
-               "apalache": None if not ap else int(any(x["outcome"] in ("violation", "error") for x in ap)),
+               "apalache": None if not (ap or ap_bad) else int(ap_bad),
                "alloy": None if not (al or al_bad) else int(al_bad),
                "strict": True, "tool": "models"}
     with open(f"{art}/summary.json", "w") as fh:
@@ -353,7 +418,9 @@ def main():
         p.add_argument("--rc", type=int, required=True); p.add_argument("--output", required=True)
     p = sub.add_parser("alloy"); p.add_argument("--receipt", required=True); p.add_argument("--spec", required=True)
     p.add_argument("--solutions", required=True); p.add_argument("--output", required=True)
+    p.add_argument("--rc", type=int, default=0, help="alloy exec exit code; non-zero adds an error row")
     b = sub.add_parser("brief"); b.add_argument("--art", required=True); b.add_argument("--gate", action="store_true")
+    b.add_argument("--expect-selection", action="store_true", help="the workflow ran Select specs: a missing specs.txt blocks")
     a = ap.parse_args()
     return {"select": select, "tlc": tlc, "apalache": apalache, "alloy": alloy, "brief": brief}[a.cmd](a)
 

@@ -118,4 +118,107 @@ grep -q '^::error file=specs/a%2Cb%3Ac.tla,title=TLC invariant::Safe$' "${R}/tlc
 brief "${R}"
 grep -q '^| 2 | Step | `m = \[a \\|-> 2\]` |$' "${R}/verify-brief.md" || fail "cell escaping: $(grep '^| 2' "${R}/verify-brief.md")"
 
+echo "== select: shared globs, helper modules, a missing specs-dir, unrelated changes"
+cd "${TMP}"
+mkdir -p specs/deep/q; touch specs/deep/q/Q.tla specs/deep/q/Q.cfg specs/proto/Common.tla specs/proto/other.als
+printf 'README.md\n' > c0.txt; echo '{"stale_models": []}' > m0.json
+python3 -I "${PY}" select --specs-dir specs --changed c0.txt --map m0.json --output s0.txt > /dev/null
+[ ! -s s0.txt ] || fail "unrelated change selected: $(paste -sd, s0.txt)"
+echo '{"stale_models": [{"model": "/specs/deep", "code": ["x"]}, {"model": "specs/authz/*.als", "code": ["y"]}]}' > m1.json
+python3 -I "${PY}" select --specs-dir specs --changed c0.txt --map m1.json --output s1.txt > /dev/null
+[ "$(paste -sd, s1.txt)" = "specs/authz/tenancy.als,specs/deep/q/Q.tla" ] || fail "shared glob (anchored dir, no other .als): $(paste -sd, s1.txt)"
+printf 'specs/proto/Common.tla\n' > c2.txt
+python3 -I "${PY}" select --specs-dir specs --changed c2.txt --map m0.json --output s2.txt > s2.log
+{ grep -qx 'specs/proto/Common.tla' s2.txt && grep -qx 'specs/deep/q/Q.tla' s2.txt && grep -q 'checking every spec' s2.log; } || fail "helper module: $(paste -sd, s2.txt)"
+printf 'other/X.tla\n' > c3.txt
+python3 -I "${PY}" select --specs-dir specs --changed c3.txt --map m0.json --output s3.txt > s3.log
+grep -q '^::warning title=verify-models::other/X.tla changed but is outside specs-dir specs/' s3.log || fail "outside warning: $(cat s3.log)"
+set +e; python3 -I "${PY}" select --specs-dir nope --output s4.txt > s4.log; rc=$?; set -e
+{ [ "${rc}" -eq 2 ] && grep -q 'specs-dir nope/ does not exist' s4.log; } || fail "missing specs-dir rc ${rc}"
+
+echo "== tlc: deadlock, temporal property with a loop back, parse error, empty log; single-variable and wrapped values"
+T="${TMP}/tlc2"; mkdir -p "${T}"
+cat > "${T}/dead.txt" <<'LOG'
+Error: Deadlock reached.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+x = 0
+
+State 2: <Step line 5, col 3 to line 5, col 20 of module D>
+x = 1
+
+LOG
+python3 -I "${PY}" tlc --log "${T}/dead.txt" --spec specs/D.tla --rc 11 --output "${T}/d.json" > /dev/null
+[ "$(j "${T}/d.json" '[.kind, .trace[-1].vars.x] | join(",")')" = "deadlock,1" ] || fail "deadlock: $(cat "${T}/d.json")"
+cat > "${T}/live.txt" <<'LOG'
+Error: Temporal properties were violated.
+Error: The following behavior constitutes a counter-example:
+State 1: <Initial predicate>
+/\ x = 0
+/\ s = { a,
+         b }
+
+State 2: <Step line 5, col 3 to line 5, col 20 of module L>
+/\ x = 1
+/\ s = {a}
+
+Back to state 1: <Step line 5, col 3 to line 5, col 20 of module L>
+
+LOG
+python3 -I "${PY}" tlc --log "${T}/live.txt" --spec specs/L.tla --rc 13 --output "${T}/l.json" > /dev/null
+[ "$(j "${T}/l.json" '.kind')" = "property" ] || fail "temporal: $(cat "${T}/l.json")"
+[ "$(j "${T}/l.json" '.trace[0].vars.s')" = "{ a, b }" ] || fail "wrapped value: $(j "${T}/l.json" '.trace[0].vars')"
+printf 'Error: Parsing or semantic analysis failed.\n' > "${T}/parse.txt"; : > "${T}/empty.txt"
+python3 -I "${PY}" tlc --log "${T}/parse.txt" --spec specs/P.tla --rc 255 --output "${T}/tla-001-P.json" > /dev/null
+python3 -I "${PY}" tlc --log "${T}/empty.txt" --spec specs/E.tla --rc 1 --output "${T}/tla-002-E.json" > /dev/null
+cp "${TMP}/tla-slow.json" "${T}/tla-003-Slow.json"
+brief "${T}" --gate
+{ [ "${rc}" -eq 1 ] && [ "$(j "${T}/tla-001-P.json" .kind)" = "error" ] && [ "$(j "${T}/tla-002-E.json" .kind)" = "error" ] \
+  && grep -q 'FAIL: TLC did not finish specs/Slow.tla within the time limit' "${T}/brief.log"; } || fail "tlc errors: $(cat "${T}/brief.log")"
+
+echo "== apalache: only NoError passes"
+AP="${TMP}/ap"; mkdir -p "${AP}"
+printf 'The outcome is: NoError\n' > "${AP}/ok.txt"; printf 'Checker has found no error\n' > "${AP}/odd.txt"
+python3 -I "${PY}" apalache --log "${AP}/ok.txt" --spec specs/A.tla --rc 0 --output "${AP}/apalache-001-A.json" > /dev/null
+python3 -I "${PY}" apalache --log "${AP}/odd.txt" --spec specs/B.tla --rc 0 --output "${AP}/apalache-002-B.json" > "${AP}/odd.log"
+[ "$(j "${AP}/apalache-001-A.json" .outcome),$(j "${AP}/apalache-002-B.json" .outcome)" = "NoError,error" ] || fail "apalache outcomes"
+grep -q '^::error file=specs/B.tla,title=Apalache' "${AP}/odd.log" || fail "apalache rc 0 without NoError must annotate"
+printf 'specs/A.tla\nspecs/B.tla\nspecs/C.tla\n' > "${AP}/apalache-specs.txt"
+brief "${AP}" --gate
+{ [ "${rc}" -eq 1 ] && grep -q 'FAIL: Apalache error in specs/B.tla' "${AP}/brief.log" && grep -q 'FAIL: no Apalache result for specs/C.tla' "${AP}/brief.log" \
+  && [ "$(j "${AP}/summary.json" '[.tla, .apalache, .alloy] | map(tostring) | join(",")')" = "null,1,null" ]; } || fail "apalache brief: $(cat "${AP}/brief.log")"
+
+echo "== alloy: every expect outcome, and a receipt from a run that did not exit 0"
+AL="${TMP}/al"; mkdir -p "${AL}"
+jq '.commands.KnownFlaw.solution = [] | .commands.Impossible.expects = 0 | .commands.Impossible.solution = [{"instances": [{}]}] | .commands.Free = {type: "run", source: "run Free", expects: -1, solution: [{"instances": [{}]}]}' \
+  "${REC}/alloy-leaky/receipt.json" > "${AL}/receipt.json"
+python3 -I "${PY}" alloy --receipt "${AL}/receipt.json" --spec specs/v.als --solutions "${AL}" --rc 124 --output "${AL}/v.json" > /dev/null
+[ "$(j "${AL}/v.json" '[.commands[] | .name + "=" + (.failed|tostring)] | join(" ")')" = "NoCrossTenantAccess=true KnownFlaw=true Impossible=true Free=false (model)=true" ] || fail "alloy expects: $(j "${AL}/v.json" '[.commands[] | {name, verdict, failed}]')"
+
+echo "== brief: summary nulls for tools that did not run; a missing selection blocks"
+[ "$(j "${H}/summary.json" '[.tla, .apalache, .alloy] | map(tostring) | join(",")')" = "0,null,null" ] || fail "held summary: $(cat "${H}/summary.json")"
+M2="${TMP}/nosel"; mkdir -p "${M2}"
+brief "${M2}" --gate --expect-selection
+{ [ "${rc}" -eq 1 ] && grep -q 'FAIL: spec selection did not run' "${M2}/brief.log"; } || fail "no selection: $(cat "${M2}/brief.log")"
+W2="${TMP}/want"; mkdir -p "${W2}"; printf 'specs/m.als\n' > "${W2}/specs.txt"
+brief "${W2}" --gate --expect-selection
+{ [ "${rc}" -eq 1 ] && grep -q 'FAIL: no result for specs/m.als' "${W2}/brief.log"; } || fail "selected spec, no tool output: $(cat "${W2}/brief.log")"
+
+echo "== brief: long traces keep the last state; oversized details are dropped to fit a comment"
+L2="${TMP}/long"; mkdir -p "${L2}"
+python3 - "${L2}/tla-001-L.json" <<'PY'
+import json, sys
+trace = [{"n": i + 1, "action": "Step", "vars": {"x": str(i), **{f"p{v}": "y" * 70 + str(i) for v in range(4)}}} for i in range(400)]
+json.dump({"spec": "specs/L.tla", "kind": "invariant", "violation": "Inv", "timeout": False, "distinct": 1, "trace": trace}, open(sys.argv[1], "w"))
+PY
+for k in 2 3 4 5 6 7 8 9; do sed "s#specs/L.tla#specs/L${k}.tla#" "${L2}/tla-001-L.json" > "${L2}/tla-00${k}-L.json"; done
+brief "${L2}"
+{ grep -q '^| 400 | Step |' "${L2}/verify-brief.md" && grep -q 'state(s) omitted' "${L2}/verify-brief.md" \
+  && grep -q "left out to fit GitHub's comment limit" "${L2}/verify-brief.md" && [ "$(wc -c < "${L2}/verify-brief.md")" -lt 65536 ]; } || fail "long brief: $(wc -c < "${L2}/verify-brief.md")"
+
+echo "== escaping: a backtick in a PR-controlled path cannot close the code span"
+B2="${TMP}/tick"; mkdir -p "${B2}"; printf 'specs/a`@team.tla\n' > "${B2}/skipped.txt"
+brief "${B2}"
+grep -q "^Skipped (no sibling \`.cfg\`): \`specs/a'@team.tla\`\$" "${B2}/verify-brief.md" || fail "backtick: $(grep Skipped "${B2}/verify-brief.md")"
+
 echo "all model checks passed"

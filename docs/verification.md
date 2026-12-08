@@ -140,8 +140,10 @@ TLA+ with TLC follows the brief: every `.tla` with a sibling `.cfg` (no `.cfg`, 
 | TLC time out | the state space did not fit in 480 s; shrink the constants in the `.cfg` | blocks |
 | Alloy `check` with an instance | a counterexample within the scope; the instance is in the comment | blocks (unless `expect 1`) |
 | Alloy `run` with no instance | the facts admit nothing, so every `check` holds vacuously | blocks (unless `expect 0`) |
+| Apalache outcome other than `NoError` | a violation, a type error, or a run that ended without saying it passed | blocks |
+| no result for a selected spec, or the `models` job failed | a step broke (a download, the map), so the spec was not checked | blocks |
 
-Name each action (`Retry == \E k \in Keys : Send(k)`) rather than writing it inline in `Next`, so the trace says which step happened. A protocol that ends needs an explicit terminal step (`Done == ... /\ UNCHANGED vars`), or TLC reports the end as a deadlock.
+Write each step as its own named operator (`Send(k) == ...`, `Deliver(m) == ...`) rather than inline in `Next`: the trace names the operator whose body made the step, so `Retry == \E k \in Keys : Send(k)` shows as `Send`, not `Retry`. A protocol that ends needs an explicit terminal step (`Done == ... /\ UNCHANGED vars`), or TLC reports the end as a deadlock.
 
 **Model-to-code mapping.** A spec's `verify.yml` entry names the implementation it describes in `covers`:
 
@@ -152,7 +154,7 @@ Name each action (`Retry == \E k \in Keys : Send(k)`) rather than writing it inl
   covers: [internal/queue/worker.go, internal/queue/dedup.go]
 ```
 
-The workflow runs a spec when the spec, its `.cfg` or any covered file changes. When covered code changes and the spec does not, the comment asks the reviewer to confirm the model still matches. Keep specs under `specs/`, one protocol per module, with constants small enough for TLC to finish (two or three keys, three retries).
+The workflow runs a spec when the spec, its `.cfg` or any covered file changes; a changed `.tla` with no `.cfg` (an `EXTENDS` or `INSTANCE` module) runs every spec. A `specs-dir` that does not exist blocks, and a changed `.tla` or `.als` outside it warns. When covered code changes and the spec does not, the comment asks the reviewer to confirm the model still matches. Keep specs under `specs/`, one protocol per module, with constants small enough for TLC to finish (two or three keys, three retries).
 
 **Review checklist** (spec PRs and covered-code PRs):
 
@@ -162,11 +164,25 @@ The workflow runs a spec when the spec, its `.cfg` or any covered file changes. 
 - Alloy: each `check` has a `run` that shows the facts admit an instance; scopes are stated.
 - A covered-code change that adds a state, message or retry path changes the spec in the same PR.
 
-**Jobs and results.** Two jobs, as §5.1: `models` holds `contents: read` only, runs TLC, Apalache and Alloy and uploads the artefact; `report` runs nothing from the PR, posts the brief (first line `<!-- verify-models -->`, edited in place) with the caller's `pull-requests: write`, and gates last on `gate.json`. Call it from `pull_request` or `push`, never `pull_request_target`. The `specs` input names the specs to check instead of the diff; a path that is not a `.tla`/`.als` file in the repository blocks. A listed spec with no result, or a result that does not parse, blocks; a `.tla` with no `.cfg` warns. `summary.json` carries `tool: models` and only `tla`, `apalache`, `alloy` and `strict`. Trace values and Alloy instances are escaped in the comment (`|->` stays inside its cell).
+**Jobs and results.** Two jobs, as §5.1: `models` holds `contents: read` only, runs TLC, Apalache and Alloy and uploads the artefact; `report` runs nothing from the PR, posts the brief (first line `<!-- verify-models -->`, edited in place) with the caller's `pull-requests: write`, and gates last on `gate.json`. Call it from `pull_request` or `push`, never `pull_request_target`. The `specs` input names the specs to check instead of the diff; a path that is not a `.tla`/`.als` file in the repository blocks. A listed spec with no result, or a result that does not parse, blocks; a `.tla` with no `.cfg` warns. `summary.json` carries `tool: models` and only `tla`, `apalache`, `alloy` and `strict`. Trace values and Alloy instances are escaped in the comment (`|->` stays inside its cell, a backtick in a path cannot close its code span). A trace longer than 40 states shows the first and the last 39; traces and instances that would take the comment past GitHub's limit are left out and stay in the artefact. A run for a commit that is no longer the PR head does not post.
+
+| Input | Default | Meaning |
+|---|---|---|
+| `specs` | `''` | Comma- or space-separated `.tla`/`.als` paths to check instead of the diff |
+| `specs-dir` | `specs/` | Where specs live; must exist |
+| `map-path` | `verify.yml` | The map (`covers` selects specs whose code changed) |
+| `tlc-workers` | `auto` | TLC `-workers` |
+| `use-apalache` | `false` | Also run Apalache (needs `@type` annotations) |
+| `timeout-minutes` | `30` | Job limit; allow specs x 8 min, x 2 with Apalache |
+| `runs-on` | `blacksmith-2vcpu-ubuntu-2404` | x64 only (the Alloy release is linux-amd64) |
+| `actions-ref` | `main` | Pin to the same SHA as the workflow (#282) |
+| `artifact-name` | `verify-models` | Artefact prefix; give each call in one run its own |
+
+Outputs: `tla` and `alloy` (0 held, 1 failed, empty when none ran) and `blocking` (the gate's blocking count).
 
 ## 6. The map: `verify.yml`
 
-Schema: [`policies/verification/verify.schema.json`](../policies/verification/verify.schema.json); example with all three languages and the cross-language tools: [`examples/verify.yml`](examples/verify.yml). One entry per path glob, matched as in `.gitignore`: `**/` spans zero or more directories, `*` stays inside one segment, a pattern without a slash matches at any depth, a leading `/` anchors at the repository root, and a pattern that matches a directory covers every file below it (`src/tiles/` and `src/tiles` both cover `src/tiles/quadkey.py`). `risk` (`high`, `medium`, `low`), `rungs` (lowest first), `tool` (inferred from the extension when absent), `targets` for Dafny compile targets, `covers` for the implementation globs a model stands for, `budget` overrides. `verify-map.yml` validates the file, resolves the changed files to their entries (the longest matching glob wins, ties go to the entry listed first; a broad low-risk glob therefore beats a short high-risk one such as `**/auth/**`, so give the nested path its own entry) or to the fallback, and writes `verify-map.json` for the other workflows: `version` (1), `fallback`, `high_risk_globs`, `files` (per changed file: `glob`, `risk`, `rungs`, `tool`, `mapped`), `mapped`, `bare_high_risk`, `table_rows`, `errors`, `warnings`, `by_tool` and `by_rung` (file lists keyed by tool and by rung). Here `bare_high_risk` is the list of high-risk paths with no rung; in `summary.json` the same name is an integer count of uncontracted high-risk functions. The upload keeps it as the `verify-map` artifact for `retention-days` (default 90, the Standard window in §7). A changed high-risk path with no rung is a warning at Baseline and fails with `strict-high-risk`; an implementation change under a model's `covers` without a change to the model is a warning.
+Schema: [`policies/verification/verify.schema.json`](../policies/verification/verify.schema.json); example with all three languages and the cross-language tools: [`examples/verify.yml`](examples/verify.yml). One entry per path glob, matched as in `.gitignore`: `**/` spans zero or more directories, `*` stays inside one segment, a pattern without a slash matches at any depth, a leading `/` anchors at the repository root, and a pattern that matches a directory covers every file below it (`src/tiles/` and `src/tiles` both cover `src/tiles/quadkey.py`). `risk` (`high`, `medium`, `low`), `rungs` (lowest first), `tool` (inferred from the extension when absent), `targets` for Dafny compile targets, `covers` for the implementation globs a model stands for, `budget` overrides. `verify-map.yml` validates the file, resolves the changed files to their entries (the longest matching glob wins, ties go to the entry listed first; a broad low-risk glob therefore beats a short high-risk one such as `**/auth/**`, so give the nested path its own entry) or to the fallback, and writes `verify-map.json` for the other workflows: `version` (1), `fallback`, `high_risk_globs`, `files` (per changed file: `glob`, `risk`, `rungs`, `tool`, `mapped`), `mapped`, `bare_high_risk`, `table_rows`, `errors`, `warnings`, `by_tool` and `by_rung` (file lists keyed by tool and by rung), and `stale_models` (`{model, code}` per model whose covered code changed without it; `verify-models.yml` checks those specs). Here `bare_high_risk` is the list of high-risk paths with no rung; in `summary.json` the same name is an integer count of uncontracted high-risk functions. The upload keeps it as the `verify-map` artifact for `retention-days` (default 90, the Standard window in §7). A changed high-risk path with no rung is a warning at Baseline and fails with `strict-high-risk`; an implementation change under a model's `covers` without a change to the model is a warning.
 
 ## 7. `summary.json` and evidence
 

@@ -46,14 +46,19 @@ on:
         default: false
         type: boolean
       timeout-minutes:
-        description: 'Job time limit; each spec gets 480 s as in verify-brief.yml'
+        description: >-
+          Job time limit. Each spec gets up to 480 s per tool (TLC, Apalache
+          when enabled, Alloy), as in verify-brief.yml: allow specs x 8 min
+          (x 2 with Apalache), or a spec the job did not reach shows as
+          "no result".
         default: 30
         type: number
       runs-on:
         description: >-
-          Runner label. Default: Blacksmith x64. Use ubuntu-latest in repos
-          without the Blacksmith GitHub App (otherwise the job waits for a
-          runner until GitHub cancels it).
+          Runner label: x64 only (the Alloy release is linux-amd64). Default:
+          Blacksmith x64. Use ubuntu-latest in repos without the Blacksmith
+          GitHub App (otherwise the job waits for a runner until GitHub
+          cancels it).
         default: 'blacksmith-2vcpu-ubuntu-2404'
         type: string
       actions-ref:
@@ -62,6 +67,12 @@ on:
           from. Pin this to the SAME SHA you pinned verify-models.yml to, so
           the whole workflow is immutable.
         default: 'main'
+        type: string
+      artifact-name:
+        description: >-
+          Artefact name prefix; the PR number (or run id) is appended. Give
+          each call in one run its own name.
+        default: 'verify-models'
         type: string
     outputs:
       tla:
@@ -125,6 +136,7 @@ jobs:
       # Changed specs plus specs whose covered code changed; everything on a
       # push or schedule (no pull request).
       - name: Select specs
+        id: select
         env:
           EVENT: ${{ github.event_name }}
           SPECS: ${{ inputs.specs }}
@@ -146,6 +158,7 @@ jobs:
             done
             echo "[]" > "${ART}/stale.json"
             echo "  $(wc -l < "${ART}/specs.txt") spec(s) from the specs input"
+            echo "count=$(grep -c . "${ART}/specs.txt" || true)" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
           ARGS=(--specs-dir "${SPECS_DIR}" --map "${MAP}" --output "${ART}/specs.txt" --stale-output "${ART}/stale.json")
@@ -154,8 +167,11 @@ jobs:
             ARGS+=(--changed "${ART}/changed.txt")
           fi
           python3 -I .sparkgeo-github-actions/.github/actions/tlaplus/models.py select "${ARGS[@]}"
+          echo "count=$(grep -c . "${ART}/specs.txt" || true)" >> "${GITHUB_OUTPUT}"
 
+      # no spec in scope: skip the JDK and tool downloads
       - name: TLA+
+        if: steps.select.outputs.count != '0'
         uses: ./.sparkgeo-github-actions/.github/actions/tlaplus
         with:
           specs-list: ${{ runner.temp }}/verify-models/specs.txt
@@ -165,6 +181,7 @@ jobs:
           gate: 'false'
 
       - name: Alloy
+        if: steps.select.outputs.count != '0'
         uses: ./.sparkgeo-github-actions/.github/actions/alloy
         with:
           specs-list: ${{ runner.temp }}/verify-models/specs.txt
@@ -177,14 +194,14 @@ jobs:
           ART: ${{ runner.temp }}/verify-models
         run: |
           mkdir -p "${ART}"
-          python3 -I .sparkgeo-github-actions/.github/actions/tlaplus/models.py brief --art "${ART}" || true
+          python3 -I .sparkgeo-github-actions/.github/actions/tlaplus/models.py brief --art "${ART}" --expect-selection || true
           cat "${ART}/verify-brief.md" >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Keep the raw artefacts (traces and instances included)
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: verify-models-${{ github.event.pull_request.number || github.run_id }}
+          name: ${{ inputs.artifact-name }}-${{ github.event.pull_request.number || github.run_id }}
           path: ${{ runner.temp }}/verify-models
           retention-days: 30
 
@@ -199,7 +216,7 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: verify-models-${{ github.event.pull_request.number || github.run_id }}
+          name: ${{ inputs.artifact-name }}-${{ github.event.pull_request.number || github.run_id }}
           path: verify
 
       # One comment per PR, found by its marker among this token's own comments
@@ -211,10 +228,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
           BRIEF: verify/verify-brief.md
         run: |
           set -euo pipefail
           [ -f "${BRIEF}" ] || exit 0
+          # a slower run for an older commit must not overwrite the newer brief
+          now="$(gh api "repos/${REPO}/pulls/${PR}" --jq .head.sha 2>/dev/null || true)"
+          if [ -n "${now}" ] && [ "${now}" != "${HEAD}" ]; then echo "  ${HEAD} is no longer the head (${now}); not posting"; exit 0; fi
           marker="$(head -n 1 "${BRIEF}")"
           body="$(jq -n --rawfile r "${BRIEF}" '{body: $r}')"
           post() {
@@ -228,14 +249,21 @@ jobs:
               echo "${body}" | gh api -X POST "repos/${REPO}/issues/${PR}/comments" --input - > /dev/null
             fi
           }
-          post || echo "::warning title=verify-models::could not post the brief (the caller must grant pull-requests: write); it is in the job summary and the artefact"
+          if ! err="$(post 2>&1)"; then
+            err="$(printf '%s' "${err}" | tr '\r\n' '  ' | cut -c1-300)"
+            echo "::warning title=verify-models::could not post the brief (${err:-no error text}; a 403 means the caller must grant pull-requests: write); it is in the job summary and the artefact"
+          fi
 
       # Last, after the brief is posted, so a red build always arrives with its
       # explanation attached to the PR.
       - name: Gate
         env:
           GATE: verify/gate.json
+          MODELS: ${{ needs.models.result }}
         run: |
+          # a violation never fails the models job (its composites run with gate
+          # false), so a failed job means a step broke and some spec went unchecked
+          [ "${MODELS}" = "success" ] || { echo "::error title=verify-models::the models job ended ${MODELS}: a step failed, so not every spec was checked"; exit 1; }
           [ -f "${GATE}" ] || { echo "::error title=verify-models::no gate.json; the verify job did not finish"; exit 1; }
           jq -r '.warn[] | "  warn: " + .' "${GATE}"
           jq -r '.fail[] | "  FAIL: " + .' "${GATE}"

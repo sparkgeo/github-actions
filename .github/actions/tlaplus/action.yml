@@ -37,8 +37,11 @@ inputs:
     description: "Also run Apalache on each spec."
     default: "false"
   apalache-version:
-    description: "Apalache release; checked against the release's sha256sum.txt."
+    description: "Apalache release."
     default: "0.62.3"
+  apalache-sha256:
+    description: "SHA-256 of apalache-<version>.tgz; empty uses the recorded checksum for the default version."
+    default: ""
   apalache-length:
     description: "Apalache --length (steps explored symbolically)."
     default: "10"
@@ -70,6 +73,7 @@ runs:
         SHA: ${{ inputs.tla-sha256 }}
         APALACHE: ${{ inputs.use-apalache }}
         AP_VERSION: ${{ inputs.apalache-version }}
+        AP_SHA: ${{ inputs.apalache-sha256 }}
         OUT: ${{ inputs.output-dir }}
       run: |
         set -euo pipefail
@@ -85,10 +89,13 @@ runs:
         if [ "${APALACHE}" = "true" ]; then
           A="${RUNNER_TEMP}/apalache-${AP_VERSION}"; mkdir -p "${A}"
           if [ ! -x "${A}/apalache-${AP_VERSION}/bin/apalache-mc" ]; then
-            base="https://github.com/apalache-mc/apalache/releases/download/v${AP_VERSION}"
-            "${C[@]}" -o "${A}/sha256sum.txt" "${base}/sha256sum.txt"
-            "${C[@]}" -o "${A}/apalache-${AP_VERSION}.tgz" "${base}/apalache-${AP_VERSION}.tgz"
-            ( cd "${A}" && grep " apalache-${AP_VERSION}.tgz\$" sha256sum.txt | sha256sum -c --quiet )
+            # recorded, not read from the release's own sha256sum.txt: whoever can swap the
+            # tarball can swap that file too (matches the release's sha256sum.txt and asset digest)
+            declare -A AP_KNOWN=([0.62.3]=14482cc91a3184cf5612d304a245c25126c01cf7ef0a8fe9d56bcf174167850e)
+            AP_SHA="${AP_SHA:-${AP_KNOWN[${AP_VERSION}]:-}}"
+            [ -n "${AP_SHA}" ] || { echo "::error title=tlaplus::no recorded checksum for Apalache ${AP_VERSION}; set apalache-sha256"; exit 1; }
+            "${C[@]}" -o "${A}/apalache-${AP_VERSION}.tgz" "https://github.com/apalache-mc/apalache/releases/download/v${AP_VERSION}/apalache-${AP_VERSION}.tgz"
+            echo "${AP_SHA}  ${A}/apalache-${AP_VERSION}.tgz" | sha256sum -c --quiet
             tar -xzf "${A}/apalache-${AP_VERSION}.tgz" -C "${A}"
           fi
           AP="${A}/apalache-${AP_VERSION}/bin/apalache-mc"
@@ -114,6 +121,8 @@ runs:
              grep -E '\.tla$' "${ART}/all-specs.txt" > "${ART}/tla-specs.txt" || true
         fi
         : > "${ART}/skipped.txt"
+        # what must get an Apalache result (the brief blocks on a missing one)
+        if [ -n "${AP}" ]; then while IFS= read -r s; do [ -f "${s%.tla}.cfg" ] && echo "${s}"; done < "${ART}/tla-specs.txt" > "${ART}/apalache-specs.txt" || true; fi
         i=0
         while IFS= read -r spec; do
           cfg="${spec%.tla}.cfg"
@@ -128,7 +137,7 @@ runs:
           if [ -n "${AP}" ]; then
             rc=0
             ( cd "$(dirname "${spec}")" && timeout "${TIMEOUT}" "${AP}" check --config="$(basename "${cfg}")" --length="${LENGTH}" \
-                --out-dir="${ART}/apalache-out/${n}" "$(basename "${spec}")" ) > "${ART}/apalache-${n}.txt" 2>&1 || rc=$?
+                --out-dir="${RUNNER_TEMP}/apalache-out/${n}" "$(basename "${spec}")" ) > "${ART}/apalache-${n}.txt" 2>&1 || rc=$?
             python3 -I "${GITHUB_ACTION_PATH}/models.py" apalache --log "${ART}/apalache-${n}.txt" --spec "${spec}" --rc "${rc}" --output "${ART}/apalache-${n}.json"
           fi
         done < "${ART}/tla-specs.txt"
