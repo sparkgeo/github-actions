@@ -148,6 +148,10 @@ Rules:
 
 Changes on paths listed in the repository's `verify.yml` (or matching the high-risk fallback globs) carry the rungs the map names: a contract, a property, a fuzz target, a Dafny lemma, a TLA+ invariant or a Lean theorem. The PR body's `## Verification` table cites which covers each acceptance criterion. Verdict wording, budgets and what blocks at each tier: [`docs/verification.md`](docs/verification.md).
 
+## Writing IaC that passes the DR check
+
+Repositories that call `dr-check-tofu.yml` pick a tier in [`docs/dr-checklist.md`](docs/dr-checklist.md) and set `strict-checks` from it. The checklist gives every check a control and a tier, the two reasons a finding may be suppressed (`# checkov:skip=<ID>:Tier C, ...` or `...:exception #<issue>, ...`), and the manual controls to record in the repository README. A compliant stack to copy from is in [`docs/examples/dr/`](docs/examples/dr). When you add a check to `policies/dr/`, add its row to the checklist: `tests/dr-check/run.sh` fails when the two lists differ.
+
 ## Security pillars reference
 
 | Pillar | Issue | Summary |
