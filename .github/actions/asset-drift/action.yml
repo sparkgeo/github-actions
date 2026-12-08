@@ -1,0 +1,62 @@
+name: "Asset Drift"
+description: |
+  Compares a live AWS account with the org asset register (issue #117):
+  `drift.py` reads the aws_tagging_resource rows the steampipe composite wrote
+  and the register's assets.json, and writes drift.json and report.md with
+  four lists: untagged (live, missing a required tag), unmanaged (live, no
+  register record with that service and name), orphaned (a register record of
+  this account with no live resource) and unmatchable (records it cannot
+  check, with the reason). Never fails on findings; fails on an empty or
+  unreadable query result, so a broken query never reports every record as
+  orphaned.
+
+  Run it only in a PRIVATE repository, next to the register roll-up: the
+  report lists account resources and owners (docs/asset-inventory.md, "Live
+  drift"). Required permissions on the calling job: none.
+inputs:
+  live-file:
+    description: "steampipe query JSON of `select arn, name, region, account_id, tags from aws_tagging_resource`."
+    required: true
+  register-file:
+    description: "assets.json from the asset-register roll-up."
+    required: true
+  account:
+    description: "AWS account id. Only its live rows are read, and only its register records can be orphaned."
+    required: true
+  required-tags:
+    description: "Comma-separated tag keys every live resource must carry. Empty: the tagging standard (policies/tags/standard.yml)."
+    default: ""
+  output-dir:
+    description: "Where drift.json and report.md are written."
+    default: "asset-drift"
+outputs:
+  untagged-count:
+    description: "Live resources missing a required tag."
+    value: ${{ steps.drift.outputs.untagged-count }}
+  unmanaged-count:
+    description: "Live resources that match no register record."
+    value: ${{ steps.drift.outputs.unmanaged-count }}
+  orphaned-count:
+    description: "Register records of this account with no live resource."
+    value: ${{ steps.drift.outputs.orphaned-count }}
+  report-path:
+    description: "Markdown report (capped lists) for the tracking issue."
+    value: ${{ steps.drift.outputs.report-path }}
+runs:
+  using: "composite"
+  steps:
+    - name: Compare live resources with the register
+      id: drift
+      shell: bash
+      env:
+        LIVE: ${{ inputs.live-file }}
+        REGISTER: ${{ inputs.register-file }}
+        ACCOUNT: ${{ inputs.account }}
+        REQUIRED_TAGS: ${{ inputs.required-tags }}
+        OUTPUT_DIR: ${{ inputs.output-dir }}
+      run: |
+        set -euo pipefail
+        mkdir -p "${OUTPUT_DIR}"
+        python3 -I "${GITHUB_ACTION_PATH}/drift.py" --live "${LIVE}" --register "${REGISTER}" \
+          --account "${ACCOUNT}" --required-tags "${REQUIRED_TAGS}" \
+          --output "${OUTPUT_DIR}/drift.json" --report "${OUTPUT_DIR}/report.md"

@@ -1572,6 +1572,52 @@ jobs:
           grep -q '<svg' "${DIR}/register.svg"
           ( cd "${DIR}" && sha256sum -c --quiet SHA256SUMS )
 
+  # Asset drift (#117): the steampipe composite installs the binary and the
+  # aws plugin and writes the region config (no credentials, so no query);
+  # drift.py runs on recorded rows, then the asset-drift composite on the
+  # same fixtures. docs/examples/asset-drift.yml needs a real account.
+  asset-drift:
+    name: Asset Drift
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Install steampipe and the aws plugin
+        uses: ./.github/actions/steampipe
+
+      - name: Region config written
+        run: grep -qF 'regions = ["*"]' "${RUNNER_TEMP}/steampipe-home/config/aws.spc"
+
+      - name: Drift fixtures
+        run: tests/asset-drift/run.sh
+
+      - id: drift
+        uses: ./.github/actions/asset-drift
+        with:
+          live-file: tests/asset-drift/fixtures/live.json
+          register-file: tests/asset-drift/fixtures/assets.json
+          account: '123456789012'
+          output-dir: ${{ runner.temp }}/asset-drift
+
+      - name: Composite outputs
+        env:
+          COUNTS: ${{ steps.drift.outputs.untagged-count }}/${{ steps.drift.outputs.unmanaged-count }}/${{ steps.drift.outputs.orphaned-count }}
+          REPORT: ${{ steps.drift.outputs.report-path }}
+        run: |
+          set -euo pipefail
+          [ "${COUNTS}" = "3/3/1" ] || { echo "::error title=asset-drift::outputs ${COUNTS} (want 3/3/1)"; exit 1; }
+          grep -q '^<!-- asset-drift -->' "${REPORT}"
+
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
   # is its exit code, which needs continue-on-error + if:always; those are

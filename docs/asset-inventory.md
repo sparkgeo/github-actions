@@ -31,6 +31,7 @@
 | `stack` | directory of the plan file under the input directory; `dir/stem` when one directory holds more than one plan | template file name without `.template.json` (`asset.*` bundles skipped) |
 | `region` | `region` of the resource's provider configuration, aliases (`aws.west`) and `var.*` references resolved; inherited through module calls | null (templates are region-agnostic) |
 | `account` | from the `account` input, else null | same |
+| `identifier` | first stated name among `bucket`, `function_name`, `identifier`, `cluster_identifier`, `table_name`, `repository_name`, `domain_name`, `node_group_name`, `alarm_name`, `name`, `cluster_name`; null for types whose ARN carries a generated id (security groups, VPCs, certificates, user pools, ...) and when apply time generates the name | first set property of a fixed list in `inventory.py` (`BucketName`, `FunctionName`, `RoleName`, `TableName`, ... `DBInstanceIdentifier`, `Name`); null for the same generated-id types and for CDK-generated names |
 | `taggable` | the type exposes `tags`, `tags_all`, `labels` or `effective_labels` | a common taggable type, or a tag property present |
 | `tags` | `tags_all`, else `tags`, else `effective_labels`, else `labels`; a value unknown until apply is `(known after apply)` | `Properties.Tags`, or the type's own property (`FileSystemTags`, `HostedZoneTags`, `UserPoolTags`, `BackupVaultTags`, `BackupPlanTags`); list or map form |
 | `source.path` | null: plan JSON carries no source positions | `Metadata["aws:cdk:path"]` |
@@ -108,6 +109,34 @@ cd register-2026-10-12 && sha256sum -c SHA256SUMS
 ```
 
 **App setup (org admin).** Create a GitHub App with repository permissions `Contents: read` and `Metadata: read`, and install it on all repositories. In the private repository, create an environment `asset-register` whose deployment branch rule allows only the default branch, and store the App id and private key there as `ASSET_REGISTER_APP_ID` and `ASSET_REGISTER_APP_PRIVATE_KEY`. Repository secrets would be readable by a workflow pushed on any branch; the key reads every repository in the org. The workflow mints a short-lived token per run with `actions/create-github-app-token`.
+
+## Live drift
+
+[`docs/examples/asset-drift.yml`](examples/asset-drift.yml) (issue #117) compares each AWS account with the register on weekdays. Copy it into the **same private repository** as the roll-up: it reads that repository's `asset-register-latest` release with its own token, and its report lists account resources and owners. It refuses to run in a public repository. Per account (one matrix entry each): the [`aws-oidc-auth`](../.github/actions/aws-oidc-auth/action.yml) composite assumes the read-only role ([`oidc-trust-policies.md`](oidc-trust-policies.md#asset-drift-role-read-only)), the [`steampipe`](../.github/actions/steampipe/action.yml) composite runs `select arn, name, region, account_id, tags from aws_tagging_resource` over every enabled region (`aws-regions: "*"`), and the [`asset-drift`](../.github/actions/asset-drift/action.yml) composite compares the rows with the register.
+
+| List | Meaning |
+|---|---|
+| untagged | live resource missing a required tag (an empty value counts as missing) |
+| unmanaged | live resource with no register record of the same service and name |
+| orphaned | register record of this account with no live resource |
+| unmatchable | register record that cannot be checked: no identifier, never tagged, or no `account` in its inventory |
+
+Matching uses the record's `identifier` and the ARN's service: an ARN matches when its resource part, a path segment or a path suffix equals the identifier (`role/path/name`, `log-group:/aws/lambda/x`, `loadbalancer/app/name/id`, `parameter/a/b`, a Secrets Manager suffix). A name declared in two repositories marks both records present. A record can be orphaned only when its inventory carries an `account` (set `account` on the `asset-inventory` composite) and its tags put it in the tagging API's view.
+
+**Limits.** The Resource Groups Tagging API lists only resources that carry or once carried a tag. A resource created with no tags is in no list; the report says so. An empty query result fails the run instead of reporting every record as orphaned. A service control policy that denies a region makes the all-region query fail: set `aws-regions` to the allowed regions.
+
+**Releases and the tracking issue.** drift.json, report.md and the raw query are kept 90 days in the `asset-drift-<account>` artefact. One issue per account ("Asset drift: account 123456789012") is opened or updated while any of the first three lists is non-empty; the report lists 50 rows per list and points to drift.json for the rest. A clean run closes the issue.
+
+**Clearing drift.**
+
+| Entry | Fix |
+|---|---|
+| untagged | add the missing tags in IaC (provider `default_tags` or the resource's tags); for a hand-made resource, tag it and import it, or delete it |
+| unmanaged | declare it in a repository's IaC and import it, or delete it; until its repository's next inventory, the same resource also shows as unmanaged |
+| orphaned | the resource was deleted outside IaC: remove it from the code, or recreate it with an apply |
+| unmatchable: no identifier | nothing; the type's ARN carries a generated id |
+| unmatchable: never tagged | tag the resource in IaC; it is then checked |
+| unmatchable: no account | set `account` on the repository's `asset-inventory` composite |
 
 ## Topology add-ons (not wired)
 
