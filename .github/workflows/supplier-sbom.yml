@@ -42,6 +42,14 @@ on:
         description: 'cve-bin-tool version installed from PyPI'
         default: '3.4'
         type: string
+      runs-on:
+        description: 'Runner label; use ubuntu-latest in a repo without the Blacksmith app'
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      timeout-minutes:
+        description: 'Job timeout'
+        default: 30
+        type: number
       actions-ref:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the
@@ -63,24 +71,32 @@ on:
 jobs:
   intake:
     name: Supplier SBOM
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    # One intake per supplier and version at a time; a second delivery of the same version queues.
+    concurrency:
+      group: supplier-sbom-${{ github.repository }}-${{ inputs.supplier }}-${{ inputs.version }}
+      cancel-in-progress: false
     outputs:
       component-count: ${{ steps.intake.outputs.component-count }}
     steps:
       - name: Checkout repository under test
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
+          dissociate: true  # the composite checkout below shares the Blacksmith git mirror
 
-      # Load the composite action at the caller-pinned ref into a fixed path,
-      # then invoke it locally. Keeps the action reference immutable (no mutable
-      # cross-repo @main) while honouring the repo's SHA-pin policy.
+      # Load the composite action at the caller's actions-ref into a fixed
+      # path, then invoke it locally. Immutable only when actions-ref is a
+      # commit SHA (the Outcome step warns otherwise).
       - name: Checkout supplier-sbom composite action
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           repository: sparkgeo/github-actions
           ref: ${{ inputs.actions-ref }}
           path: .sparkgeo-github-actions
+          sparse-checkout: |
+            .github/actions/supplier-sbom
           persist-credentials: false
 
       - id: intake
@@ -97,8 +113,17 @@ jobs:
           dtrack-api-key: ${{ secrets.DTRACK_API_KEY }}
 
       - name: Upload SBOM artefact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: supplier-sbom-${{ inputs.supplier }}-${{ inputs.version }}
           path: ${{ runner.temp }}/supplier-sbom/
           if-no-files-found: error
+
+      - name: Outcome
+        if: ${{ always() }}
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          if ! [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning title=supplier-sbom::actions-ref ${ACTIONS_REF} is not a commit SHA, so the intake code can change under this pin; set it to the SHA supplier-sbom.yml is pinned to"
+          fi

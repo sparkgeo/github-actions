@@ -5220,3 +5220,32 @@ jobs:
             || { echo "::error title=supplier-sbom::cve-bin-tool did not list zlib 1.2.11"; exit 1; }
           jq -e '.metadata.properties | any(.name == "sparkgeo:sbom-origin" and .value == "generated-from-binary")' "${BINARY_SBOM}" > /dev/null \
             || { echo "::error title=supplier-sbom::generated SBOM is not marked as ours"; exit 1; }
+
+  supplier-sbom-workflow:
+    name: Supplier SBOM (workflow)
+    uses: ./.github/workflows/supplier-sbom.yml
+    permissions:
+      contents: read
+    with:
+      supplier: acme-geo-sdk
+      version: 4.2.0
+      sbom-path: tests/supplier-sbom/fixtures/vendor.spdx.json
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  supplier-sbom-workflow-verify:
+    name: Supplier SBOM (workflow outputs)
+    needs: supplier-sbom-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Workflow output is set
+        env:
+          COUNT: ${{ needs.supplier-sbom-workflow.outputs.component-count }}
+        run: |
+          [ "${COUNT}" = "3" ] || { echo "::error title=supplier-sbom::expected 3 components from the SPDX fixture through the workflow, got '${COUNT}'"; exit 1; }
