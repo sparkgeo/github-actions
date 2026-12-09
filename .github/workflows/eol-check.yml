@@ -1,0 +1,116 @@
+name: End-of-Life Check
+
+# Reusable endoflife.date check of the runtimes a repository runs on (SecOps
+# plan Step 3 Standard; issue #230). Meant for a quarterly schedule plus
+# workflow_dispatch: a runtime past end of life opens (or updates) an issue
+# labelled security-finding + sla:<severity> + end-of-life; one within
+# warn-days is a warning in the job summary.
+#
+# Deliberately does NOT use step-security/harden-runner: this workflow runs in
+# the caller's context and may be consumed by private repos where third-party
+# CI telemetry is not acceptable. The only host it reaches besides GitHub is
+# endoflife.date.
+
+on:
+  workflow_call:
+    inputs:
+      products:
+        description: 'Explicit product:version pairs, e.g. python:3.10,nodejs:20,postgresql:14; empty detects them'
+        default: ''
+        type: string
+      working-directory:
+        description: 'Directory searched for version files'
+        default: '.'
+        type: string
+      warn-days:
+        description: 'Warn when end of life is this close'
+        default: 90
+        type: number
+      production:
+        description: 'true marks an end-of-life runtime High (Step 25), false Medium'
+        default: true
+        type: boolean
+      open-issues:
+        description: 'Open or update one issue per end-of-life finding'
+        default: true
+        type: boolean
+      runs-on:
+        description: 'Runner label; use ubuntu-latest in a repo without the Blacksmith app'
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      timeout-minutes:
+        description: 'Job timeout'
+        default: 15
+        type: number
+      actions-ref:
+        description: >-
+          Ref or commit SHA of sparkgeo/github-actions to load the eol-check
+          composite from. Pin this to the SAME SHA you pinned eol-check.yml
+          to. The default floats (#282), so the job warns when this is not a
+          commit SHA.
+        default: 'main'
+        type: string
+    outputs:
+      eol-count:
+        description: 'Runtimes past end of life'
+        value: ${{ jobs.eol.outputs.eol-count }}
+      warn-count:
+        description: 'Runtimes within warn-days of end of life'
+        value: ${{ jobs.eol.outputs.warn-count }}
+      unknown-count:
+        description: 'Versions with no endoflife.date answer (unknown product or cycle, or the API unreachable with nothing cached)'
+        value: ${{ jobs.eol.outputs.unknown-count }}
+
+# No permissions block: a reusable workflow inherits the caller job's granted
+# permissions. The caller grants `contents: read` and `issues: write` (drop it
+# with open-issues: false). See README.
+
+jobs:
+  eol:
+    name: End-of-life check
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    concurrency:
+      group: eol-check-${{ github.repository }}-${{ inputs.working-directory }}
+      cancel-in-progress: false  # issues are per repo: runs from any ref or caller queue, not race
+    outputs:
+      eol-count: ${{ steps.check.outputs.eol-count }}
+      warn-count: ${{ steps.check.outputs.warn-count }}
+      unknown-count: ${{ steps.check.outputs.unknown-count }}
+    steps:
+      - name: Checkout repository under test
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+          dissociate: true  # the composite checkout below shares the Blacksmith git mirror
+
+      # Load the composite action at the caller's actions-ref into a fixed
+      # path, then invoke it locally. Immutable only when actions-ref is a
+      # commit SHA (the Outcome step warns otherwise).
+      - name: Checkout eol-check composite action
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: |
+            .github/actions/eol-check
+          persist-credentials: false
+
+      - id: check
+        uses: ./.sparkgeo-github-actions/.github/actions/eol-check
+        with:
+          products: ${{ inputs.products }}
+          working-directory: ${{ inputs.working-directory }}
+          warn-days: ${{ inputs.warn-days }}
+          production: ${{ inputs.production }}
+          open-issues: ${{ inputs.open-issues }}
+
+      - name: Outcome
+        if: ${{ always() }}
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          if ! [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning title=eol-check::actions-ref ${ACTIONS_REF} is not a commit SHA, so the check code can change under this pin; set it to the SHA eol-check.yml is pinned to"
+          fi
