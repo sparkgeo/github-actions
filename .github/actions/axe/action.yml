@@ -1,0 +1,156 @@
+name: "Accessibility Scan (axe-core)"
+description: |
+  WCAG 2.1 AA gate (SecOps plan Step 7 Standard, issue #70): runs
+  @axe-core/cli against a URL, or serves a static build directory locally and
+  scans the listed paths, with the rules scoped by WCAG tags. Every URL must
+  answer 2xx before axe runs, and axe must return a result for every URL, so a
+  404 page or a skipped page fails the step instead of passing as clean.
+  Writes the axe JSON results and an HTML report into output-dir, summarises
+  violations per page and rule in the job summary, annotates every violation,
+  and fails when fail-on-violations is true and any violation exists
+  (report-only mode otherwise). @axe-core/cli installs from the hash-locked
+  package-lock.json beside this file (npm ci --ignore-scripts). It drives the
+  Chrome and ChromeDriver preinstalled on the runner image (CHROMEWEBDRIVER),
+  as on GitHub-hosted ubuntu-24.04 and Blacksmith ubuntu-2404; other runners
+  must provide both.
+
+  Required permissions on the calling job: contents: read.
+inputs:
+  target-url:
+    description: "URL to scan; empty serves build-dir locally. With urls-file it is the origin or directory prefix each path is appended to; without, it is scanned as given."
+    default: ""
+  build-dir:
+    description: "Static build directory to serve when target-url is empty."
+    default: "dist"
+  spa-fallback:
+    description: "When serving build-dir, answer a missing path without an extension (a client-side route) with index.html."
+    default: "false"
+  urls-file:
+    description: "File listing paths (or full URLs) to scan, one per line; a line starting with #, or text after whitespace and #, is a comment, so /#/route stays intact. Empty scans / (or target-url) only."
+    default: ""
+  tags:
+    description: "axe rule tags, comma-separated."
+    default: "wcag2a,wcag2aa,wcag21aa"
+  fail-on-violations:
+    description: "Fail the job on any violation; false is report-only. A missing page or an axe failure fails the job either way."
+    default: "true"
+  output-dir:
+    description: "Directory for results.json, report.html, summary.json and the axe and server logs; its previous reports are removed first."
+    default: "a11y"
+  load-delay:
+    description: "Milliseconds to wait after page load before auditing (client-rendered apps)."
+    default: "0"
+  timeout:
+    description: "Seconds axe may spend per page."
+    default: "90"
+outputs:
+  violation-count:
+    description: "Rule violations across all pages, one per rule per page (the gate counts these)."
+    value: ${{ steps.report.outputs.violation-count }}
+  element-count:
+    description: "Failing elements across all pages (each one is an annotation)."
+    value: ${{ steps.report.outputs.element-count }}
+  page-count:
+    description: "Pages scanned."
+    value: ${{ steps.report.outputs.page-count }}
+  output-dir:
+    description: "Directory holding results.json and report.html."
+    value: ${{ inputs.output-dir }}
+runs:
+  using: "composite"
+  steps:
+    - id: scan
+      shell: bash
+      env:
+        TARGET_URL: ${{ inputs.target-url }}
+        BUILD_DIR: ${{ inputs.build-dir }}
+        SPA_FALLBACK: ${{ inputs.spa-fallback }}
+        URLS_FILE: ${{ inputs.urls-file }}
+        TAGS: ${{ inputs.tags }}
+        OUT: ${{ inputs.output-dir }}
+        LOAD_DELAY: ${{ inputs.load-delay }}
+        TIMEOUT: ${{ inputs.timeout }}
+      run: |
+        set -euo pipefail
+        mkdir -p "${OUT}"
+        rm -f "${OUT}/results.json" "${OUT}/report.html" "${OUT}/summary.json" "${OUT}/expected-pages"
+        CHROMEDRIVER="${CHROMEWEBDRIVER:-}/chromedriver"
+        if [ ! -x "${CHROMEDRIVER}" ]; then
+          echo "::error title=a11y::no ChromeDriver at \${CHROMEWEBDRIVER}/chromedriver; this runner image must provide Chrome, ChromeDriver and CHROMEWEBDRIVER"
+          exit 1
+        fi
+        # Lifecycle scripts stay off: chromedriver's install script would download a driver.
+        TOOLS="$(mktemp -d "${RUNNER_TEMP:-/tmp}/axe-cli.XXXXXX")"
+        cp "${GITHUB_ACTION_PATH}/package.json" "${GITHUB_ACTION_PATH}/package-lock.json" "${TOOLS}/"
+        npm ci --prefix "${TOOLS}" --ignore-scripts --no-audit --no-fund > "${OUT}/npm.log" 2>&1 || { cat "${OUT}/npm.log"; echo "::error title=a11y::npm ci of the locked @axe-core/cli failed"; exit 1; }
+        BASE="${TARGET_URL}"
+        if [ -z "${BASE}" ]; then
+          if [ ! -d "${BUILD_DIR}" ]; then
+            echo "::error title=a11y::build directory ${BUILD_DIR} does not exist and no target-url was given"; exit 1
+          fi
+          SERVE_ARGS=("${BUILD_DIR}" 4173)
+          if [ "${SPA_FALLBACK}" = "true" ]; then SERVE_ARGS+=(--spa-fallback); fi
+          python3 -I "${GITHUB_ACTION_PATH}/serve.py" "${SERVE_ARGS[@]}" > "${OUT}/server.log" 2>&1 &
+          SERVER=$!
+          trap 'kill "${SERVER}" 2>/dev/null || true' EXIT
+          BASE="http://127.0.0.1:4173"
+          for _ in $(seq 1 20); do
+            if curl -fs -o /dev/null "${BASE}/" || ! kill -0 "${SERVER}" 2>/dev/null; then break; fi
+            sleep 0.5
+          done
+          if ! kill -0 "${SERVER}" 2>/dev/null; then
+            cat "${OUT}/server.log"; echo "::error title=a11y::the local server for ${BUILD_DIR} did not start (port 4173 in use?)"; exit 1
+          fi
+        fi
+        URLS=()
+        if [ -n "${URLS_FILE}" ]; then
+          BASE="${BASE%/}"
+          while IFS= read -r line || [ -n "${line}" ]; do
+            line="${line%$'\r'}"
+            line="$(sed -E 's/(^|[[:space:]])#.*$//; s/^[[:space:]]+//; s/[[:space:]]+$//' <<< "${line}")"
+            [ -z "${line}" ] && continue
+            case "${line}" in
+              http://*|https://*) URLS+=("${line}") ;;
+              /*) URLS+=("${BASE}${line}") ;;
+              *) URLS+=("${BASE}/${line}") ;;
+            esac
+          done < "${URLS_FILE}"
+        elif [ -n "${TARGET_URL}" ]; then
+          URLS=("${TARGET_URL}")
+        else
+          URLS=("${BASE}/")
+        fi
+        if [ "${#URLS[@]}" -eq 0 ]; then
+          echo "::error title=a11y::${URLS_FILE} lists no URLs"; exit 1
+        fi
+        for u in "${URLS[@]}"; do
+          code="$(curl -sS -o /dev/null -w '%{http_code}' -L --max-time 30 "${u}" || echo 000)"
+          case "${code}" in
+            2*) ;;
+            *) echo "::error title=a11y::${u} answered HTTP ${code}; axe would audit the error page, not the page"; exit 1 ;;
+          esac
+        done
+        echo "${#URLS[@]}" > "${OUT}/expected-pages"
+        echo "Scanning ${#URLS[@]} page(s) with tags ${TAGS}"
+        # no --exit: report.py applies fail-on-violations after writing the reports
+        set +e
+        "${TOOLS}/node_modules/.bin/axe" "${URLS[@]}" --tags "${TAGS}" --timeout "${TIMEOUT}" --load-delay "${LOAD_DELAY}" \
+          --chrome-options="no-sandbox,disable-dev-shm-usage" --chromedriver-path "${CHROMEDRIVER}" \
+          --save results.json --dir "${OUT}" > "${OUT}/axe.log" 2>&1
+        rc=$?
+        set -e
+        if [ ! -s "${OUT}/results.json" ]; then
+          cat "${OUT}/axe.log"; echo "::error title=a11y::axe exited ${rc} and wrote no results"; exit 1
+        fi
+
+    - id: report
+      shell: bash
+      env:
+        OUT: ${{ inputs.output-dir }}
+        FAIL: ${{ inputs.fail-on-violations }}
+      run: |
+        set -euo pipefail
+        ARGS=(--results "${OUT}/results.json" --html "${OUT}/report.html" --output "${OUT}/summary.json"
+              --expected-pages "$(cat "${OUT}/expected-pages")")
+        if [ "${FAIL}" = "true" ]; then ARGS+=(--fail-on-violations); fi
+        python3 -I "${GITHUB_ACTION_PATH}/report.py" "${ARGS[@]}"

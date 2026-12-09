@@ -3352,6 +3352,124 @@ jobs:
             echo "::error title=sigma-lint::workflow outputs '${RULES}|${CONVERTED}|${ERRORS}' (want '1|1|0')"; exit 1
           fi
 
+  # Accessibility scan (#70): report.py against recorded axe results, then
+  # live axe-core runs (runner Chrome) over the fixture site: report-only
+  # (index.html carries known violations, clean.html none), the gate (must
+  # fail), clean.html alone under the gate (must pass) and a 404 path (must
+  # fail even in report-only mode).
+  a11y:
+    name: Accessibility Scan
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Recorded results
+        run: tests/a11y/run.sh
+
+      - id: live
+        uses: ./.github/actions/axe
+        with:
+          build-dir: tests/a11y/fixtures/site
+          urls-file: tests/a11y/fixtures/urls.txt
+          fail-on-violations: "false"
+          output-dir: ${{ runner.temp }}/a11y
+
+      # The gating path: the same pages with fail-on-violations true must fail.
+      - id: gate
+        continue-on-error: true
+        uses: ./.github/actions/axe
+        with:
+          build-dir: tests/a11y/fixtures/site
+          urls-file: tests/a11y/fixtures/urls.txt
+          output-dir: ${{ runner.temp }}/a11y-gate
+
+      - id: clean
+        uses: ./.github/actions/axe
+        with:
+          build-dir: tests/a11y/fixtures/site
+          urls-file: tests/a11y/fixtures/urls-clean.txt
+          output-dir: ${{ runner.temp }}/a11y-clean
+
+      # A 404 must fail even in report-only mode, not pass as a clean page.
+      - id: missing
+        continue-on-error: true
+        uses: ./.github/actions/axe
+        with:
+          build-dir: tests/a11y/fixtures/site
+          urls-file: tests/a11y/fixtures/urls-missing.txt
+          fail-on-violations: "false"
+          output-dir: ${{ runner.temp }}/a11y-missing
+
+      - name: Outcome
+        env:
+          PAGES: ${{ steps.live.outputs.page-count }}
+          VIOLATIONS: ${{ steps.live.outputs.violation-count }}
+          ELEMENTS: ${{ steps.live.outputs.element-count }}
+          GATE: ${{ steps.gate.outcome }}
+          CLEAN_GATE: ${{ steps.clean.outcome }}
+          MISSING: ${{ steps.missing.outcome }}
+          OUT: ${{ runner.temp }}/a11y
+        run: |
+          err() { echo "::error title=a11y::$*"; exit 1; }
+          if [ "${PAGES}" != "2" ]; then err "expected 2 pages scanned, got ${PAGES}"; fi
+          if [ "${VIOLATIONS}" -lt 3 ] || [ "${ELEMENTS}" -lt "${VIOLATIONS}" ]; then err "violations=${VIOLATIONS} elements=${ELEMENTS}"; fi
+          for rule in image-alt html-has-lang color-contrast; do
+            if ! jq -e --arg r "${rule}" '.[] | select(.url | endswith("/index.html")) | .violations | any(.id == $r)' "${OUT}/results.json" > /dev/null; then
+              err "index.html should fail ${rule}"
+            fi
+          done
+          CLEAN="$(jq -r '.pages[] | select(.url | contains("/clean.html#main")) | .violations' "${OUT}/summary.json")"
+          if [ "${CLEAN}" != "0" ]; then err "clean.html#main should have 0 violations, got '${CLEAN}'"; fi
+          if [ ! -s "${OUT}/report.html" ]; then err "no HTML report"; fi
+          if [ "${GATE}|${CLEAN_GATE}|${MISSING}" != "failure|success|failure" ]; then
+            err "gate|clean|missing outcomes ${GATE}|${CLEAN_GATE}|${MISSING} (want failure|success|failure)"
+          fi
+
+  # Dogfood a11y-scan.yml at the PR head on the fixture site, report-only.
+  a11y-workflow:
+    name: Accessibility Scan (workflow)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/a11y-scan.yml
+    with:
+      build-dir: tests/a11y/fixtures/site
+      urls-file: tests/a11y/fixtures/urls.txt
+      fail-on-violations: false
+      artifact-name: a11y-report-dogfood
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  a11y-workflow-verify:
+    name: Accessibility Scan (workflow outputs)
+    needs: a11y-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Check the workflow outputs
+        env:
+          PAGES: ${{ needs.a11y-workflow.outputs.page-count }}
+          VIOLATIONS: ${{ needs.a11y-workflow.outputs.violation-count }}
+          ELEMENTS: ${{ needs.a11y-workflow.outputs.element-count }}
+        run: |
+          if [ "${PAGES}" != "2" ] || [ "${VIOLATIONS:-0}" -lt 3 ] || [ "${ELEMENTS:-0}" -lt 3 ]; then
+            echo "::error title=a11y::workflow outputs pages=${PAGES} violations=${VIOLATIONS} elements=${ELEMENTS} (want 2, at least 3, at least 3)"; exit 1
+          fi
+
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
   # is its exit code, which needs continue-on-error + if:always; those are
@@ -3906,8 +4024,10 @@ jobs:
           # pySigma and the backends are LGPL-2.1/LGPL-3.0, and the Loki
           # backend AGPL-3.0; with them comes wcwidth (HPND-Markus-Kuhn AND
           # MIT, via prettytable). They run in the job and are never
-          # redistributed.
-          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:golang/golang.org/x/text@v0.3.6
+          # redistributed. The axe composite's locked @axe-core/cli,
+          # @axe-core/webdriverjs and axe-core are MPL-2.0: a CI tool install
+          # with the same reasoning.
+          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6
 
   # Unit and drift checks for the licence gate scripts (#69): the allowlist
   # resolution, the no-licence denial, and the doc and hook lists.
@@ -3944,7 +4064,7 @@ jobs:
       comment-summary-in-pr: never
       # Same exemptions as the dependency-review job above.
       allow-ghsas: GHSA-ppp9-7jff-5vj2, GHSA-69ch-w2m2-3vjp
-      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:golang/golang.org/x/text@v0.3.6
+      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6
 
   # Verify Terramate and OpenTofu are installed correctly.
   # Terramate stack steps are no-ops in this repo (no stacks defined).
