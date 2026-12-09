@@ -3904,8 +3904,10 @@ jobs:
           # (Apache-2.0 AND CNRI-Python). The sigma-lint composite's
           # hash-locked requirements.txt is a CI tool install too: sigma-cli,
           # pySigma and the backends are LGPL-2.1/LGPL-3.0, and the Loki
-          # backend AGPL-3.0; they run in the job and are never redistributed.
-          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:golang/golang.org/x/text@v0.3.6
+          # backend AGPL-3.0; with them comes wcwidth (HPND-Markus-Kuhn AND
+          # MIT, via prettytable). They run in the job and are never
+          # redistributed.
+          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:golang/golang.org/x/text@v0.3.6
 
   # Unit and drift checks for the licence gate scripts (#69): the allowlist
   # resolution, the no-licence denial, and the doc and hook lists.
@@ -3942,7 +3944,7 @@ jobs:
       comment-summary-in-pr: never
       # Same exemptions as the dependency-review job above.
       allow-ghsas: GHSA-ppp9-7jff-5vj2, GHSA-69ch-w2m2-3vjp
-      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:golang/golang.org/x/text@v0.3.6
+      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:golang/golang.org/x/text@v0.3.6
 
   # Verify Terramate and OpenTofu are installed correctly.
   # Terramate stack steps are no-ops in this repo (no stacks defined).
