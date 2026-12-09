@@ -3240,6 +3240,118 @@ jobs:
             echo "::error title=model-scan::workflow outputs '${MODELS}|${ERRORS}' (want '0|0')"; exit 1
           fi
 
+  # Sigma lint (#177): run.sh against the fixture rule sets, then the
+  # composite on the clean fixture with the splunk backend (must pass) and on
+  # the broken fixture (must fail with the expected counts). The upload of
+  # the converted queries is exercised by sigma-lint-workflow on main, the
+  # hand-off a consuming repository's SIEM push job would download. PyPI is
+  # the only egress besides github.com.
+  sigma-lint:
+    name: Sigma Lint
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Fixture rule set
+        run: tests/sigma-lint/run.sh
+
+      - id: clean
+        uses: ./.github/actions/sigma-lint
+        with:
+          rules-dir: tests/sigma-lint/fixtures/clean/rules
+          tests-dir: tests/sigma-lint/fixtures/clean/tests
+          backend: splunk
+          output-dir: ${{ runner.temp }}/sigma-converted
+
+      - name: Outcome
+        env:
+          RULES: ${{ steps.clean.outputs.rule-count }}
+          CONVERTED: ${{ steps.clean.outputs.converted-count }}
+          ERRORS: ${{ steps.clean.outputs.error-count }}
+        run: |
+          if [ "${RULES}|${CONVERTED}|${ERRORS}" != "1|1|0" ]; then
+            echo "::error title=sigma-lint::clean fixture '${RULES}|${CONVERTED}|${ERRORS}' (want '1|1|0')"; exit 1
+          fi
+          test -s "${RUNNER_TEMP}/sigma-converted/2c9d3f2e-6f1a-4f0e-9a7c-1b2c3d4e5f60.txt"
+
+      # The gate itself must fail on the broken fixture set: a rule error, a
+      # rule without a test case and (with require-test-case) nothing else.
+      - id: broken
+        continue-on-error: true
+        uses: ./.github/actions/sigma-lint
+        with:
+          rules-dir: tests/sigma-lint/fixtures/rules
+          tests-dir: tests/sigma-lint/fixtures/tests
+          stale-days: 100000
+
+      - id: broken-lax
+        continue-on-error: true
+        uses: ./.github/actions/sigma-lint
+        with:
+          rules-dir: tests/sigma-lint/fixtures/rules
+          tests-dir: tests/sigma-lint/fixtures/tests
+          require-test-case: 'false'
+          stale-days: 100000
+
+      - name: Broken fixture outcome
+        env:
+          OUTCOME: ${{ steps.broken.outcome }}
+          ERRORS: ${{ steps.broken.outputs.error-count }}
+          MISSING: ${{ steps.broken.outputs.missing-test-count }}
+          LAX_OUTCOME: ${{ steps.broken-lax.outcome }}
+          LAX_ERRORS: ${{ steps.broken-lax.outputs.error-count }}
+        run: |
+          if [ "${OUTCOME}|${ERRORS}|${MISSING}" != "failure|2|1" ]; then
+            echo "::error title=sigma-lint::broken fixture '${OUTCOME}|${ERRORS}|${MISSING}' (want 'failure|2|1')"; exit 1
+          fi
+          if [ "${LAX_OUTCOME}|${LAX_ERRORS}" != "failure|1" ]; then
+            echo "::error title=sigma-lint::broken fixture without require-test-case '${LAX_OUTCOME}|${LAX_ERRORS}' (want 'failure|1')"; exit 1
+          fi
+
+  # Dogfood sigma-lint.yml at the PR head on the clean fixture rule set.
+  sigma-lint-workflow:
+    name: Sigma Lint (workflow)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/sigma-lint.yml
+    with:
+      rules-dir: tests/sigma-lint/fixtures/clean/rules
+      tests-dir: tests/sigma-lint/fixtures/clean/tests
+      backend: splunk
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  sigma-lint-workflow-verify:
+    name: Sigma Lint (workflow outputs)
+    needs: sigma-lint-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Check the workflow outputs
+        env:
+          RULES: ${{ needs.sigma-lint-workflow.outputs.rule-count }}
+          CONVERTED: ${{ needs.sigma-lint-workflow.outputs.converted-count }}
+          ERRORS: ${{ needs.sigma-lint-workflow.outputs.error-count }}
+        run: |
+          if [ "${RULES}|${CONVERTED}|${ERRORS}" != "1|1|0" ]; then
+            echo "::error title=sigma-lint::workflow outputs '${RULES}|${CONVERTED}|${ERRORS}' (want '1|1|0')"; exit 1
+          fi
+
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
   # is its exit code, which needs continue-on-error + if:always; those are
@@ -3789,8 +3901,13 @@ jobs:
           # is the same kind of CI tool install: aiohappyeyeballs (declared
           # PSF-2.0, with code from CPython's asyncio; the detector also
           # reports GPL-1.0-or-later), lark (MIT AND MPL-2.0) and regex
-          # (Apache-2.0 AND CNRI-Python).
-          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:golang/golang.org/x/text@v0.3.6
+          # (Apache-2.0 AND CNRI-Python). The sigma-lint composite's
+          # hash-locked requirements.txt is a CI tool install too: sigma-cli,
+          # pySigma and the backends are LGPL-2.1/LGPL-3.0, and the Loki
+          # backend AGPL-3.0; with them comes wcwidth (HPND-Markus-Kuhn AND
+          # MIT, via prettytable). They run in the job and are never
+          # redistributed.
+          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:golang/golang.org/x/text@v0.3.6
 
   # Unit and drift checks for the licence gate scripts (#69): the allowlist
   # resolution, the no-licence denial, and the doc and hook lists.
@@ -3827,7 +3944,7 @@ jobs:
       comment-summary-in-pr: never
       # Same exemptions as the dependency-review job above.
       allow-ghsas: GHSA-ppp9-7jff-5vj2, GHSA-69ch-w2m2-3vjp
-      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:golang/golang.org/x/text@v0.3.6
+      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:golang/golang.org/x/text@v0.3.6
 
   # Verify Terramate and OpenTofu are installed correctly.
   # Terramate stack steps are no-ops in this repo (no stacks defined).

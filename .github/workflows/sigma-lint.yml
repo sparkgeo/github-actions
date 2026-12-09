@@ -1,0 +1,133 @@
+name: Sigma Lint
+
+# Reusable PR gate (issue #177, plan Steps 9 and 40): detection rules live as
+# Sigma in git, are checked for syntax, need a test case each (the emulation
+# that must fire them, docs/validation.md section 7), and are converted to the
+# SIEM's query language. On a PR the conversion is a dry run; on a push to the
+# default branch the converted queries (<rule id>.txt) are uploaded as the
+# artefact artifact-name (default sigma-<backend>) for the consuming
+# repository's SIEM push job. Other events never upload.
+#
+# Shell steps and this repository's composite only (org allowlist rule).
+# Deliberately does NOT use step-security/harden-runner: this workflow runs in
+# the caller's context and may be consumed by private repos where third-party
+# CI telemetry is not acceptable. Egress: github.com (checkout) and PyPI.
+
+on:
+  workflow_call:
+    inputs:
+      rules-dir:
+        description: 'Directory of Sigma rule YAML files'
+        default: 'detections/rules'
+        type: string
+      tests-dir:
+        description: 'Directory of per-rule test cases'
+        default: 'detections/tests'
+        type: string
+      backend:
+        description: 'sigma-cli target from the locked backends: splunk, splunk_spl2, lucene, esql, eql, elastalert, opensearch_lucene, open_search_ppl, kusto (Sentinel), secops (Google SecOps), loki; or none'
+        default: 'none'
+        type: string
+      pipeline:
+        description: 'Optional pySigma processing pipeline identifier or file'
+        default: ''
+        type: string
+      require-test-case:
+        description: 'Fail on a rule without a valid test case'
+        default: true
+        type: boolean
+      stale-days:
+        description: 'Rules not modified for this many days are listed for review'
+        default: 365
+        type: number
+      exclude-validators:
+        description: 'sigma check validators to skip, comma-separated (the defaults download MITRE data at run time)'
+        default: 'attacktag,d3_fendtag'
+        type: string
+      artifact-name:
+        description: 'Name of the converted-queries artefact; empty means sigma-<backend>. Set a distinct name when calling this workflow more than once in a run'
+        default: ''
+        type: string
+      actions-ref:
+        description: >-
+          Ref or commit SHA of sparkgeo/github-actions to load the composite
+          from. Pin this to the SAME SHA you pinned sigma-lint.yml to; the
+          default main floats (#282).
+        default: 'main'
+        type: string
+      runs-on:
+        description: 'Runner label; use ubuntu-latest without Blacksmith'
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      timeout-minutes:
+        description: 'Job timeout in minutes'
+        default: 15
+        type: number
+    outputs:
+      rule-count:
+        description: 'Rules parsed'
+        value: ${{ jobs.lint.outputs.rule-count }}
+      converted-count:
+        description: 'Rules converted'
+        value: ${{ jobs.lint.outputs.converted-count }}
+      missing-test-count:
+        description: 'Rules without a valid test case'
+        value: ${{ jobs.lint.outputs.missing-test-count }}
+      error-count:
+        description: 'Errors found'
+        value: ${{ jobs.lint.outputs.error-count }}
+
+# No permissions block: a reusable workflow inherits the caller job's granted
+# permissions. The caller grants `contents: read`.
+jobs:
+  lint:
+    name: Sigma lint
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    outputs:
+      rule-count: ${{ steps.lint.outputs.rule-count }}
+      converted-count: ${{ steps.lint.outputs.converted-count }}
+      missing-test-count: ${{ steps.lint.outputs.missing-test-count }}
+      error-count: ${{ steps.lint.outputs.error-count }}
+    steps:
+      - name: Checkout repository under test
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+          dissociate: true
+
+      # Load the composite action at actions-ref into a fixed path, then
+      # invoke it locally. Immutable only when the caller pins actions-ref to
+      # a SHA; the default main floats (#282).
+      - name: Checkout sigma-lint composite action
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          persist-credentials: false
+          dissociate: true
+          sparse-checkout: |
+            .github/actions/sigma-lint
+
+      - id: lint
+        uses: ./.sparkgeo-github-actions/.github/actions/sigma-lint
+        with:
+          rules-dir: ${{ inputs.rules-dir }}
+          tests-dir: ${{ inputs.tests-dir }}
+          backend: ${{ inputs.backend }}
+          pipeline: ${{ inputs.pipeline }}
+          require-test-case: ${{ inputs.require-test-case }}
+          stale-days: ${{ inputs.stale-days }}
+          exclude-validators: ${{ inputs.exclude-validators }}
+          output-dir: ${{ runner.temp }}/sigma-converted
+
+      # The hand-off to the SIEM: the consuming repository's push job downloads
+      # this artefact. Per-SIEM push is outside this repository.
+      - name: Upload converted queries
+        if: ${{ inputs.backend != 'none' && inputs.backend != '' && steps.lint.outputs.converted-count != '0' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ${{ inputs.artifact-name || format('sigma-{0}', inputs.backend) }}
+          path: ${{ runner.temp }}/sigma-converted/
+          if-no-files-found: error
