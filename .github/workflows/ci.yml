@@ -3855,6 +3855,88 @@ jobs:
           [[ "${NEW}" =~ ^[0-9]+$ ]] || { echo "::error title=pii-dataflow::no new-third-party-count output (got '${NEW}')"; exit 1; }
           echo "new third-party items against the baseline: ${NEW}"
 
+  # RoPA check (#119): check.py against the fixture record, inventory (one
+  # PostGIS cluster, one restricted table) and privado report (two third-party
+  # sinks), then the composite on the example record with the same fixtures
+  # in advisory mode, asserting it reports the two gaps the example leaves.
+  ropa:
+    name: RoPA Check
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (block egress)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            pypi.org:443
+            files.pythonhosted.org:443
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - id: example
+        uses: ./.github/actions/ropa
+        with:
+          ropa-path: docs/examples/ropa.yml
+          inventory-path: tests/ropa/fixtures/inventory.json
+          privado-report-path: tests/ropa/fixtures/privado-report.json
+          fail-on: none
+          output-path: ${{ runner.temp }}/ropa-report.json
+
+      - name: Fixture record
+        env:
+          ROPA_PYTHON: ${{ runner.temp }}/ropa-env/bin/python
+        run: tests/ropa/run.sh
+
+      - name: Outcome
+        env:
+          ACTIVITIES: ${{ steps.example.outputs.activity-count }}
+          MISSING: ${{ steps.example.outputs.missing-count }}
+          ERRORS: ${{ steps.example.outputs.error-count }}
+          REPORT: ${{ runner.temp }}/ropa-report.json
+        run: |
+          { [ "${ACTIVITIES}" = "2" ] && [ "${MISSING}" = "2" ] && [ "${ERRORS}" = "0" ]; } || { echo "::error title=ropa::expected 2 activities, 2 missing, 0 errors; got ${ACTIVITIES}/${MISSING}/${ERRORS}"; exit 1; }
+          # The two gaps are the sessions table and the CRM sink, not any two.
+          jq -e '[.missing[] | select(startswith("store stacks/prod:aws_dynamodb_table.sessions ") or startswith("third-party sink Sinks.ThirdParties.API.api.example-crm.com "))] | length == 2' "${REPORT}" > /dev/null \
+            || { echo "::error title=ropa::expected the sessions store and the CRM sink as the gaps; got $(jq -c .missing "${REPORT}")"; exit 1; }
+
+  # Dogfood the reusable workflow on the example record and the committed
+  # fixtures, advisory, without a comment; the verify job checks the output.
+  ropa-workflow:
+    name: RoPA Check (workflow)
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/ropa-check.yml
+    with:
+      ropa-path: docs/examples/ropa.yml
+      inventory-path: tests/ropa/fixtures/inventory.json
+      privado-report-path: tests/ropa/fixtures/privado-report.json
+      fail-on: none
+      comment: false
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  ropa-workflow-verify:
+    name: RoPA Check (workflow) verify
+    needs: ropa-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: The workflow reported the two gaps
+        env:
+          ACTIVITIES: ${{ needs.ropa-workflow.outputs.activity-count }}
+          MISSING: ${{ needs.ropa-workflow.outputs.missing-count }}
+          ORPHANS: ${{ needs.ropa-workflow.outputs.orphan-count }}
+          ERRORS: ${{ needs.ropa-workflow.outputs.error-count }}
+        run: |
+          [ "${ACTIVITIES}/${MISSING}/${ORPHANS}/${ERRORS}" = "2/2/0/0" ] || { echo "::error title=ropa::expected 2 activities, 2 missing, 0 orphans, 0 errors from the workflow, got '${ACTIVITIES}/${MISSING}/${ORPHANS}/${ERRORS}'"; exit 1; }
+
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
   # is its exit code, which needs continue-on-error + if:always; those are
