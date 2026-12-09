@@ -1,7 +1,8 @@
 # Retention and residency table (SecOps plan Step 36 Standard, issue #120).
 # Copy to the repository root as retention.yml. One entry per data store
-# keyed by its IaC address (OpenTofu: type.name; CDK: the CloudFormation
-# logical id or the aws:cdk:path). retention-check.yml compares it with the
+# keyed by its IaC address (OpenTofu: type.name with any module prefix;
+# CDK: the CloudFormation logical id or the aws:cdk:path). m is 30 days, y is
+# 365; mechanism is lifecycle, retention_in_days, backup_retention or ttl. retention-check.yml compares it with the
 # plan or synth output; docs/retention.md lists the mechanism per store type.
 ---
 version: 1

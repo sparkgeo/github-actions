@@ -4044,16 +4044,46 @@ jobs:
         run: |
           { [ "${TOFU}" = "0" ] && [ "${CDK}" = "0" ] && [ "${STORES}" = "5" ]; } || { echo "::error title=retention::expected clean fixtures with 5 stores; got tofu=${TOFU} cdk=${CDK} stores=${STORES}"; exit 1; }
 
-  # Dogfood the reusable workflow on the passing plan, gating on every
-  # finding, without a comment; the verify job checks the outputs.
+  # The plan as a caller's plan job hands it over: an artifact of this run.
+  retention-plan:
+    name: Retention Check (plan artifact)
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress; artifact upload)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            tests/retention-check/fixtures/tofu
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: retention-plan-${{ github.run_attempt }}
+          path: tests/retention-check/fixtures/tofu/plan-pass.json
+          retention-days: 1
+          if-no-files-found: error
+
+  # Dogfood the reusable workflow on the passing plan from the artifact,
+  # gating on every finding, without a comment; the verify job checks the
+  # outputs.
   retention-workflow:
     name: Retention Check (workflow)
+    needs: retention-plan
     permissions:
       contents: read
     uses: ./.github/workflows/retention-check.yml
     with:
       retention-path: tests/retention-check/fixtures/retention.yml
-      plan-json: tests/retention-check/fixtures/tofu/plan-pass.json
+      plan-artifact: retention-plan-${{ github.run_attempt }}
+      plan-json: plan-pass.json
+      name: dogfood
       fail-on: all
       comment: false
       actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}

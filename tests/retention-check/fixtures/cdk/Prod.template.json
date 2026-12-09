@@ -134,12 +134,18 @@
        },
        "CopyActions": [
         {
-         "DestinationBackupVaultArn": "arn:aws:backup:us-west-2:123456789012:backup-vault:dr"
+         "DestinationBackupVaultArn": "arn:aws:backup:us-west-2:123456789012:backup-vault:dr",
+         "Lifecycle": {
+          "DeleteAfterDays": 120
+         }
         }
        ]
       }
      ]
     }
+   },
+   "Metadata": {
+    "aws:cdk:path": "Prod/Daily/Resource"
    }
   },
   "CDKMetadata": {

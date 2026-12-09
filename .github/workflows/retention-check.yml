@@ -7,6 +7,13 @@ name: Retention Check
 # Policies: SPK_RET_1..6 and SPK_RES_1 (docs/retention.md).
 #
 # Caller permissions: contents: read, pull-requests: write (the comment).
+#
+# Trust model: this job runs no plan step and holds no cloud credentials. The
+# plan comes from an earlier caller job that has them, as an artifact
+# (plan-artifact), or the caller runs the composite in that job instead (the
+# asset-inventory pattern). Never commit plan JSON: `tofu show -json` writes
+# sensitive values in plaintext, and a committed plan is not evidence of the
+# code in the same PR.
 # Deliberately does NOT use step-security/harden-runner: this workflow runs in
 # the caller's context and may be consumed by private repos where third-party
 # CI telemetry is not acceptable. Egress: github.com and PyPI.
@@ -15,27 +22,27 @@ on:
   workflow_call:
     inputs:
       retention-path:
-        description: 'retention.yml in the repository'
+        description: 'retention.yml, relative to the repository root'
         default: 'retention.yml'
         type: string
+      plan-artifact:
+        description: 'Artifact uploaded by an earlier job of the same run that holds the plan JSON or cdk.out; plan-json and template are then paths inside it'
+        default: ''
+        type: string
       plan-json:
-        description: 'OpenTofu plan JSON produced earlier in the caller workflow and committed, or generated here by plan-command'
+        description: 'OpenTofu plan JSON (tofu show -json): a path inside plan-artifact, else in the repository (test fixtures only)'
         default: ''
         type: string
       template:
-        description: 'CloudFormation template JSON from cdk synth (cdk.out/<Stack>.template.json); manifest.json next to it gives the region'
+        description: 'CloudFormation template JSON from cdk synth (<Stack>.template.json; manifest.json next to it gives the region): a path inside plan-artifact, else in the repository'
         default: ''
         type: string
-      plan-command:
-        description: 'Shell command that produces plan-json or template (for example "tofu init && tofu plan -out p && tofu show -json p > plan.json"); runs in directory'
+      name:
+        description: 'Distinguishes calls when one caller checks several stacks: part of the concurrency group and the PR comment marker'
         default: ''
-        type: string
-      directory:
-        description: 'Working directory for plan-command and for relative paths'
-        default: '.'
         type: string
       region:
-        description: 'Region override when the plan or manifest does not say'
+        description: 'Region when the plan or manifest does not give one (a provider region that is not a constant or a root variable, an environment-agnostic CDK stack)'
         default: ''
         type: string
       fail-on:
@@ -51,8 +58,8 @@ on:
         default: 'blacksmith-2vcpu-ubuntu-2404'
         type: string
       timeout-minutes:
-        description: 'Job timeout (plan-command runs inside it)'
-        default: 20
+        description: 'Job timeout'
+        default: 10
         type: number
       actions-ref:
         description: >-
@@ -83,7 +90,7 @@ jobs:
     # A newer push cancels the older check, so an older run cannot overwrite
     # the comment after a newer one.
     concurrency:
-      group: retention-check-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+      group: retention-check-${{ github.workflow }}-${{ inputs.name }}-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: true
     outputs:
       store-count: ${{ steps.check.outputs.store-count }}
@@ -96,12 +103,12 @@ jobs:
           persist-credentials: false
           dissociate: true  # the composite checkout below shares the Blacksmith git mirror
 
-      - name: Produce the plan or template
-        if: ${{ inputs.plan-command != '' }}
-        working-directory: ${{ inputs.directory }}
-        env:
-          PLAN_COMMAND: ${{ inputs.plan-command }}
-        run: bash -euo pipefail -c "${PLAN_COMMAND}"
+      - name: Download the plan
+        if: ${{ inputs.plan-artifact != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: ${{ inputs.plan-artifact }}
+          path: ${{ runner.temp }}/retention-plan
 
       # Load the composite action at the caller's actions-ref into a fixed
       # path, then invoke it locally. Immutable only when actions-ref is a
@@ -120,9 +127,10 @@ jobs:
         continue-on-error: true
         uses: ./.sparkgeo-github-actions/.github/actions/retention
         with:
-          retention-path: ${{ inputs.directory }}/${{ inputs.retention-path }}
-          plan-json: ${{ inputs.plan-json != '' && format('{0}/{1}', inputs.directory, inputs.plan-json) || '' }}
-          template: ${{ inputs.template != '' && format('{0}/{1}', inputs.directory, inputs.template) || '' }}
+          retention-path: ${{ inputs.retention-path }}
+          plan-json: ${{ inputs.plan-json != '' && format('{0}{1}', inputs.plan-artifact != '' && format('{0}/retention-plan/', runner.temp) || '', inputs.plan-json) || '' }}
+          template: ${{ inputs.template != '' && format('{0}{1}', inputs.plan-artifact != '' && format('{0}/retention-plan/', runner.temp) || '', inputs.template) || '' }}
+          name: ${{ inputs.name }}
           region: ${{ inputs.region }}
           fail-on: ${{ inputs.fail-on }}
           comment-path: ${{ runner.temp }}/retention-comment.md
@@ -130,6 +138,8 @@ jobs:
 
       # Fork and Dependabot PRs get a read-only token: skip, as the sibling
       # workflows do. Only a comment by github-actions[bot] is ours to edit.
+      # A check that failed before it reported replaces the old comment, so a
+      # stale "ok" table cannot stay on the PR.
       - name: Post or update the PR comment
         if: ${{ always() && inputs.comment && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
         env:
@@ -137,11 +147,17 @@ jobs:
           GH_REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
           BODY_FILE: ${{ runner.temp }}/retention-comment.md
+          MARKER: ${{ inputs.name != '' && format('<!-- retention-check:{0} -->', inputs.name) || '<!-- retention-check -->' }}
+          OUTCOME: ${{ steps.check.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          [ -s "${BODY_FILE}" ] || exit 0
+          if [ ! -s "${BODY_FILE}" ]; then
+            [ "${OUTCOME}" = "failure" ] || exit 0
+            printf '%s\n## Retention check failed before it reported\n\nBad input path, retention.yml or plan; see [the run](%s).\n' "${MARKER}" "${RUN_URL}" > "${BODY_FILE}"
+          fi
           ID="$(gh api --paginate "repos/${GH_REPO}/issues/${PR}/comments?per_page=100" \
-            | jq -r '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- retention-check -->"))) | .id' | head -n 1)"
+            | jq -r --arg m "${MARKER}" '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith($m))) | .id' | head -n 1)"
           if [ -n "${ID}" ]; then
             gh api -X PATCH "repos/${GH_REPO}/issues/comments/${ID}" -F body=@"${BODY_FILE}" > /dev/null \
               || echo "::warning title=retention::could not update the PR comment (needs pull-requests: write)"
