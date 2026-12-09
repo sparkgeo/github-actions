@@ -21,6 +21,14 @@ on:
         description: 'Comma-separated globs that need privacy review; empty uses the defaults'
         default: ''
         type: string
+      ropa-path:
+        description: 'RoPA file, relative to the repository root'
+        default: 'ropa.yml'
+        type: string
+      retention-path:
+        description: 'Retention policy file, relative to the repository root'
+        default: 'retention.yml'
+        type: string
       privacy-owner:
         description: 'Team (org/slug) whose approval counts'
         default: 'sparkgeo/privacy'
@@ -37,6 +45,18 @@ on:
         description: 'Read the privado-report artefact of this head for new data flows'
         default: true
         type: boolean
+      privado-name:
+        description: 'The name given to pii-dataflow.yml, if any (artefact privado-report-<name>)'
+        default: ''
+        type: string
+      pia-heading:
+        description: 'Markdown heading of the PIA section in the PR template'
+        default: '## Privacy impact'
+        type: string
+      label:
+        description: 'Label that marks the PR as under privacy review'
+        default: 'privacy-review'
+        type: string
       comment:
         description: 'Post or update the PR comment'
         default: true
@@ -63,11 +83,14 @@ on:
         required: false
     outputs:
       triggered:
-        description: 'true when the PR needs privacy review'
+        description: "'true' when the PR needs privacy review, 'false' when not, empty when the job was skipped (not a PR event)"
         value: ${{ jobs.gate.outputs.triggered }}
+      complete:
+        description: "'true' when not triggered or every requirement holds; empty when the job was skipped"
+        value: ${{ jobs.gate.outputs.complete }}
 
 # No permissions block: a reusable workflow inherits the caller job's granted
-# permissions (contents: read, pull-requests: write).
+# permissions (contents: read, pull-requests: write, actions: read).
 jobs:
   gate:
     name: Privacy review
@@ -81,12 +104,12 @@ jobs:
       cancel-in-progress: true
     outputs:
       triggered: ${{ steps.gate.outputs.triggered }}
+      complete: ${{ steps.gate.outputs.complete }}
     steps:
       - name: Checkout repository under test
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
-          persist-credentials: false
-          fetch-depth: 0  # the base must be reachable for the changed-files diff
+          persist-credentials: false  # the file list comes from the API; the head tree is enough for the ropa.yml store scan
           dissociate: true  # the composite checkout below shares the Blacksmith git mirror
 
       # Load the composite action at the caller's actions-ref into a fixed
@@ -107,9 +130,14 @@ jobs:
         with:
           privacy-paths: ${{ inputs.privacy-paths }}
           privacy-owner: ${{ inputs.privacy-owner }}
+          ropa-path: ${{ inputs.ropa-path }}
+          retention-path: ${{ inputs.retention-path }}
           privacy-reviewers: ${{ inputs.privacy-reviewers }}
           pia-link-pattern: ${{ inputs.pia-link-pattern }}
           use-privado-signal: ${{ inputs.use-privado-signal }}
+          privado-name: ${{ inputs.privado-name }}
+          pia-heading: ${{ inputs.pia-heading }}
+          label: ${{ inputs.label }}
           token: ${{ secrets.reviewer-token || github.token }}
           comment: ${{ inputs.comment }}
 

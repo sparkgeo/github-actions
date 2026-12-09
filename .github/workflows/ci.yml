@@ -4162,11 +4162,17 @@ jobs:
     timeout-minutes: 5
     permissions: {}
     steps:
-      - name: The workflow ran and was not triggered
+      # A filled-in "## Privacy impact" section in this PR's body would
+      # trigger the gate and fail this job: leave it out of PRs here.
+      - name: The workflow ran, was not triggered and passed
         env:
           TRIGGERED: ${{ needs.privacy-review-gate-workflow.outputs.triggered }}
+          COMPLETE: ${{ needs.privacy-review-gate-workflow.outputs.complete }}
         run: |
-          [ "${TRIGGERED}" = "false" ] || { echo "::error title=privacy-review::expected triggered=false from the workflow, got '${TRIGGERED}'"; exit 1; }
+          if [ "${TRIGGERED}" != "false" ] || [ "${COMPLETE}" != "true" ]; then
+            echo "::error title=privacy-review::expected triggered=false complete=true from the workflow, got '${TRIGGERED}' '${COMPLETE}'"
+            exit 1
+          fi
 
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate

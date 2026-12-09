@@ -22,9 +22,11 @@ import os
 import re
 import sys
 
-DEFAULT_PATHS = "ropa.yml,retention.yml,**/migrations/**,**/models/**,**/schemas/**,**/schema/**,**/*.sql"
+DEFAULT_PATHS = "**/migrations/**,**/models/**,**/schemas/**,**/schema/**,**/*.sql"  # plus --ropa and --retention
 
 
+# Same translation as presidio/scan.py and verify-map/riskglobs.py (each action is self-contained);
+# case-sensitive here because consumer paths are.
 def glob_match(path, pattern):
     out, i = "", 0
     while i < len(pattern):
@@ -45,28 +47,63 @@ def load(path, default=None):
         return json.load(fh)
 
 
+ITEM = re.compile(r"""-\s*(?:"([^"]+)"|'([^']+)'|([^\s#'"]+))\s*(?:#.*)?$""")
+
+
 def ropa_stores(path):
-    """Store ids under any `stores:` key of ropa.yml, without a YAML parser."""
+    """Store ids under any `stores:` key of ropa.yml, without a YAML parser.
+
+    shortcut: handles the flow list (one or several lines) and block list forms
+    docs/ropa.md uses; anchors, aliases and other YAML forms yield no stores, and
+    main() warns when ropa.yml exists but nothing parsed.
+    """
     if not path or not os.path.exists(path):
         return set()
-    ids, in_block = set(), False
+    ids, mode, flow = set(), None, ""
     for line in open(path, encoding="utf-8"):
-        s = line.strip()
-        m = re.match(r"stores:\s*\[(.*)\]", s)
+        s = line.split(" #", 1)[0].strip()
+        if mode == "flow":
+            flow += " " + s
+            if "]" in s:
+                mode = None
+                ids.update(x.strip().strip("'\"") for x in flow.split("]", 1)[0].split(","))
+            continue
+        m = re.match(r"stores:\s*\[(.*)$", s)
         if m:
-            ids.update(x.strip().strip("'\"") for x in m.group(1).split(",") if x.strip())
-            in_block = False
+            flow, mode = m.group(1), "flow"
+            if "]" in flow:
+                mode = None
+                ids.update(x.strip().strip("'\"") for x in flow.split("]", 1)[0].split(","))
             continue
         if re.match(r"stores:\s*$", s):
-            in_block = True
+            mode = "block"
             continue
-        if in_block:
-            m = re.match(r"-\s*(['\"]?)([^'\"#]+)\1", s)
+        if mode == "block":
+            if not s:  # a blank or comment line inside the list
+                continue
+            m = ITEM.match(s)  # `- id: x` (next activity) has `: ` and does not match
             if m:
-                ids.add(m.group(2).strip())
+                ids.add(next(g for g in m.groups() if g))
             else:
-                in_block = False
+                mode = None
     return {i for i in ids if i}
+
+
+def store_patterns(stores):
+    """One regex per ropa.yml store: the whole id as a token, or its Terraform resource block.
+
+    A `stack:id` store matches on the id; a module address (`module.db.aws_rds_cluster.main[0]`)
+    also matches its own `resource` block, found by the last two parts.
+    """
+    pats = {}
+    for s in stores:
+        rid = s.rsplit(":", 1)[-1]
+        alts = [r"(?<![\w.])" + re.escape(rid) + r"(?!\w)"]
+        m = re.search(r"(?:^|\.)([A-Za-z0-9_]+)\.([A-Za-z0-9_-]+)(?:\[[^\]]*\])?$", rid)
+        if m:
+            alts.append(r'resource\s+"%s"\s+"%s"' % (re.escape(m.group(1)), re.escape(m.group(2))))
+        pats[s] = re.compile("|".join(alts))
+    return pats
 
 
 def section(body, heading):
@@ -87,7 +124,7 @@ def section(body, heading):
 def filled(text):
     t = re.sub(r"<!--.*?-->", "", text, flags=re.S)
     t = re.sub(r"\[[ xX]\]", "", t)
-    t = re.sub(r"(?i)\b(n/?a|none|no personal data|not applicable|tbd)\b\.?", "", t)
+    t = re.sub(r"(?i)\b(n/?a|none|not applicable|tbd|no (?:changes? to |new )?personal(?: or location)? data(?: handling)?(?: changes?)?)\b\.?", "", t)
     return len(re.sub(r"[\s|\-:*_>]+", "", t)) >= 20
 
 
@@ -101,6 +138,7 @@ def main():
     ap.add_argument("--privado", default="")
     ap.add_argument("--privacy-paths", default="")
     ap.add_argument("--ropa", default="ropa.yml")
+    ap.add_argument("--retention", default="retention.yml")
     ap.add_argument("--pia-link-pattern", default=r"docs/pia/")
     ap.add_argument("--pia-heading", default="## Privacy impact")
     ap.add_argument("--label", default="privacy-review")
@@ -108,7 +146,17 @@ def main():
     ap.add_argument("--owner", default="")
     ap.add_argument("--comment", default="")
     ap.add_argument("--output", default="")
+    ap.add_argument("--privado-unavailable", action="store_true",
+                    help="the privado signal was asked for but no report exists for this head")
     args = ap.parse_args()
+    if not args.pia_heading.lstrip().startswith("#"):
+        print(f"::error title=privacy-review::pia-heading must be a markdown heading starting with '#', got {args.pia_heading!r}")
+        return 2
+    try:
+        link_re = re.compile(args.pia_link_pattern + r"\S*")
+    except re.error as e:
+        print(f"::error title=privacy-review::pia-link-pattern is not a valid regex: {e}")
+        return 2
 
     pr = load(args.pr, {}) or {}
     body = pr.get("body") or ""
@@ -118,8 +166,11 @@ def main():
         changed = [ln.strip() for ln in fh if ln.strip()]
 
     # 1. triggers
-    paths = [p.strip() for p in (args.privacy_paths or DEFAULT_PATHS).split(",") if p.strip()]
-    stores = ropa_stores(args.ropa)
+    paths = [p.strip() for p in (args.privacy_paths or f"{args.ropa},{args.retention},{DEFAULT_PATHS}").split(",") if p.strip()]
+    store_ids = ropa_stores(args.ropa)
+    if os.path.exists(args.ropa) and not store_ids:
+        print(f"::warning title=privacy-review::{args.ropa} exists but no stores were read from it; IaC files naming a store do not trigger")
+    stores = store_patterns(store_ids)
     hits = {}
     for f in changed:
         for p in paths:
@@ -127,12 +178,13 @@ def main():
                 hits[f] = f"matches {p}"
                 break
         else:
-            if stores and f.endswith((".tf", ".tofu", ".json", ".ts", ".py", ".yaml", ".yml")) and os.path.exists(f):
+            # shortcut: files over 1 MB (data dumps, GeoJSON) are not scanned; list their paths in privacy-paths if they matter.
+            if stores and f.endswith((".tf", ".tofu", ".json", ".ts", ".py", ".yaml", ".yml")) and os.path.isfile(f) and os.path.getsize(f) <= 1_000_000:
                 try:
                     text = open(f, encoding="utf-8", errors="ignore").read()
                 except OSError:
                     text = ""
-                named = [s for s in stores if s in text or s.split(".", 1)[-1] in text and s.split(".", 1)[0] in text]
+                named = [s for s, rx in stores.items() if rx.search(text)]
                 if named:
                     hits[f] = f"defines store {', '.join(sorted(named)[:3])} from ropa.yml"
     report = load(args.privado, None)
@@ -142,6 +194,8 @@ def main():
         privado_new += [f"data element {x}" for x in new.get("sources", [])]
         privado_new += [f"third-party destination {x}" for x in new.get("destinations", [])]
         privado_new += [f"{cat.replace('_', ' ')} sink {x}" for cat, items in (new.get("sinks") or {}).items() for x in items]
+        # An existing element newly reaching an existing third party: report.py counts it as a new disclosure.
+        privado_new += [f"data element {f[0]} newly sent to {f[1]}" for f in new.get("third_party_flows", []) if len(f) == 2]
     pia_text = section(body, args.pia_heading)
     self_declared = filled(pia_text)
     triggers = []
@@ -154,18 +208,20 @@ def main():
     triggered = bool(triggers)
 
     # 2. gate
-    reviewers = set()
     members = load(args.members, None)
     if members is not None:
-        reviewers = {m.get("login") for m in members if isinstance(m, dict) and m.get("login")}
-    reviewers |= {r.strip() for r in args.reviewers.split(",") if r.strip()}
+        reviewers = {m.get("login").lower() for m in members if isinstance(m, dict) and m.get("login")}
+    else:  # privacy-reviewers is a fallback only: it never widens a team that could be read
+        reviewers = {r.strip().lower() for r in args.reviewers.split(",") if r.strip()}
     latest = {}
     for r in sorted(load(args.reviews, []) or [], key=lambda r: r.get("submitted_at", "")):
         if r.get("state") in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
-            latest[(r.get("user") or {}).get("login")] = r
-    approvals = [u for u, r in latest.items() if r.get("state") == "APPROVED" and u in reviewers and (not head or r.get("commit_id") == head)]
+            latest[((r.get("user") or {}).get("login") or "").lower()] = r  # logins are case-insensitive
+    # No head SHA means no approval can be shown to be for the current code: fail closed.
+    approvals = [u for u, r in latest.items() if r.get("state") == "APPROVED" and u in reviewers and head and r.get("commit_id") == head]
     stale = [u for u, r in latest.items() if r.get("state") == "APPROVED" and u in reviewers and head and r.get("commit_id") != head]
-    link = re.search(args.pia_link_pattern + r"\S*", body)
+    # The PR template's HTML comment names docs/pia/<activity>.md: only a link outside comments counts.
+    link = link_re.search(re.sub(r"<!--.*?-->", "", body, flags=re.S))
     missing = []
     if triggered:
         if args.label not in labels:
@@ -192,9 +248,12 @@ def main():
                   f"- {'✅' if link else '❌'} PIA link in the PR body (`{args.pia_link_pattern}`)" + (f": `{link.group(0)}`" if link else "")]
         if missing:
             lines += ["", "Missing: " + "; ".join(missing) + ".", "",
-                      "Fill in `docs/pia-template.md` (copy it to `docs/pia/<activity>.md`), link it from the PR body, add the label and request the privacy owner's review; the check re-runs on each review."]
+                      "Fill in the PIA template (https://github.com/sparkgeo/github-actions/blob/main/docs/pia-template.md) as `docs/pia/<activity>.md`, link it from the PR body, add the label and request the privacy owner's review; the check re-runs on each review."]
     else:
         lines += ["No changed path touches personal-data definitions, the data-flow report adds nothing, and the PIA section is empty."]
+    if args.privado_unavailable:
+        lines += ["", "Note: no privado report exists for this head yet, so new data flows were not checked. "
+                  "Run this gate after `pii-dataflow` in the same workflow (`needs:`) so the report is there."]
     text = "\n".join(lines) + "\n"
     step = os.environ.get("GITHUB_STEP_SUMMARY")
     if step:

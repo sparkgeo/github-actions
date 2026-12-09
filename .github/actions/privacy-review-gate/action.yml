@@ -7,14 +7,22 @@ description: |
   section is filled in. Then passes only with the privacy-review label, an
   approving review on the current head from a member of privacy-owner (or
   privacy-reviewers), and a PIA link in the body. Posts one updating comment
-  listing what is missing. Reads the PR, its reviews and the team through the
-  API with the token given; never writes to the repository.
+  listing what is missing. Reads the PR, its reviews, its files and the
+  privado artefact with the job's GITHUB_TOKEN, and the team with `token`;
+  never writes to the repository.
 
-  Required permissions on the calling job: contents: read, pull-requests: write.
+  Required permissions on the calling job: contents: read, pull-requests: write,
+  actions: read (the privado artefact).
 inputs:
   privacy-paths:
-    description: "Comma-separated globs; empty uses ropa.yml, retention.yml, **/migrations/**, **/models/**, **/schemas/**, **/schema/**, **/*.sql plus IaC files naming a ropa.yml store."
+    description: "Comma-separated globs; empty uses ropa-path, retention-path, **/migrations/**, **/models/**, **/schemas/**, **/schema/**, **/*.sql plus IaC files naming a ropa.yml store."
     default: ""
+  ropa-path:
+    description: "RoPA file (#119): a privacy path, and its stores mark IaC files that need review."
+    default: "ropa.yml"
+  retention-path:
+    description: "Retention policy file (#120): a privacy path."
+    default: "retention.yml"
   privacy-owner:
     description: "Team (org/slug) whose approval counts."
     default: "sparkgeo/privacy"
@@ -33,8 +41,11 @@ inputs:
   use-privado-signal:
     description: "Read the privado-report artefact of this PR's head run for new data flows."
     default: "true"
+  privado-name:
+    description: "The `name` given to pii-dataflow.yml, if any: the artefact is then privado-report-<name>."
+    default: ""
   token:
-    description: "Token for the API reads (team membership needs members:read; the default GITHUB_TOKEN cannot read org teams)."
+    description: "Token used only to list the privacy-owner team (needs members:read; the default GITHUB_TOKEN cannot read org teams). Every other read uses the job's GITHUB_TOKEN."
     default: ${{ github.token }}
   comment:
     description: "Post or update the PR comment."
@@ -52,35 +63,51 @@ runs:
     - id: collect
       shell: bash
       env:
-        GH_TOKEN: ${{ inputs.token }}
+        GH_TOKEN: ${{ github.token }}
+        TEAM_TOKEN: ${{ inputs.token }}
         GH_REPO: ${{ github.repository }}
         PR: ${{ github.event.pull_request.number }}
-        BASE_SHA: ${{ github.event.pull_request.base.sha }}
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         OWNER: ${{ inputs.privacy-owner }}
         USE_PRIVADO: ${{ inputs.use-privado-signal }}
+        PRIVADO_NAME: ${{ inputs.privado-name }}
       run: |
         set -euo pipefail
         OUT="${RUNNER_TEMP}/privacy-gate"; mkdir -p "${OUT}"
         [ -n "${PR}" ] || { echo "::error title=privacy-review::not a pull_request or pull_request_review event"; exit 1; }
         gh api "repos/${GH_REPO}/pulls/${PR}" > "${OUT}/pr.json"
         gh api --paginate "repos/${GH_REPO}/pulls/${PR}/reviews" | jq -s 'add' > "${OUT}/reviews.json"
-        git fetch -q --depth=1 origin "${BASE_SHA}" 2>/dev/null || true
-        git diff --name-only --diff-filter=ACMR "${BASE_SHA}...${HEAD_SHA}" > "${OUT}/changed.txt" 2>/dev/null \
-          || git diff --name-only --diff-filter=ACMR "${BASE_SHA}" "${HEAD_SHA}" > "${OUT}/changed.txt"
+        # Every path the PR adds, changes or deletes, and the old path of a rename.
+        gh api --paginate "repos/${GH_REPO}/pulls/${PR}/files?per_page=100" \
+          | jq -r '.[] | .filename, (.previous_filename // empty)' | sort -u > "${OUT}/changed.txt"
+        # The files API stops at 3000; past that the list is incomplete, so fail closed.
+        TOTAL="$(jq -r '.changed_files' "${OUT}/pr.json")"
+        if [ "${TOTAL}" -gt 3000 ]; then
+          echo "::error title=privacy-review::the PR changes ${TOTAL} files, more than the 3000 the API lists; split it or review it by hand"
+          exit 1
+        fi
         ORG="${OWNER%%/*}"; SLUG="${OWNER#*/}"
-        if gh api --paginate "orgs/${ORG}/teams/${SLUG}/members" 2>/dev/null | jq -s 'add' > "${OUT}/members.json" && jq -e 'type == "array"' "${OUT}/members.json" > /dev/null; then
+        if GH_TOKEN="${TEAM_TOKEN}" gh api --paginate "orgs/${ORG}/teams/${SLUG}/members" 2>/dev/null | jq -s 'add' > "${OUT}/members.json" && jq -e 'type == "array"' "${OUT}/members.json" > /dev/null; then
           echo "privacy owner ${OWNER}: $(jq length "${OUT}/members.json") member(s)"
         else
           rm -f "${OUT}/members.json"; echo "::notice title=privacy-review::token cannot read team ${OWNER}; using privacy-reviewers"
         fi
         if [ "${USE_PRIVADO}" = "true" ]; then
-          # shellcheck disable=SC2016  # $s is a jq variable
-          ID="$(gh api "repos/${GH_REPO}/actions/artifacts?name=privado-report&per_page=100" 2>/dev/null \
-            | jq -r --arg s "${HEAD_SHA}" '[.artifacts[] | select(.expired == false and .workflow_run.head_sha == $s)] | sort_by(.created_at) | last | .id // empty')" || ID=""
+          # Only this run's artefact counts (pii-dataflow called with needs: in the
+          # same workflow): another workflow on the head could plant a clean report.
+          NAME="privado-report${PRIVADO_NAME:+-${PRIVADO_NAME}}"
+          ID="$(gh api "repos/${GH_REPO}/actions/runs/${GITHUB_RUN_ID}/artifacts?name=${NAME}&per_page=100" \
+            --jq '[.artifacts[] | select(.expired == false)] | last | .id // empty')" || ID=""
           if [ -n "${ID}" ]; then
             gh api "repos/${GH_REPO}/actions/artifacts/${ID}/zip" > "${OUT}/privado.zip" && mkdir -p "${OUT}/privado" && unzip -qo "${OUT}/privado.zip" -d "${OUT}/privado"
-            [ -f "${OUT}/privado/report.json" ] && cp "${OUT}/privado/report.json" "${OUT}/report.json" && echo "privado report: artefact ${ID}"
+            if [ -f "${OUT}/privado/report.json" ]; then
+              cp "${OUT}/privado/report.json" "${OUT}/report.json"
+              echo "privado report: artefact ${ID}"
+            fi
+          fi
+          if [ ! -f "${OUT}/report.json" ]; then
+            touch "${OUT}/privado-unavailable"
+            echo "::warning title=privacy-review::no ${NAME} artefact in this run (call pii-dataflow in the same workflow with needs:, check privado-name, grant actions: read); new data flows were not checked"
           fi
         fi
         echo "dir=${OUT}" >> "${GITHUB_OUTPUT}"
@@ -94,15 +121,19 @@ runs:
         REVIEWERS: ${{ inputs.privacy-reviewers }}
         PATTERN: ${{ inputs.pia-link-pattern }}
         HEADING: ${{ inputs.pia-heading }}
+        ROPA: ${{ inputs.ropa-path }}
+        RETENTION: ${{ inputs.retention-path }}
         LABEL: ${{ inputs.label }}
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: |
         set -euo pipefail
         ARGS=(--pr "${OUT}/pr.json" --reviews "${OUT}/reviews.json" --changed "${OUT}/changed.txt" --privacy-paths "${PATHS}" \
               --owner "${OWNER}" --reviewers "${REVIEWERS}" --pia-link-pattern "${PATTERN}" --pia-heading "${HEADING}" --label "${LABEL}" \
+              --ropa "${ROPA}" --retention "${RETENTION}" \
               --head-sha "${HEAD_SHA}" --comment "${OUT}/comment.md" --output "${OUT}/gate.json")
         [ -f "${OUT}/members.json" ] && ARGS+=(--members "${OUT}/members.json")
         [ -f "${OUT}/report.json" ] && ARGS+=(--privado "${OUT}/report.json")
+        [ -f "${OUT}/privado-unavailable" ] && ARGS+=(--privado-unavailable)
         set +e
         python3 -I "${GITHUB_ACTION_PATH}/gate.py" "${ARGS[@]}"
         rc=$?
