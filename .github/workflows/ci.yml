@@ -3660,6 +3660,57 @@ jobs:
             echo "::error file=docs/examples/renovate/renovate.yml,title=renovate-config::the example runner image is not renovate ${want}-full by digest; move IMAGE in ci.yml with it"; exit 1
           fi
 
+  # PII scan (#97): the composite over this whole repository, which must have
+  # no blocking finding (tests/ and docs/examples/ are allowlisted by path),
+  # then the recognizer unit tests and scan.py against the fixture repository
+  # (synthetic placeholders plus values generated at run time) on the
+  # composite's cached virtualenv.
+  pii-scan:
+    name: PII Scan
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+          fetch-depth: 0  # the changed-scope run below needs the PR merge base
+
+      # The consumer default (scope: changed): on a PR, only the files this PR
+      # adds or changes, through the composite's own base...head file list.
+      - id: changed
+        uses: ./.github/actions/presidio
+        with:
+          entities: CREDIT_CARD,US_SSN,CA_SIN,IBAN_CODE
+          sarif-path: ${{ runner.temp }}/pii-changed.sarif
+
+      - id: self
+        uses: ./.github/actions/presidio
+        with:
+          scope: all
+          entities: CREDIT_CARD,US_SSN,CA_SIN,IBAN_CODE  # the blocking set; names and places in the docs are expected
+          sarif-path: ${{ runner.temp }}/pii-self.sarif
+
+      - name: Fixture repository
+        env:
+          PRESIDIO_PYTHON: ${{ runner.temp }}/presidio-env/bin/python
+        run: tests/pii-scan/run.sh
+
+      - name: Outcome
+        env:
+          BLOCKING: ${{ steps.self.outputs.blocking-count }}
+          FILES: ${{ steps.self.outputs.file-count }}
+        run: |
+          [ "${BLOCKING}" = "0" ] || { echo "::error title=pii::this repository has ${BLOCKING} blocking PII finding(s)"; exit 1; }
+          [ "${FILES}" -gt 0 ] || { echo "::error title=pii::no files scanned"; exit 1; }
+          [ -s "${RUNNER_TEMP}/pii-self.sarif" ] || { echo "::error title=pii::no SARIF written"; exit 1; }
+
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
   # is its exit code, which needs continue-on-error + if:always; those are
@@ -4262,8 +4313,10 @@ jobs:
           # MIT, via prettytable). They run in the job and are never
           # redistributed. The axe composite's locked @axe-core/cli,
           # @axe-core/webdriverjs and axe-core are MPL-2.0: a CI tool install
-          # with the same reasoning.
-          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6
+          # with the same reasoning. The presidio composite's hash-locked
+          # requirements.txt brings tqdm (MPL-2.0 AND MIT, via spaCy) into the
+          # CI venv the same way.
+          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:pypi/tqdm,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6
 
   # Unit and drift checks for the licence gate scripts (#69): the allowlist
   # resolution, the no-licence denial, and the doc and hook lists.
@@ -4300,7 +4353,7 @@ jobs:
       comment-summary-in-pr: never
       # Same exemptions as the dependency-review job above.
       allow-ghsas: GHSA-ppp9-7jff-5vj2, GHSA-69ch-w2m2-3vjp
-      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6
+      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:pypi/tqdm,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6
 
   # Verify Terramate and OpenTofu are installed correctly.
   # Terramate stack steps are no-ops in this repo (no stacks defined).
