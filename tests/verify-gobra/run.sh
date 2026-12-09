@@ -23,7 +23,8 @@ parse() {  # <log> <package> <rc> <art>
 
 A="${TMP}/all"; mkdir -p "${A}"
 echo "== the image digest is the same in the composite, the workflow and the registry"
-n="$(grep -ohE 'viperproject/gobra@sha256:[0-9a-f]{64}|digest `sha256:[0-9a-f]{64}' "${ROOT}/.github/actions/gobra/action.yml" "${ROOT}/.github/workflows/verify-gobra.yml" "${ROOT}/docs/approved-actions.md" | grep -oE '[0-9a-f]{64}' | sort | uniq -c)"
+# Only the gobra row of the registry: other images (ZAP) have their own digests.
+n="$(grep -ohE 'viperproject/gobra@sha256:[0-9a-f]{64}|digest `sha256:[0-9a-f]{64}' "${ROOT}/.github/actions/gobra/action.yml" "${ROOT}/.github/workflows/verify-gobra.yml" <(grep 'viperproject/gobra' "${ROOT}/docs/approved-actions.md") | grep -oE '[0-9a-f]{64}' | sort | uniq -c)"
 [ "$(printf '%s\n' "${n}" | wc -l)" -eq 1 ] && [ "$(printf '%s' "${n}" | awk '{print $1}')" -eq 3 ] || fail "gobra-image digests differ: ${n}"
 
 echo "== parse: one category per recorded log"

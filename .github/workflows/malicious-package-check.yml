@@ -1,0 +1,141 @@
+name: Malicious Package Check
+
+# Reusable GuardDog gate (SecOps plan Step 3 Standard; issue #229): reads
+# each package the lockfiles pin and blocks one whose GuardDog label is at or
+# above fail-on-severity until a reviewer adds it to the allowlist. On a pull request
+# only packages added or changed against the base are verified; on any other
+# event (schedule, push, dispatch) every pinned package is. Optional .vsix
+# files cover the IDE extension allowlist (Step 33).
+#
+# Deliberately does NOT use step-security/harden-runner: this workflow runs in
+# the caller's context and may be consumed by private repos where third-party
+# CI telemetry is not acceptable. The hosts it reaches: pypi.org and
+# files.pythonhosted.org (GuardDog install and PyPI packages),
+# registry.npmjs.org, proxy.golang.org and github.com (Go modules), and DNS
+# lookups of maintainer email domains (expired-domain rule).
+
+on:
+  workflow_call:
+    inputs:
+      ecosystems:
+        description: 'Comma-separated: pypi, npm, go'
+        default: 'pypi,npm,go'
+        type: string
+      working-directory:
+        description: 'Only lockfiles under this directory are read'
+        default: '.'
+        type: string
+      fail-on-severity:
+        description: 'Block when a package is at or above: critical or high (GuardDog high_risk), medium (suspicious), low (any risk), none (report only)'
+        default: 'high'
+        type: string
+      allowlist-path:
+        description: 'Reviewed exceptions: package@version, rule, reviewer, date (see README)'
+        default: '.guarddog-allowlist.yml'
+        type: string
+      vsix-paths:
+        description: 'Optional .vsix files to scan, relative to the repository root'
+        default: ''
+        type: string
+      sarif-upload:
+        description: 'Upload the SARIF to the GitHub Security tab'
+        default: true
+        type: boolean
+      name:
+        description: 'Distinguishes several calls from one caller workflow (e.g. per working-directory): used in the concurrency group and the SARIF category'
+        default: ''
+        type: string
+      runs-on:
+        description: 'Runner label (x86_64 with Python 3.12, e.g. ubuntu-24.04); use ubuntu-latest in a repo without the Blacksmith app'
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      timeout-minutes:
+        description: 'Job timeout'
+        default: 30
+        type: number
+      actions-ref:
+        description: >-
+          Ref or commit SHA of sparkgeo/github-actions to load the guarddog
+          composite (and its GuardDog lock) from. Pin this to the SAME SHA you
+          pinned malicious-package-check.yml to. The default floats (#282), so
+          the job warns when this is not a commit SHA.
+        default: 'main'
+        type: string
+    outputs:
+      blocking-count:
+        description: 'Packages at or above fail-on-severity that are not allowlisted'
+        value: ${{ jobs.guarddog.outputs.blocking-count }}
+      flagged-count:
+        description: 'Packages with any GuardDog risk'
+        value: ${{ jobs.guarddog.outputs.flagged-count }}
+      error-count:
+        description: 'Packages GuardDog could not analyse'
+        value: ${{ jobs.guarddog.outputs.error-count }}
+
+# No permissions block: a reusable workflow inherits the caller job's granted
+# permissions. The caller grants `contents: read` (always) and adds
+# `security-events: write` only when it wants SARIF upload. See README.
+
+jobs:
+  guarddog:
+    name: GuardDog
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    concurrency:
+      group: malicious-package-check-${{ github.workflow }}-${{ inputs.name }}-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    outputs:
+      blocking-count: ${{ steps.scan.outputs.blocking-count }}
+      flagged-count: ${{ steps.scan.outputs.flagged-count }}
+      error-count: ${{ steps.scan.outputs.error-count }}
+    steps:
+      # Under pull_request_target the default checkout is the base branch, so the
+      # lockfile diff would be empty and every PR would pass unscanned.
+      - name: Refuse pull_request_target
+        if: github.event_name == 'pull_request_target'
+        run: |
+          echo "::error title=malicious-package-check::pull_request_target is not supported: it checks out the base branch, so the PR's lockfile changes would not be read. Call this workflow from pull_request."
+          exit 1
+
+      - name: Checkout repository under test
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+          # The PR base must be reachable for the lockfile diff; with no persisted
+          # token the composite cannot fetch it later from a private repo.
+          fetch-depth: 0
+          dissociate: true  # the composite checkout below shares the Blacksmith git mirror
+
+      # Load the composite action at the caller's actions-ref into a fixed
+      # path, then invoke it locally. Immutable only when actions-ref is a
+      # commit SHA (the Outcome step warns otherwise).
+      - name: Checkout guarddog composite action
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: |
+            .github/actions/guarddog
+          persist-credentials: false
+
+      - id: scan
+        uses: ./.sparkgeo-github-actions/.github/actions/guarddog
+        with:
+          ecosystems: ${{ inputs.ecosystems }}
+          working-directory: ${{ inputs.working-directory }}
+          base-sha: ${{ github.event.pull_request.base.sha }}
+          fail-on-severity: ${{ inputs.fail-on-severity }}
+          allowlist-path: ${{ inputs.allowlist-path }}
+          vsix-paths: ${{ inputs.vsix-paths }}
+          sarif-upload: ${{ inputs.sarif-upload }}
+          sarif-category: ${{ inputs.name != '' && format('guarddog-{0}', inputs.name) || 'guarddog' }}
+
+      - name: Outcome
+        if: ${{ always() }}
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          if ! [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning title=malicious-package-check::actions-ref ${ACTIONS_REF} is not a commit SHA, so the gate code and its GuardDog lock can change under this pin; set it to the SHA malicious-package-check.yml is pinned to"
+          fi

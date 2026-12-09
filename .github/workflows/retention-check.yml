@@ -1,0 +1,186 @@
+name: Retention Check
+
+# Reusable PR gate (issue #120, plan Step 36 Standard): retention.yml declares
+# how long each data store keeps data and where it may live; this compares it
+# with the OpenTofu plan JSON (or the CDK synth template) and lists every
+# store as declared / implemented / status in one updating PR comment.
+# Policies: SPK_RET_1..6 and SPK_RES_1 (docs/retention.md).
+#
+# Caller permissions: contents: read, pull-requests: write (the comment).
+#
+# Trust model: this job runs no plan step and holds no cloud credentials. The
+# plan comes from an earlier caller job that has them, as an artifact
+# (plan-artifact), or the caller runs the composite in that job instead (the
+# asset-inventory pattern). Never commit plan JSON: `tofu show -json` writes
+# sensitive values in plaintext, and a committed plan is not evidence of the
+# code in the same PR.
+# Deliberately does NOT use step-security/harden-runner: this workflow runs in
+# the caller's context and may be consumed by private repos where third-party
+# CI telemetry is not acceptable. Egress: github.com and PyPI.
+
+on:
+  workflow_call:
+    inputs:
+      retention-path:
+        description: 'retention.yml, relative to the repository root'
+        default: 'retention.yml'
+        type: string
+      plan-artifact:
+        description: 'Artifact uploaded by an earlier job of the same run that holds the plan JSON or cdk.out; plan-json and template are then paths inside it'
+        default: ''
+        type: string
+      plan-json:
+        description: 'OpenTofu plan JSON (tofu show -json): a path inside plan-artifact, else in the repository (test fixtures only)'
+        default: ''
+        type: string
+      template:
+        description: 'CloudFormation template JSON from cdk synth (<Stack>.template.json; manifest.json next to it gives the region): a path inside plan-artifact, else in the repository'
+        default: ''
+        type: string
+      name:
+        description: 'Distinguishes calls when one caller checks several stacks: part of the concurrency group and the PR comment marker'
+        default: ''
+        type: string
+      region:
+        description: 'Region when the plan or manifest does not give one (a provider region that is not a constant or a root variable, an environment-agnostic CDK stack)'
+        default: ''
+        type: string
+      fail-on:
+        description: 'none|mismatch|all'
+        default: 'mismatch'
+        type: string
+      comment:
+        description: 'Post or update the PR comment'
+        default: true
+        type: boolean
+      runs-on:
+        description: 'Runner label; use ubuntu-latest in a repo without the Blacksmith app'
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      timeout-minutes:
+        description: 'Job timeout'
+        default: 10
+        type: number
+      actions-ref:
+        description: >-
+          Ref or commit SHA of sparkgeo/github-actions to load the composite
+          from. Pin this to the SAME SHA you pinned retention-check.yml to.
+          The default floats (#282), so the job warns when this is not a
+          commit SHA.
+        default: 'main'
+        type: string
+    outputs:
+      store-count:
+        description: 'Stores declared in retention.yml'
+        value: ${{ jobs.retention.outputs.store-count }}
+      finding-count:
+        description: 'Findings of every kind'
+        value: ${{ jobs.retention.outputs.finding-count }}
+      error-count:
+        description: 'Findings that fail at the chosen level'
+        value: ${{ jobs.retention.outputs.error-count }}
+
+# No permissions block: a reusable workflow inherits the caller job's granted
+# permissions.
+jobs:
+  retention:
+    name: Retention check
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    # A newer push cancels the older check, so an older run cannot overwrite
+    # the comment after a newer one.
+    concurrency:
+      group: retention-check-${{ github.workflow }}-${{ inputs.name }}-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
+    outputs:
+      store-count: ${{ steps.check.outputs.store-count }}
+      finding-count: ${{ steps.check.outputs.finding-count }}
+      error-count: ${{ steps.check.outputs.error-count }}
+    steps:
+      - name: Checkout repository under test
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+          dissociate: true  # the composite checkout below shares the Blacksmith git mirror
+
+      - name: Download the plan
+        if: ${{ inputs.plan-artifact != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: ${{ inputs.plan-artifact }}
+          path: ${{ runner.temp }}/retention-plan
+
+      # Load the composite action at the caller's actions-ref into a fixed
+      # path, then invoke it locally. Immutable only when actions-ref is a
+      # commit SHA (the Outcome step warns otherwise).
+      - name: Checkout retention composite action
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: |
+            .github/actions/retention
+          persist-credentials: false
+
+      - id: check
+        continue-on-error: true
+        uses: ./.sparkgeo-github-actions/.github/actions/retention
+        with:
+          retention-path: ${{ inputs.retention-path }}
+          plan-json: ${{ inputs.plan-json != '' && format('{0}{1}', inputs.plan-artifact != '' && format('{0}/retention-plan/', runner.temp) || '', inputs.plan-json) || '' }}
+          template: ${{ inputs.template != '' && format('{0}{1}', inputs.plan-artifact != '' && format('{0}/retention-plan/', runner.temp) || '', inputs.template) || '' }}
+          name: ${{ inputs.name }}
+          region: ${{ inputs.region }}
+          fail-on: ${{ inputs.fail-on }}
+          comment-path: ${{ runner.temp }}/retention-comment.md
+          output-path: ${{ runner.temp }}/retention-report.json
+
+      # Fork and Dependabot PRs get a read-only token: skip, as the sibling
+      # workflows do. Only a comment by github-actions[bot] is ours to edit.
+      # A check that failed before it reported replaces the old comment, so a
+      # stale "ok" table cannot stay on the PR.
+      - name: Post or update the PR comment
+        if: ${{ always() && inputs.comment && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BODY_FILE: ${{ runner.temp }}/retention-comment.md
+          MARKER: ${{ inputs.name != '' && format('<!-- retention-check:{0} -->', inputs.name) || '<!-- retention-check -->' }}
+          OUTCOME: ${{ steps.check.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ ! -s "${BODY_FILE}" ]; then
+            [ "${OUTCOME}" = "failure" ] || exit 0
+            printf '%s\n## Retention check failed before it reported\n\nBad input path, retention.yml or plan; see [the run](%s).\n' "${MARKER}" "${RUN_URL}" > "${BODY_FILE}"
+          fi
+          ID="$(gh api --paginate "repos/${GH_REPO}/issues/${PR}/comments?per_page=100" \
+            | jq -r --arg m "${MARKER}" '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith($m))) | .id' | head -n 1)"
+          if [ -n "${ID}" ]; then
+            gh api -X PATCH "repos/${GH_REPO}/issues/comments/${ID}" -F body=@"${BODY_FILE}" > /dev/null \
+              || echo "::warning title=retention::could not update the PR comment (needs pull-requests: write)"
+          else
+            gh pr comment "${PR}" --body-file "${BODY_FILE}" \
+              || echo "::warning title=retention::could not post the PR comment (needs pull-requests: write)"
+          fi
+
+      - name: Outcome
+        if: ${{ always() }}
+        env:
+          OUTCOME: ${{ steps.check.outcome }}
+          ERRORS: ${{ steps.check.outputs.error-count }}
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          if ! [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning title=retention::actions-ref ${ACTIONS_REF} is not a commit SHA, so the check code can change under this pin; set it to the SHA retention-check.yml is pinned to"
+          fi
+          if [ "${OUTCOME}" = "failure" ]; then
+            if [ -n "${ERRORS}" ]; then
+              echo "::error title=retention::${ERRORS} failing finding(s); see the summary"
+            else
+              echo "::error title=retention::the check failed before it reported (bad input path or plan); see the check step log"
+            fi
+            exit 1
+          fi

@@ -1,0 +1,208 @@
+name: RoPA Check
+
+# Reusable PR gate (issue #119, plan Step 36): ropa.yml is the record of
+# processing activities; this validates it and checks it for completeness
+# against the asset inventory (the asset-inventory-latest release from #115)
+# and the privado data-flow report (the privado-baseline artefact that
+# pii-dataflow.yml uploads on each default-branch push, #99),
+# with one updating PR comment listing the gaps. Baseline tier: fail-on none
+# (advisory); Standard: missing (default) or all.
+#
+# Caller permissions: contents: read, actions: read (privado artefact),
+# pull-requests: write (the comment).
+# Deliberately does NOT use step-security/harden-runner: this workflow runs in
+# the caller's context and may be consumed by private repos where third-party
+# CI telemetry is not acceptable. Egress: github.com and PyPI.
+
+on:
+  workflow_call:
+    inputs:
+      ropa-path:
+        description: 'ropa.yml in the repository'
+        default: 'ropa.yml'
+        type: string
+      inventory-path:
+        description: 'inventory.json committed in the repository; empty downloads it from the asset-inventory-latest release when one exists'
+        default: ''
+        type: string
+      privado-report-path:
+        description: 'privado report committed in the repository; empty downloads the newest privado-baseline artefact from a default-branch run in this repository when one exists'
+        default: ''
+        type: string
+      privado-name:
+        description: 'The name input given to pii-dataflow.yml, if any (its artefact is privado-baseline-<name>)'
+        default: ''
+        type: string
+      fail-on:
+        description: 'none|missing|all'
+        default: 'missing'
+        type: string
+      comment:
+        description: 'Post or update the PR comment (skipped on fork and Dependabot PRs, whose token is read-only)'
+        default: true
+        type: boolean
+      runs-on:
+        description: 'Runner label; use ubuntu-latest in a repo without the Blacksmith app'
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      timeout-minutes:
+        description: 'Job timeout'
+        default: 10
+        type: number
+      actions-ref:
+        description: >-
+          Ref or commit SHA of sparkgeo/github-actions to load the composite
+          and the schema from. Pin this to the SAME SHA you pinned
+          ropa-check.yml to. The default floats (#282), so the job warns when
+          this is not a commit SHA.
+        default: 'main'
+        type: string
+    outputs:
+      activity-count:
+        description: 'Activities in ropa.yml'
+        value: ${{ jobs.ropa.outputs.activity-count }}
+      missing-count:
+        description: 'Stores and sinks without an activity, plus placeholders'
+        value: ${{ jobs.ropa.outputs.missing-count }}
+      orphan-count:
+        description: 'Stores and sinks in ropa.yml that the inventory or report does not know'
+        value: ${{ jobs.ropa.outputs.orphan-count }}
+      error-count:
+        description: 'Errors at the chosen fail-on level (schema and input errors always count)'
+        value: ${{ jobs.ropa.outputs.error-count }}
+
+# No permissions block: a reusable workflow inherits the caller job's granted
+# permissions.
+jobs:
+  ropa:
+    name: RoPA check
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    # A newer push cancels the older check, so an older run cannot overwrite
+    # the comment after a newer one.
+    concurrency:
+      group: ropa-check-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
+    outputs:
+      activity-count: ${{ steps.check.outputs.activity-count }}
+      missing-count: ${{ steps.check.outputs.missing-count }}
+      orphan-count: ${{ steps.check.outputs.orphan-count }}
+      error-count: ${{ steps.check.outputs.error-count }}
+    steps:
+      - name: Checkout repository under test
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+          dissociate: true  # the composite checkout below shares the Blacksmith git mirror
+
+      # Load the composite action and the bundled schema at the caller's
+      # actions-ref into a fixed path, then invoke it locally. Immutable only
+      # when actions-ref is a commit SHA (the Outcome step warns otherwise).
+      - name: Checkout ropa composite action
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: |
+            .github/actions/ropa
+            policies/privacy
+          persist-credentials: false
+
+      # A missing release or artefact means "not set up yet" (notice). A failed
+      # API call or download is a warning with the error, never silent. The
+      # artefact must come from a default-branch run in this repository (not a
+      # fork); privado-baseline is the raw privado.json, kept 90 days.
+      - name: Fetch the inventory and the privado report
+        id: inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          INVENTORY: ${{ inputs.inventory-path }}
+          PRIVADO: ${{ inputs.privado-report-path }}
+          PRIVADO_NAME: ${{ inputs.privado-name }}
+        run: |
+          set -uo pipefail
+          if [ -z "${INVENTORY}" ]; then
+            if ERR="$(gh release download asset-inventory-latest -R "${GH_REPO}" -p inventory.json -D "${RUNNER_TEMP}/inv" 2>&1)"; then
+              INVENTORY="${RUNNER_TEMP}/inv/inventory.json"; echo "inventory: asset-inventory-latest release"
+            elif grep -qi 'release not found' <<< "${ERR}"; then
+              echo "::notice title=ropa::no asset-inventory-latest release (commit inventory.json or run asset-inventory.yml); store completeness not checked"
+            else
+              echo "::warning title=ropa::could not download the asset-inventory-latest release, so store completeness is not checked: ${ERR//$'\n'/ }"
+            fi
+          fi
+          if [ -z "${PRIVADO}" ]; then
+            NAME="privado-baseline${PRIVADO_NAME:+-${PRIVADO_NAME}}"
+            # shellcheck disable=SC2016  # $b is a jq variable
+            if LIST="$(gh api --paginate "repos/${GH_REPO}/actions/artifacts?name=${NAME}&per_page=100" --jq '.artifacts[]' 2>&1)"; then
+              ID="$(jq -rs --arg b "${DEFAULT_BRANCH}" '[.[] | select(.expired == false and .workflow_run.head_branch == $b and .workflow_run.head_repository_id == .workflow_run.repository_id)] | sort_by(.created_at) | last | .id // empty' <<< "${LIST}")"
+              if [ -z "${ID}" ]; then
+                echo "::notice title=ropa::no ${NAME} artefact from ${DEFAULT_BRANCH} (run pii-dataflow.yml on pushes to it); processor completeness not checked"
+              elif gh api "repos/${GH_REPO}/actions/artifacts/${ID}/zip" > "${RUNNER_TEMP}/privado.zip" \
+                && mkdir -p "${RUNNER_TEMP}/privado" && unzip -qo "${RUNNER_TEMP}/privado.zip" -d "${RUNNER_TEMP}/privado" \
+                && [ -s "${RUNNER_TEMP}/privado/privado.json" ]; then
+                PRIVADO="${RUNNER_TEMP}/privado/privado.json"; echo "privado report: artefact ${ID}"
+              else
+                echo "::warning title=ropa::could not download or unpack ${NAME} artefact ${ID}; processor completeness not checked"
+              fi
+            else
+              echo "::warning title=ropa::could not list ${NAME} artefacts (the caller needs actions: read), so processor completeness is not checked: ${LIST//$'\n'/ }"
+            fi
+          fi
+          { echo "inventory=${INVENTORY}"; echo "privado=${PRIVADO}"; } >> "${GITHUB_OUTPUT}"
+
+      - id: check
+        continue-on-error: true
+        uses: ./.sparkgeo-github-actions/.github/actions/ropa
+        with:
+          ropa-path: ${{ inputs.ropa-path }}
+          inventory-path: ${{ steps.inputs.outputs.inventory }}
+          privado-report-path: ${{ steps.inputs.outputs.privado }}
+          fail-on: ${{ inputs.fail-on }}
+          comment-path: ${{ runner.temp }}/ropa-comment.md
+          output-path: ${{ runner.temp }}/ropa-report.json
+
+      # Fork and Dependabot PRs get a read-only token: skip, as the sibling
+      # workflows do. Only a comment by github-actions[bot] is ours to edit.
+      - name: Post or update the PR comment
+        if: ${{ always() && inputs.comment && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BODY_FILE: ${{ runner.temp }}/ropa-comment.md
+        run: |
+          set -euo pipefail
+          [ -s "${BODY_FILE}" ] || exit 0
+          MARKER="$(head -n 1 "${BODY_FILE}")"  # check.py writes the marker first
+          # shellcheck disable=SC2016  # $m is a jq variable
+          ID="$(gh api --paginate "repos/${GH_REPO}/issues/${PR}/comments?per_page=100" \
+            | jq -r --arg m "${MARKER}" '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith($m))) | .id' | head -n 1)"
+          if [ -n "${ID}" ]; then
+            gh api -X PATCH "repos/${GH_REPO}/issues/comments/${ID}" -F body=@"${BODY_FILE}" > /dev/null \
+              || echo "::warning title=ropa::could not update the PR comment (needs pull-requests: write)"
+          else
+            gh pr comment "${PR}" --body-file "${BODY_FILE}" \
+              || echo "::warning title=ropa::could not post the PR comment (needs pull-requests: write)"
+          fi
+
+      - name: Outcome
+        if: ${{ always() }}
+        env:
+          OUTCOME: ${{ steps.check.outcome }}
+          ERRORS: ${{ steps.check.outputs.error-count }}
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          if ! [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning title=ropa::actions-ref ${ACTIONS_REF} is not a commit SHA, so the check code can change under this pin; set it to the SHA ropa-check.yml is pinned to"
+          fi
+          if [ "${OUTCOME}" = "failure" ]; then
+            if [ -n "${ERRORS}" ]; then
+              echo "::error title=ropa::${ERRORS} error(s) in the record of processing; see the summary"
+            else
+              echo "::error title=ropa::the check failed before it reported (bad input path or schema); see the check step log"
+            fi
+            exit 1
+          fi

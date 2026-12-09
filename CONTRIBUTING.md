@@ -29,6 +29,9 @@ Every PR that adds or modifies a workflow or composite action must satisfy all o
 
 [ ] actionlint and zizmor pass locally before pushing (see Local setup below)
 
+[ ] Workflow calls a model (reviewer, triage, tester, scanner, pentest agent)? Follow docs/ai-security-agent-rule.md:
+    a row in docs/ai-agents.md, one key per agent, read-only, trusted PRs only, never a required check
+
 [ ] Any scanner whose findings carry a severity and can block a merge exposes
     `fail-on-severity` with exactly critical | high | medium | low | none — see
     docs/gate-policy.md (secret scanners and correctness linters are exempt there). Tools without a
@@ -203,6 +206,7 @@ Each scan gate listed below maps its findings to one row of the SLA table (from 
 | `zizmor` composite | zizmor | Workflow security (injection, credential exposure, dangerous triggers) | zizmor severity: `high` **High**, `medium` **Medium**, `low`/`informational` **Low**. Reported to the Security tab; the pre-commit hook fails on findings. |
 | Validation runs: `stratus-red-team.yml` (issue #178, not built yet), manual Atomic Red Team sessions, control decomposition | Stratus Red Team, Atomic Red Team | A technique recorded as *missed* by the deployed controls | Always **High**; the issue carries `validation:miss`. A High-tier trigger (unknown internet-facing asset, KEV hit on an inventoried product, release on a high-value asset) is validated within 72 hours, a Medium-tier one within 7 days: [`docs/validation.md`](docs/validation.md). |
 | `dep-scan-go.yml` | govulncheck | Reachable vulnerable function in a Go dependency or the standard library | govulncheck has no severity: a **reachable** advisory takes the row of the same advisory's CVSS in `dep-scan-app.yml` (osv-scanner), **High** when it has no score. Imported-but-not-called and module-only advisories sit one row lower (plan Step 25, reachability) and never block. |
+| `eol-check.yml` | endoflife.date | Runtime past its end-of-life date | `production: true` **High**, `production: false` **Medium**. A runtime within `warn-days` of end of life is a warning, not a finding. Issues are opened only in a private repo. |
 | `lint-*.yml`, `test-*.yml`, `github-actionlint`, `kubeconform` | various | Correctness, style, coverage | Not security findings. Must pass to merge; no SLA row. |
 
 Workflows marked with a PR number are in review and not on `main` yet. A scan gate added later (for example GuardDog, DAST, serverless) adds its row here when it merges; until then its findings take the row that matches the tool's own severity (critical, high, medium, low).

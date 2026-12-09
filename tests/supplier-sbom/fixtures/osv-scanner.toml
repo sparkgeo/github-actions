@@ -1,0 +1,9 @@
+# vendor.spdx.json stands in for a vendor's SBOM (issue #233): certifi
+# 2022.12.7 is old on purpose, because vendor.vex.cdx.json carries a statement
+# for its CVE-2023-37920. Nothing installs, builds or ships these packages, so
+# the repo-wide osv-scanner job skips them here only.
+
+[[PackageOverrides]]
+ecosystem = "PyPI"
+ignore = true
+reason = "supplier-sbom fixture SBOM: never installed, built or shipped"

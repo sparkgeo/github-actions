@@ -1,3 +1,12 @@
 # Changes to workflow and action files require security team review.
 .github/workflows/  @sparkgeo/security-team
 .github/actions/    @sparkgeo/security-team
+# Gate inputs every consumer loads at actions-ref, and this repo's agent registry.
+/policies/          @sparkgeo/security-team
+# Silences PII findings (#97); docs/data-classification.md section 5.
+/.pii-allowlist.yml @sparkgeo/security-team
+/docs/ai-agents.md  @sparkgeo/security-team
+/docs/ai-security-agent-rule.md  @sparkgeo/security-team
+# The shared Renovate preset every opted-in repository loads from main (#86).
+/default.json       @sparkgeo/security-team
+/docs/examples/renovate/  @sparkgeo/security-team

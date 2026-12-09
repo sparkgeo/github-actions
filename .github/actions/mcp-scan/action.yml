@@ -1,0 +1,164 @@
+name: "MCP Scan"
+description: |
+  Scans the repository's MCP server configuration with snyk-agent-scan (the
+  former invariantlabs mcp-scan) and gates on the reviewed allowlist
+  (policies/ai/mcp-allowlist.json) and the tool-description lockfile
+  (.mcp-scan.lock): a server that is not on the list, not at its pinned
+  command line, URL or version, or whose tool descriptions changed since the
+  lock was written fails the job; skills and plugin manifests are pinned by
+  file hash the same way (SecOps plan Step 26, issue #103). Findings and
+  errors go to the job summary and as annotations.
+
+  A pre-check reads the configuration files first and stops the job before
+  anything starts if a declared server is not on the allowlist at its pinned
+  command line or URL, env, cwd and headers. Only allowlisted servers are
+  started.
+
+  local-only (default true) runs `inspect`, which connects to those servers
+  and reads their descriptions on the runner only. local-only=false also runs
+  `scan`, which sends the descriptions to the Snyk analysis API and gates on
+  its risk scores with fail-on. Allowlisted servers run as the runner user
+  with the workspace as working directory: call it with no secrets in the job.
+
+  Required permissions on the calling job: contents: read.
+inputs:
+  config-paths:
+    description: "Comma-separated MCP config files; empty auto-detects .mcp.json, mcp.json, .vscode/mcp.json, .cursor/mcp.json, .gemini/settings.json, opencode.json and **/mcp-config*.json."
+    default: ""
+  allowlist:
+    description: "Allowlist JSON; empty uses the bundled policies/ai/mcp-allowlist.json."
+    default: ""
+  lock-file:
+    description: "Lockfile of tool-description and skill hashes, relative to the repository root."
+    default: ".mcp-scan.lock"
+  update-lock:
+    description: "Rewrite the lockfile from the observed hashes before checking (local review runs only)."
+    default: "false"
+  local-only:
+    description: "Do not send tool descriptions to the Snyk analysis API; local checks only."
+    default: "true"
+  fail-on:
+    description: "Minimum analysis risk band to fail on when local-only is false: high|medium|low; empty means high. Setting it with local-only true only warns."
+    default: ""
+  skills:
+    description: "Comma-separated globs of skill folders and plugin manifest files pinned by hash; a matched folder is hashed with every file in it."
+    default: ".claude/skills/*,.claude-plugin/plugin.json,.claude-plugin/marketplace.json"
+  server-timeout:
+    description: "Seconds to wait for each MCP server."
+    default: "10"
+  snyk-token:
+    description: "Snyk API token for local-only: false (the analysis API rejects requests without one). Pass a secret."
+    default: ""
+outputs:
+  server-count:
+    description: "MCP servers declared."
+    value: ${{ steps.check.outputs.server-count || steps.precheck.outputs.server-count }}
+  skill-count:
+    description: "Skill files matched."
+    value: ${{ steps.check.outputs.skill-count }}
+  error-count:
+    description: "Errors found."
+    value: ${{ steps.check.outputs.error-count || steps.precheck.outputs.error-count }}
+runs:
+  using: "composite"
+  steps:
+    - id: configs
+      shell: bash
+      env:
+        CONFIGS: ${{ inputs.config-paths }}
+      run: |
+        set -euo pipefail
+        if [ -z "${CONFIGS}" ]; then
+          # Exact files the scanner reads; policies/ai/agent-config-patterns.txt
+          # lists the same locations as globs for the ai-inventory registry.
+          # shellcheck disable=SC2016
+          CONFIGS="$(find . -maxdepth 4 \( -name .git -o -name node_modules -o -name '.sparkgeo-*' \) -prune -o -type f \
+            \( -path ./.mcp.json -o -path ./mcp.json -o -path ./.vscode/mcp.json -o -path ./.cursor/mcp.json \
+               -o -path ./.gemini/settings.json -o -path ./opencode.json -o -name 'mcp-config*.json' \) -print \
+            | sed 's|^\./||' | sort | paste -sd, -)"
+        fi
+        echo "list=${CONFIGS}" >> "${GITHUB_OUTPUT}"
+        echo "MCP configuration files: ${CONFIGS:-none}"
+
+    # Before anything starts: every declared server must be on the allowlist
+    # at its pinned command line or URL, env, cwd and headers. An unreviewed
+    # server never runs, so it cannot tamper with the checks that follow.
+    - id: precheck
+      shell: bash
+      env:
+        CONFIGS: ${{ steps.configs.outputs.list }}
+        ALLOWLIST: ${{ inputs.allowlist }}
+        BUNDLED: ${{ github.action_path }}/../../../policies/ai/mcp-allowlist.json
+        LOCAL_ONLY: ${{ inputs.local-only }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        SNYK_TOKEN: ${{ inputs.snyk-token }}
+      run: |
+        set -euo pipefail
+        if [ "${LOCAL_ONLY}" != "true" ] && [ -z "${SNYK_TOKEN}" ]; then
+          echo "::error title=mcp-scan::local-only: false needs snyk-token; the analysis API rejects requests without one"
+          exit 1
+        fi
+        if [ "${LOCAL_ONLY}" = "true" ] && [ -n "${FAIL_ON}" ]; then
+          echo "::warning title=mcp-scan::fail-on has no effect with local-only: true; nothing is sent for analysis"
+        fi
+        [ -n "${CONFIGS}" ] || exit 0
+        python3 -I "${GITHUB_ACTION_PATH}/check.py" --root . --allowlist "${ALLOWLIST:-${BUNDLED}}" --precheck "${CONFIGS}"
+
+    # Hash-locked install (requirements.txt, --require-hashes --no-deps) into
+    # its own venv, out of the repository's Python environment. --no-skills:
+    # skills are hashed by check.py; inspect only reads MCP servers. timeout
+    # bounds the whole run for callers without a job timeout-minutes.
+    - id: inspect
+      shell: bash
+      env:
+        CONFIGS: ${{ steps.configs.outputs.list }}
+        TIMEOUT: ${{ inputs.server-timeout }}
+        LOCAL_ONLY: ${{ inputs.local-only }}
+        SNYK_TOKEN: ${{ inputs.snyk-token }}
+      run: |
+        set -euo pipefail
+        OUT="${RUNNER_TEMP}/mcp-scan"
+        mkdir -p "${OUT}"
+        echo '{}' > "${OUT}/inspect.json"
+        echo '{}' > "${OUT}/scan.json"
+        echo "dir=${OUT}" >> "${GITHUB_OUTPUT}"
+        [ -n "${CONFIGS}" ] || exit 0
+        IFS=',' read -r -a RAW <<< "${CONFIGS}"
+        FILES=()
+        for f in "${RAW[@]}"; do
+          f="${f#"${f%%[![:space:]]*}"}"; f="${f%"${f##*[![:space:]]}"}"
+          if [ -n "${f}" ]; then FILES+=("${f}"); fi
+        done
+        [ "${#FILES[@]}" -gt 0 ] || exit 0
+        python3 -m venv "${OUT}/venv"
+        "${OUT}/venv/bin/python" -m pip install --quiet --require-hashes --no-deps -r "${GITHUB_ACTION_PATH}/requirements.txt"
+        SCAN=(timeout 15m "${OUT}/venv/bin/snyk-agent-scan")
+        "${SCAN[@]}" inspect --json --dangerously-run-mcp-servers \
+          --no-skills --server-timeout "${TIMEOUT}" --storage-file "${OUT}/store" "${FILES[@]}" > "${OUT}/inspect.json"
+        if [ "${LOCAL_ONLY}" != "true" ]; then
+          SKILL_DIRS=()
+          if [ -d .claude/skills ]; then SKILL_DIRS=(.claude/skills); fi
+          # scan sends tool descriptions to api.snyk.io with SNYK_TOKEN; no --ci
+          # so check.py applies fail-on and treats an empty or failed response as an error
+          "${SCAN[@]}" scan --json --dangerously-run-mcp-servers \
+            --server-timeout "${TIMEOUT}" --storage-file "${OUT}/store" "${FILES[@]}" "${SKILL_DIRS[@]}" > "${OUT}/scan.json"
+        fi
+
+    - id: check
+      shell: bash
+      env:
+        OUT: ${{ steps.inspect.outputs.dir }}
+        ALLOWLIST: ${{ inputs.allowlist }}
+        BUNDLED: ${{ github.action_path }}/../../../policies/ai/mcp-allowlist.json
+        LOCK: ${{ inputs.lock-file }}
+        UPDATE: ${{ inputs.update-lock }}
+        LOCAL_ONLY: ${{ inputs.local-only }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        SKILLS: ${{ inputs.skills }}
+      run: |
+        set -euo pipefail
+        ARGS=(--root . --inspect "${OUT}/inspect.json" --allowlist "${ALLOWLIST:-${BUNDLED}}" --lock "${LOCK}" \
+              --skills "${SKILLS}" --fail-on "${FAIL_ON:-high}" --output "${OUT}/report.json")
+        [ "${UPDATE}" = "true" ] && ARGS+=(--write-lock)
+        [ "${LOCAL_ONLY}" = "true" ] || ARGS+=(--scan "${OUT}/scan.json")
+        python3 -I "${GITHUB_ACTION_PATH}/check.py" "${ARGS[@]}"

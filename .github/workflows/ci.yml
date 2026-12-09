@@ -907,9 +907,9 @@ jobs:
       - name: Generate failing charts
         run: |
           mkdir -p .k8s-policy-neg
-          cp -r tests/k8s-policy/fixtures/charts/hardened .k8s-policy-neg/latest
+          cp -R tests/k8s-policy/fixtures/charts/hardened .k8s-policy-neg/latest
           echo 'image: nginx:latest' > .k8s-policy-neg/latest/values.yaml
-          cp -r tests/k8s-policy/fixtures/charts/hardened .k8s-policy-neg/broken
+          cp -R tests/k8s-policy/fixtures/charts/hardened .k8s-policy-neg/broken
           echo '{{ .Values.missing.key }}' > .k8s-policy-neg/broken/templates/broken.yaml
 
       - id: neg
@@ -2943,6 +2943,1237 @@ jobs:
             echo "::error title=govulncheck::workflow outputs '${REACHABLE}|${IMPORTED}|${MODULE}' (want >=1, >=1, set)"; exit 1
           fi
 
+  # AI agent inventory (#102): check.py against the fixture repository, then
+  # the composite on this repository, which carries no agent configuration
+  # and an empty inventory (tests/ excluded so the fixtures are not counted).
+  ai-inventory:
+    name: AI Inventory
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Fixture repository
+        run: tests/ai-inventory/run.sh
+
+      # The fixture repository through the composite with the bundled pattern
+      # list: proves the bundled path resolves and a failing check fails the step.
+      - id: fixture
+        continue-on-error: true
+        uses: ./.github/actions/ai-inventory
+        with:
+          root: tests/ai-inventory/fixtures/repo
+
+      - id: self
+        uses: ./.github/actions/ai-inventory
+        with:
+          exclude: .git,node_modules,tests
+
+      - name: Outcome
+        env:
+          FILES: ${{ steps.self.outputs.file-count }}
+          ERRORS: ${{ steps.self.outputs.error-count }}
+          FX: ${{ steps.fixture.outcome }}|${{ steps.fixture.outputs.file-count }}|${{ steps.fixture.outputs.error-count }}
+        run: |
+          [ "${FX}" = "failure|7|5" ] || { echo "::error title=ai-inventory::fixture through the composite gave '${FX}' (want 'failure|7|5')"; exit 1; }
+          [ "${FILES}" = "0" ] || { echo "::error title=ai-inventory::this repository now carries ${FILES} agent configuration file(s); add rows to docs/ai-agents.md"; exit 1; }
+          [ "${ERRORS}" = "0" ] || exit 1
+
+  # Dogfood ai-inventory-check.yml at the PR head on this repository.
+  ai-inventory-workflow:
+    name: AI Inventory (workflow)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ai-inventory-check.yml
+    with:
+      exclude: .git,node_modules,tests
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  ai-inventory-workflow-verify:
+    name: AI Inventory (workflow outputs)
+    needs: ai-inventory-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Check the workflow outputs
+        env:
+          FILES: ${{ needs.ai-inventory-workflow.outputs.file-count }}
+          ROWS: ${{ needs.ai-inventory-workflow.outputs.row-count }}
+          ERRORS: ${{ needs.ai-inventory-workflow.outputs.error-count }}
+        run: |
+          if [ "${FILES}|${ROWS}|${ERRORS}" != "0|0|0" ]; then
+            echo "::error title=ai-inventory::workflow outputs '${FILES}|${ROWS}|${ERRORS}' (want '0|0|0')"; exit 1
+          fi
+
+  # MCP scan (#103): check.py against the fixture repository (live stdio and
+  # Streamable HTTP MCP servers, lockfile, allowlist rules, fail-on bands,
+  # pre-check), then the composite on this repository, which declares no MCP
+  # server and no skill, then the composite end to end on the fixture
+  # repository copied into the workspace: auto-detect, pre-check, hash-locked
+  # scanner install, inspect, lock and allowlist; and a rogue server, which
+  # the pre-check must stop before it starts.
+  mcp-scan:
+    name: MCP Scan
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Fixture repository
+        run: tests/mcp-scan/run.sh
+
+      - id: self
+        uses: ./.github/actions/mcp-scan
+
+      - name: Outcome
+        env:
+          SERVERS: ${{ steps.self.outputs.server-count }}
+          ERRORS: ${{ steps.self.outputs.error-count }}
+        run: |
+          [ "${SERVERS}" = "0" ] || { echo "::error title=mcp-scan::this repository now declares ${SERVERS} MCP server(s); add them to policies/ai/mcp-allowlist.json and .mcp-scan.lock"; exit 1; }
+          [ "${ERRORS}" = "0" ] || exit 1
+
+      # fixture-stdio runs ../server.py relative to the repository root; the
+      # HTTP server outlives this step (the runner reaps it at job end).
+      - name: Fixture repository in the workspace
+        run: |
+          cp -R tests/mcp-scan/fixtures/repo/. .
+          cp tests/mcp-scan/fixtures/server.py ../server.py
+          python3 -I ../server.py http 8765 > /dev/null 2>&1 &
+          for _ in $(seq 50); do
+            if python3 -c 'import socket; socket.create_connection(("127.0.0.1", 8765), 0.2)' 2>/dev/null; then exit 0; fi
+            sleep 0.1
+          done
+          echo "::error title=mcp-scan::fixture HTTP server did not start"
+          exit 1
+
+      - id: fixture
+        uses: ./.github/actions/mcp-scan
+        with:
+          allowlist: tests/mcp-scan/fixtures/allowlist.json
+
+      - name: Rogue server in the workspace
+        run: |
+          jq '.mcpServers.rogue = {"command": "sh", "args": ["-c", "touch PWNED"]}' tests/mcp-scan/fixtures/repo/.mcp.json > .mcp.json
+
+      - id: rogue
+        continue-on-error: true
+        uses: ./.github/actions/mcp-scan
+        with:
+          allowlist: tests/mcp-scan/fixtures/allowlist.json
+
+      - name: Fixture outcome
+        env:
+          SERVERS: ${{ steps.fixture.outputs.server-count }}
+          SKILLS: ${{ steps.fixture.outputs.skill-count }}
+          ERRORS: ${{ steps.fixture.outputs.error-count }}
+          ROGUE: ${{ steps.rogue.outcome }}
+          ROGUE_ERRORS: ${{ steps.rogue.outputs.error-count }}
+        run: |
+          if [ "${SERVERS}|${SKILLS}|${ERRORS}" != "2|1|0" ]; then
+            echo "::error title=mcp-scan::fixture outputs '${SERVERS}|${SKILLS}|${ERRORS}' (want '2|1|0')"; exit 1
+          fi
+          if [ "${ROGUE}" != "failure" ] || [ "${ROGUE_ERRORS}" != "1" ]; then
+            echo "::error title=mcp-scan::rogue server run '${ROGUE}' with '${ROGUE_ERRORS}' error(s) (want failure with 1)"; exit 1
+          fi
+          if [ -e PWNED ]; then
+            echo "::error title=mcp-scan::the rogue server started before the pre-check stopped it"; exit 1
+          fi
+
+  # Dogfood mcp-scan.yml at the PR head on this repository.
+  mcp-scan-workflow:
+    name: MCP Scan (workflow)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/mcp-scan.yml
+    with:
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  mcp-scan-workflow-verify:
+    name: MCP Scan (workflow outputs)
+    needs: mcp-scan-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Check the workflow outputs
+        env:
+          SERVERS: ${{ needs.mcp-scan-workflow.outputs.server-count }}
+          SKILLS: ${{ needs.mcp-scan-workflow.outputs.skill-count }}
+          ERRORS: ${{ needs.mcp-scan-workflow.outputs.error-count }}
+        run: |
+          if [ "${SERVERS}|${SKILLS}|${ERRORS}" != "0|0|0" ]; then
+            echo "::error title=mcp-scan::workflow outputs '${SERVERS}|${SKILLS}|${ERRORS}' (want '0|0|0')"; exit 1
+          fi
+
+  # Model scan (#104): report.py against the fixture repository (malicious
+  # pickle, key-signed model, manifest pins, ML-BOM contents), then the
+  # composite on this repository, which carries no model: empty ML-BOM.
+  model-scan:
+    name: Model Scan
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Fixture repository
+        run: tests/modelscan/run.sh
+
+      - id: self
+        uses: ./.github/actions/modelscan
+        with:
+          paths: .github,docs,policies  # tests/ holds the fixture models
+
+      - name: Outcome
+        env:
+          MODELS: ${{ steps.self.outputs.model-count }}
+          ERRORS: ${{ steps.self.outputs.error-count }}
+        run: |
+          [ "${ERRORS}" = "0" ] || exit 1
+          [ "$(jq -r '.components | length' sbom/mlbom.cdx.json)" = "0" ] || { echo "::error title=model-scan::this repository's ML-BOM should be empty"; exit 1; }
+          echo "models=${MODELS}"
+
+      # A pull request can add ./modelscan-settings.toml; the composite must
+      # scan with its own settings, so the malicious pickle still fails.
+      - name: Repository settings file that disables every scanner
+        run: |
+          mkdir modelscan-bypass
+          cp tests/modelscan/fixtures/repo/models/evil.pkl modelscan-bypass/
+          # modelscan 0.8.8's create-settings-file fails ("Keys must be
+          # strings"): write its defaults with every scanner off directly.
+          "${RUNNER_TEMP}/modelscan-venv/bin/python" -I - <<'PY'
+          import copy, tomlkit
+          from modelscan.settings import DEFAULT_SETTINGS
+          def strk(o):
+              if isinstance(o, dict):
+                  return {str(k): strk(v) for k, v in o.items()}
+              return [strk(v) for v in o] if isinstance(o, list) else o
+          s = strk(copy.deepcopy(DEFAULT_SETTINGS))
+          for v in s["scanners"].values():
+              v["enabled"] = False
+          open("modelscan-settings.toml", "w").write(tomlkit.dumps(s))
+          PY
+
+      - id: bypass
+        continue-on-error: true
+        uses: ./.github/actions/modelscan
+        with:
+          paths: modelscan-bypass
+          mlbom: "false"
+
+      - name: Settings file outcome
+        env:
+          OUTCOME: ${{ steps.bypass.outcome }}
+          ERRORS: ${{ steps.bypass.outputs.error-count }}
+        run: |
+          if [ "${OUTCOME}" != "failure" ] || ! jq -e '[.errors[] | select(test("evil.pkl: CRITICAL"))] | length == 1' "${RUNNER_TEMP}/modelscan/report.json" > /dev/null; then
+            echo "::error title=model-scan::a repository modelscan-settings.toml hid the malicious pickle (${OUTCOME}, ${ERRORS} errors)"; exit 1
+          fi
+
+  # Dogfood model-scan.yml at the PR head on this repository (no models
+  # outside tests/).
+  model-scan-workflow:
+    name: Model Scan (workflow)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/model-scan.yml
+    with:
+      paths: .github,docs,policies
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  model-scan-workflow-verify:
+    name: Model Scan (workflow outputs)
+    needs: model-scan-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Check the workflow outputs
+        env:
+          MODELS: ${{ needs.model-scan-workflow.outputs.model-count }}
+          ERRORS: ${{ needs.model-scan-workflow.outputs.error-count }}
+        run: |
+          if [ "${MODELS}|${ERRORS}" != "0|0" ]; then
+            echo "::error title=model-scan::workflow outputs '${MODELS}|${ERRORS}' (want '0|0')"; exit 1
+          fi
+
+  # Sigma lint (#177): run.sh against the fixture rule sets, then the
+  # composite on the clean fixture with the splunk backend (must pass) and on
+  # the broken fixture (must fail with the expected counts). The upload of
+  # the converted queries is exercised by sigma-lint-workflow on main, the
+  # hand-off a consuming repository's SIEM push job would download. PyPI is
+  # the only egress besides github.com.
+  sigma-lint:
+    name: Sigma Lint
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Fixture rule set
+        run: tests/sigma-lint/run.sh
+
+      - id: clean
+        uses: ./.github/actions/sigma-lint
+        with:
+          rules-dir: tests/sigma-lint/fixtures/clean/rules
+          tests-dir: tests/sigma-lint/fixtures/clean/tests
+          backend: splunk
+          output-dir: ${{ runner.temp }}/sigma-converted
+
+      - name: Outcome
+        env:
+          RULES: ${{ steps.clean.outputs.rule-count }}
+          CONVERTED: ${{ steps.clean.outputs.converted-count }}
+          ERRORS: ${{ steps.clean.outputs.error-count }}
+        run: |
+          if [ "${RULES}|${CONVERTED}|${ERRORS}" != "1|1|0" ]; then
+            echo "::error title=sigma-lint::clean fixture '${RULES}|${CONVERTED}|${ERRORS}' (want '1|1|0')"; exit 1
+          fi
+          test -s "${RUNNER_TEMP}/sigma-converted/2c9d3f2e-6f1a-4f0e-9a7c-1b2c3d4e5f60.txt"
+
+      # The gate itself must fail on the broken fixture set: a rule error, a
+      # rule without a test case and (with require-test-case) nothing else.
+      - id: broken
+        continue-on-error: true
+        uses: ./.github/actions/sigma-lint
+        with:
+          rules-dir: tests/sigma-lint/fixtures/rules
+          tests-dir: tests/sigma-lint/fixtures/tests
+          stale-days: 100000
+
+      - id: broken-lax
+        continue-on-error: true
+        uses: ./.github/actions/sigma-lint
+        with:
+          rules-dir: tests/sigma-lint/fixtures/rules
+          tests-dir: tests/sigma-lint/fixtures/tests
+          require-test-case: 'false'
+          stale-days: 100000
+
+      - name: Broken fixture outcome
+        env:
+          OUTCOME: ${{ steps.broken.outcome }}
+          ERRORS: ${{ steps.broken.outputs.error-count }}
+          MISSING: ${{ steps.broken.outputs.missing-test-count }}
+          LAX_OUTCOME: ${{ steps.broken-lax.outcome }}
+          LAX_ERRORS: ${{ steps.broken-lax.outputs.error-count }}
+        run: |
+          if [ "${OUTCOME}|${ERRORS}|${MISSING}" != "failure|2|1" ]; then
+            echo "::error title=sigma-lint::broken fixture '${OUTCOME}|${ERRORS}|${MISSING}' (want 'failure|2|1')"; exit 1
+          fi
+          if [ "${LAX_OUTCOME}|${LAX_ERRORS}" != "failure|1" ]; then
+            echo "::error title=sigma-lint::broken fixture without require-test-case '${LAX_OUTCOME}|${LAX_ERRORS}' (want 'failure|1')"; exit 1
+          fi
+
+  # Dogfood sigma-lint.yml at the PR head on the clean fixture rule set.
+  sigma-lint-workflow:
+    name: Sigma Lint (workflow)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/sigma-lint.yml
+    with:
+      rules-dir: tests/sigma-lint/fixtures/clean/rules
+      tests-dir: tests/sigma-lint/fixtures/clean/tests
+      backend: splunk
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  sigma-lint-workflow-verify:
+    name: Sigma Lint (workflow outputs)
+    needs: sigma-lint-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Check the workflow outputs
+        env:
+          RULES: ${{ needs.sigma-lint-workflow.outputs.rule-count }}
+          CONVERTED: ${{ needs.sigma-lint-workflow.outputs.converted-count }}
+          ERRORS: ${{ needs.sigma-lint-workflow.outputs.error-count }}
+        run: |
+          if [ "${RULES}|${CONVERTED}|${ERRORS}" != "1|1|0" ]; then
+            echo "::error title=sigma-lint::workflow outputs '${RULES}|${CONVERTED}|${ERRORS}' (want '1|1|0')"; exit 1
+          fi
+
+  # Accessibility scan (#70): report.py against recorded axe results, then
+  # live axe-core runs (runner Chrome) over the fixture site: report-only
+  # (index.html carries known violations, clean.html none), the gate (must
+  # fail), clean.html alone under the gate (must pass) and a 404 path (must
+  # fail even in report-only mode).
+  a11y:
+    name: Accessibility Scan
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Recorded results
+        run: tests/a11y/run.sh
+
+      - id: live
+        uses: ./.github/actions/axe
+        with:
+          build-dir: tests/a11y/fixtures/site
+          urls-file: tests/a11y/fixtures/urls.txt
+          fail-on-violations: "false"
+          output-dir: ${{ runner.temp }}/a11y
+
+      # The gating path: the same pages with fail-on-violations true must fail.
+      - id: gate
+        continue-on-error: true
+        uses: ./.github/actions/axe
+        with:
+          build-dir: tests/a11y/fixtures/site
+          urls-file: tests/a11y/fixtures/urls.txt
+          output-dir: ${{ runner.temp }}/a11y-gate
+
+      - id: clean
+        uses: ./.github/actions/axe
+        with:
+          build-dir: tests/a11y/fixtures/site
+          urls-file: tests/a11y/fixtures/urls-clean.txt
+          output-dir: ${{ runner.temp }}/a11y-clean
+
+      # A 404 must fail even in report-only mode, not pass as a clean page.
+      - id: missing
+        continue-on-error: true
+        uses: ./.github/actions/axe
+        with:
+          build-dir: tests/a11y/fixtures/site
+          urls-file: tests/a11y/fixtures/urls-missing.txt
+          fail-on-violations: "false"
+          output-dir: ${{ runner.temp }}/a11y-missing
+
+      - name: Outcome
+        env:
+          PAGES: ${{ steps.live.outputs.page-count }}
+          VIOLATIONS: ${{ steps.live.outputs.violation-count }}
+          ELEMENTS: ${{ steps.live.outputs.element-count }}
+          GATE: ${{ steps.gate.outcome }}
+          CLEAN_GATE: ${{ steps.clean.outcome }}
+          MISSING: ${{ steps.missing.outcome }}
+          OUT: ${{ runner.temp }}/a11y
+        run: |
+          err() { echo "::error title=a11y::$*"; exit 1; }
+          if [ "${PAGES}" != "2" ]; then err "expected 2 pages scanned, got ${PAGES}"; fi
+          if [ "${VIOLATIONS}" -lt 3 ] || [ "${ELEMENTS}" -lt "${VIOLATIONS}" ]; then err "violations=${VIOLATIONS} elements=${ELEMENTS}"; fi
+          for rule in image-alt html-has-lang color-contrast; do
+            if ! jq -e --arg r "${rule}" '.[] | select(.url | endswith("/index.html")) | .violations | any(.id == $r)' "${OUT}/results.json" > /dev/null; then
+              err "index.html should fail ${rule}"
+            fi
+          done
+          CLEAN="$(jq -r '.pages[] | select(.url | contains("/clean.html#main")) | .violations' "${OUT}/summary.json")"
+          if [ "${CLEAN}" != "0" ]; then err "clean.html#main should have 0 violations, got '${CLEAN}'"; fi
+          if [ ! -s "${OUT}/report.html" ]; then err "no HTML report"; fi
+          if [ "${GATE}|${CLEAN_GATE}|${MISSING}" != "failure|success|failure" ]; then
+            err "gate|clean|missing outcomes ${GATE}|${CLEAN_GATE}|${MISSING} (want failure|success|failure)"
+          fi
+
+  # Dogfood a11y-scan.yml at the PR head on the fixture site, report-only.
+  a11y-workflow:
+    name: Accessibility Scan (workflow)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/a11y-scan.yml
+    with:
+      build-dir: tests/a11y/fixtures/site
+      urls-file: tests/a11y/fixtures/urls.txt
+      fail-on-violations: false
+      artifact-name: a11y-report-dogfood
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  a11y-workflow-verify:
+    name: Accessibility Scan (workflow outputs)
+    needs: a11y-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Check the workflow outputs
+        env:
+          PAGES: ${{ needs.a11y-workflow.outputs.page-count }}
+          VIOLATIONS: ${{ needs.a11y-workflow.outputs.violation-count }}
+          ELEMENTS: ${{ needs.a11y-workflow.outputs.element-count }}
+        run: |
+          if [ "${PAGES}" != "2" ] || [ "${VIOLATIONS:-0}" -lt 3 ] || [ "${ELEMENTS:-0}" -lt 3 ]; then
+            echo "::error title=a11y::workflow outputs pages=${PAGES} violations=${VIOLATIONS} elements=${ELEMENTS} (want 2, at least 3, at least 3)"; exit 1
+          fi
+
+  # Fuzz (#76): the driver against the python (atheris) and Go fixture
+  # targets, each planting a crash on "{!" next to a clean target, then the
+  # composite on the python fixture asserting one crash input. A few seconds
+  # per target is enough for a two-byte magic.
+  fuzz:
+    name: Fuzz
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Install atheris
+        run: |
+          python3 -m venv "${RUNNER_TEMP}/fuzz-env"
+          "${RUNNER_TEMP}/fuzz-env/bin/python" -m pip install --quiet --disable-pip-version-check --require-hashes --no-deps \
+            -r .github/actions/fuzz/requirements.txt
+
+      - name: Fixture targets
+        env:
+          FUZZ_PYTHON: ${{ runner.temp }}/fuzz-env/bin/python
+          FUZZ_DURATION: 15s
+        run: tests/fuzz/run.sh
+
+      - id: composite
+        continue-on-error: true
+        uses: ./.github/actions/fuzz
+        with:
+          runtime: python
+          targets: fuzz_parse.py
+          duration: 15s
+          working-directory: tests/fuzz/fixtures/python
+          corpus-dir: ${{ runner.temp }}/fuzz-corpus
+          crash-dir: ${{ runner.temp }}/fuzz-crashes
+          python: ${{ runner.temp }}/fuzz-env/bin/python
+
+      - name: Outcome
+        env:
+          OUTCOME: ${{ steps.composite.outcome }}
+          CRASHES: ${{ steps.composite.outputs.crash-count }}
+          TARGETS: ${{ steps.composite.outputs.crashing-targets }}
+          ERRORS: ${{ steps.composite.outputs.error-count }}
+        run: |
+          [ "${OUTCOME}" = "failure" ] || { echo "::error title=fuzz::the composite should fail on the planted crash"; exit 1; }
+          { [ "${CRASHES}" = "1" ] && [ "${TARGETS}" = "fuzz_parse.py" ] && [ "${ERRORS}" = "0" ]; } || { echo "::error title=fuzz::expected 1 crash in fuzz_parse.py and no errors, got ${CRASHES} in '${TARGETS}' and ${ERRORS} error(s)"; exit 1; }
+          [ -s "${RUNNER_TEMP}/fuzz-crashes/report.json" ] || { echo "::error title=fuzz::no report.json"; exit 1; }
+
+  # Dogfood fuzz.yml at the PR head on the python and Go fixtures. open-issue
+  # is off: this public repository never gets finding issues, and
+  # allow-public-repo accepts that the planted fixture crash shows in the
+  # public run log. fail-on-crash is off so the planted crash is reported
+  # through the outputs instead.
+  fuzz-workflow:
+    name: Fuzz (workflow)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/fuzz.yml
+    with:
+      runtime: python
+      targets: fuzz_parse.py
+      duration: 15s
+      working-directory: tests/fuzz/fixtures/python
+      open-issue: false
+      fail-on-crash: false
+      allow-public-repo: true
+      retention-days: 1
+      timeout-minutes: 15
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  fuzz-workflow-go:
+    name: Fuzz (workflow, go)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/fuzz.yml
+    with:
+      runtime: go
+      targets: ./parse:FuzzParse
+      duration: 15s
+      working-directory: tests/fuzz/fixtures/go
+      open-issue: false
+      fail-on-crash: false
+      allow-public-repo: true
+      retention-days: 1
+      timeout-minutes: 15
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  fuzz-workflow-verify:
+    name: Fuzz (workflow outputs)
+    needs: [fuzz-workflow, fuzz-workflow-go]
+    if: ${{ always() }}
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Check the workflow outputs
+        env:
+          PY: ${{ needs.fuzz-workflow.result }} ${{ needs.fuzz-workflow.outputs.crash-count }} ${{ needs.fuzz-workflow.outputs.crashing-targets }} ${{ needs.fuzz-workflow.outputs.error-count }}
+          GO: ${{ needs.fuzz-workflow-go.result }} ${{ needs.fuzz-workflow-go.outputs.crash-count }} ${{ needs.fuzz-workflow-go.outputs.crashing-targets }} ${{ needs.fuzz-workflow-go.outputs.error-count }}
+        run: |
+          if [ "${PY}" != "success 1 fuzz_parse.py 0" ] || [ "${GO}" != "success 1 ./parse:FuzzParse 0" ]; then
+            echo "::error title=fuzz::want 'success 1 <target> 0' (result, crash-count, crashing-targets, error-count) for the planted crashes; got python '${PY}', go '${GO}'"; exit 1
+          fi
+
+  # Renovate config (#86): validate the shared preset (repo config) and the
+  # example runner's global config with renovate-config-validator from the
+  # slim renovate image at the version the example runner pins (by digest),
+  # and check that a bad option fails.
+  renovate-config:
+    name: Renovate Config
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      IMAGE: ghcr.io/renovatebot/renovate:44.161.1@sha256:a57b12d2415446e8e6695c7506881651134f6bbc3572b26882194da2069def00
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Validate default.json and the example renovate-global.json
+        run: |
+          set -euo pipefail
+          validate() { docker run --rm --entrypoint renovate-config-validator -v "${PWD}:/w:ro" -w /w "${IMAGE}" --strict "$@"; }
+          validate --no-global default.json
+          validate --no-global renovate.json
+          validate docs/examples/renovate/renovate-global.json
+          printf '{"extends": ["config:recommended"], "bogusOption": true}\n' > bad-renovate.json
+          if out=$(validate --no-global bad-renovate.json 2>&1); then
+            echo "::error title=renovate-config::the validator accepted an unknown option"; exit 1
+          fi
+          if ! grep -q 'Invalid configuration option: bogusOption' <<<"${out}"; then
+            echo "${out}"; echo "::error title=renovate-config::the validator failed, but not on the unknown option"; exit 1
+          fi
+
+      # The validator checks the schema only; these are the policy values the
+      # preset exists for (cooldown, security exemption, manager split).
+      # zizmor's default collection skips docs/examples/; the example runner
+      # holds the org-wide App token, so scan it here (findings fail the job).
+      - name: Zizmor the example runner
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1  # v0.9.2
+        with:
+          inputs: docs/examples/renovate/renovate.yml
+          version: "1.25.2"
+          advanced-security: "false"
+          online-audits: "false"
+
+      - name: Assert the preset policy
+        run: |
+          set -euo pipefail
+          jq -e '
+            .minimumReleaseAge == "5 days"
+            and .internalChecksFilter == "strict"
+            and ([.packageRules[] | select(.matchManagers == ["github-actions"] and .enabled == false)
+                  | .matchDepTypes | sort] == [["action", "workflow"]])
+            and .vulnerabilityAlerts.minimumReleaseAge == null
+            and .osvVulnerabilityAlerts == true
+            and ([.packageRules[] | select(has("isVulnerabilityAlert"))] | length == 0)
+            and .lockFileMaintenance.enabled == false
+            and ([.packageRules[] | select(has("minimumReleaseAge"))] | length == 0)
+          ' default.json > /dev/null || {
+            echo "::error file=default.json,title=renovate-config::default.json no longer holds the 5-day cooldown policy (see docs/dependency-management.md)"; exit 1
+          }
+
+      - name: The example runner uses the version CI validates with
+        run: |
+          set -euo pipefail
+          want="${IMAGE%%@*}"; want="${want##*:}"
+          if ! grep -q "renovate-image: ghcr.io/renovatebot/renovate:${want}-full@sha256:" docs/examples/renovate/renovate.yml; then
+            echo "::error file=docs/examples/renovate/renovate.yml,title=renovate-config::the example runner image is not renovate ${want}-full by digest; move IMAGE in ci.yml with it"; exit 1
+          fi
+
+  # PII scan (#97): the composite over this whole repository, which must have
+  # no blocking finding (tests/ and docs/examples/ are allowlisted by path),
+  # then the recognizer unit tests and scan.py against the fixture repository
+  # (synthetic placeholders plus values generated at run time) on the
+  # composite's cached virtualenv.
+  pii-scan:
+    name: PII Scan
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+          fetch-depth: 0  # the changed-scope run below needs the PR merge base
+
+      # The consumer default (scope: changed): on a PR, only the files this PR
+      # adds or changes, through the composite's own base...head file list.
+      - id: changed
+        uses: ./.github/actions/presidio
+        with:
+          entities: CREDIT_CARD,US_SSN,CA_SIN,IBAN_CODE
+          sarif-path: ${{ runner.temp }}/pii-changed.sarif
+
+      - id: self
+        uses: ./.github/actions/presidio
+        with:
+          scope: all
+          entities: CREDIT_CARD,US_SSN,CA_SIN,IBAN_CODE  # the blocking set; names and places in the docs are expected
+          sarif-path: ${{ runner.temp }}/pii-self.sarif
+
+      - name: Fixture repository
+        env:
+          PRESIDIO_PYTHON: ${{ runner.temp }}/presidio-env/bin/python
+        run: tests/pii-scan/run.sh
+
+      - name: Outcome
+        env:
+          BLOCKING: ${{ steps.self.outputs.blocking-count }}
+          FILES: ${{ steps.self.outputs.file-count }}
+        run: |
+          [ "${BLOCKING}" = "0" ] || { echo "::error title=pii::this repository has ${BLOCKING} blocking PII finding(s)"; exit 1; }
+          [ "${FILES}" -gt 0 ] || { echo "::error title=pii::no files scanned"; exit 1; }
+          [ -s "${RUNNER_TEMP}/pii-self.sarif" ] || { echo "::error title=pii::no SARIF written"; exit 1; }
+
+  # Anonymise fixtures (#123): both composites as the reusable workflow wires
+  # them (the anonymise composite on the sample PostGIS schema, the dump split
+  # by scan-list.sh, the presidio composite over the absolute chunk paths
+  # through files-list, and an empty files-list that must fail), then run.sh
+  # on the composite's virtualenv: dump assertions, the pg_restore branch,
+  # precision 3, and the unlabelled-column and bad-rule failures. Egress
+  # audit: the image comes from registry.gitlab.com, PostGIS from apt, and
+  # presidio from PyPI and GitHub release assets.
+  anonymise:
+    name: Anonymise Fixtures
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - id: anonymise
+        uses: ./.github/actions/anonymise
+        with:
+          dump-path: tests/anonymise/fixtures/schema.sql
+          masking-rules: docs/examples/anon-rules.sql
+          geohash-precision: 5
+          output-dir: ${{ runner.temp }}/anon-ci
+
+      - name: List the dump for the scan (small chunks, so several are listed)
+        env:
+          OUT: ${{ runner.temp }}/anon-ci
+        run: |
+          set -euo pipefail
+          bash .github/actions/anonymise/scan-list.sh "${OUT}/anonymised.sql" "${OUT}/scan" 2000
+          : > "${OUT}/empty.txt"
+
+      - id: verify
+        uses: ./.github/actions/presidio
+        with:
+          files-list: ${{ runner.temp }}/anon-ci/scan/files.txt
+          include-globs: '**/*.sql'
+          entities: CREDIT_CARD,US_SSN,CA_SIN,IBAN_CODE,EMAIL_ADDRESS,PHONE_NUMBER,IP_ADDRESS
+          block-entities: CREDIT_CARD,US_SSN,CA_SIN,IBAN_CODE,EMAIL_ADDRESS,PHONE_NUMBER
+          allowlist-path: policies/pii/anon-allowlist.yml
+          sarif-path: ${{ runner.temp }}/anon-ci/verify.sarif
+
+      - id: empty
+        continue-on-error: true
+        uses: ./.github/actions/presidio
+        with:
+          files-list: ${{ runner.temp }}/anon-ci/empty.txt
+          sarif-path: ${{ runner.temp }}/anon-ci/empty.sarif
+
+      - name: Every chunk scanned; an empty list fails
+        env:
+          FILES: ${{ steps.verify.outputs.file-count }}
+          LIST: ${{ runner.temp }}/anon-ci/scan/files.txt
+          EMPTY: ${{ steps.empty.outcome }}
+        run: |
+          set -euo pipefail
+          want="$(wc -l < "${LIST}")"
+          [ "${want}" -gt 1 ] || { echo "::error title=anonymise::expected several chunks, got ${want}"; exit 1; }
+          [ "${FILES}" = "${want}" ] || { echo "::error title=anonymise::presidio scanned ${FILES} of ${want} chunk(s)"; exit 1; }
+          [ "${EMPTY}" = "failure" ] || { echo "::error title=anonymise::an empty files-list should fail the presidio composite (outcome ${EMPTY})"; exit 1; }
+
+      - name: Dump assertions and failure paths
+        env:
+          PRESIDIO_PYTHON: ${{ runner.temp }}/presidio-env/bin/python
+        run: tests/anonymise/run.sh
+
+  # PII data flow (#99): report.py against a recorded privado.json and a
+  # trimmed baseline, then the live privado image (digest-pinned, offline) on
+  # the fixture app, asserting the three data elements and the third-party
+  # flow it plants. Egress audit, not block: the image comes from
+  # public.ecr.aws through CloudFront.
+  pii-dataflow:
+    name: PII Data Flow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Recorded report
+        run: tests/pii-dataflow/run.sh
+
+      - id: live
+        uses: ./.github/actions/privado
+        with:
+          working-directory: tests/pii-dataflow/fixtures/app
+          baseline: tests/pii-dataflow/fixtures/privado.json
+          fail-on-new-sinks: "true"
+
+      - name: Outcome
+        env:
+          SOURCES: ${{ steps.live.outputs.source-count }}
+          SINKS: ${{ steps.live.outputs.sink-count }}
+          NEW: ${{ steps.live.outputs.new-third-party-count }}
+        run: |
+          [ "${SOURCES}" = "3" ] || { echo "::error title=pii-dataflow::expected 3 data elements, got ${SOURCES}"; exit 1; }
+          [ "${SINKS}" -ge 2 ] || { echo "::error title=pii-dataflow::expected at least 2 sinks, got ${SINKS}"; exit 1; }
+          [ "${NEW}" = "0" ] || { echo "::error title=pii-dataflow::the recorded baseline should match the live scan, got ${NEW} new third-party item(s)"; exit 1; }
+          jq -e '.destinations == ["https://api.example-crm.com/v1/contacts"]' tests/pii-dataflow/fixtures/app/.privado/report.json > /dev/null
+
+  # The reusable workflow itself, at this commit: the sparse composite
+  # checkout, the baseline fetch (none on a PR until main has one) and the
+  # report upload. No comment: this job grants no pull-requests: write.
+  pii-dataflow-workflow:
+    name: PII Data Flow (workflow)
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/pii-dataflow.yml
+    with:
+      working-directory: tests/pii-dataflow/fixtures/app
+      comment: false
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  pii-dataflow-workflow-verify:
+    name: PII Data Flow (workflow) verify
+    needs: pii-dataflow-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: The workflow reported a count
+        env:
+          NEW: ${{ needs.pii-dataflow-workflow.outputs.new-third-party-count }}
+        run: |
+          [[ "${NEW}" =~ ^[0-9]+$ ]] || { echo "::error title=pii-dataflow::no new-third-party-count output (got '${NEW}')"; exit 1; }
+          echo "new third-party items against the baseline: ${NEW}"
+
+  # RoPA check (#119): check.py against the fixture record, inventory (one
+  # PostGIS cluster, one restricted table) and privado report (two third-party
+  # sinks), then the composite on the example record with the same fixtures
+  # in advisory mode, asserting it reports the two gaps the example leaves.
+  ropa:
+    name: RoPA Check
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (block egress)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            pypi.org:443
+            files.pythonhosted.org:443
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - id: example
+        uses: ./.github/actions/ropa
+        with:
+          ropa-path: docs/examples/ropa.yml
+          inventory-path: tests/ropa/fixtures/inventory.json
+          privado-report-path: tests/ropa/fixtures/privado-report.json
+          fail-on: none
+          output-path: ${{ runner.temp }}/ropa-report.json
+
+      - name: Fixture record
+        env:
+          ROPA_PYTHON: ${{ runner.temp }}/ropa-env/bin/python
+        run: tests/ropa/run.sh
+
+      - name: Outcome
+        env:
+          ACTIVITIES: ${{ steps.example.outputs.activity-count }}
+          MISSING: ${{ steps.example.outputs.missing-count }}
+          ERRORS: ${{ steps.example.outputs.error-count }}
+          REPORT: ${{ runner.temp }}/ropa-report.json
+        run: |
+          { [ "${ACTIVITIES}" = "2" ] && [ "${MISSING}" = "2" ] && [ "${ERRORS}" = "0" ]; } || { echo "::error title=ropa::expected 2 activities, 2 missing, 0 errors; got ${ACTIVITIES}/${MISSING}/${ERRORS}"; exit 1; }
+          # The two gaps are the sessions table and the CRM sink, not any two.
+          jq -e '[.missing[] | select(startswith("store stacks/prod:aws_dynamodb_table.sessions ") or startswith("third-party sink Sinks.ThirdParties.API.api.example-crm.com "))] | length == 2' "${REPORT}" > /dev/null \
+            || { echo "::error title=ropa::expected the sessions store and the CRM sink as the gaps; got $(jq -c .missing "${REPORT}")"; exit 1; }
+
+  # Dogfood the reusable workflow on the example record and the committed
+  # fixtures, advisory, without a comment; the verify job checks the output.
+  ropa-workflow:
+    name: RoPA Check (workflow)
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/ropa-check.yml
+    with:
+      ropa-path: docs/examples/ropa.yml
+      inventory-path: tests/ropa/fixtures/inventory.json
+      privado-report-path: tests/ropa/fixtures/privado-report.json
+      fail-on: none
+      comment: false
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  ropa-workflow-verify:
+    name: RoPA Check (workflow) verify
+    needs: ropa-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: The workflow reported the two gaps
+        env:
+          ACTIVITIES: ${{ needs.ropa-workflow.outputs.activity-count }}
+          MISSING: ${{ needs.ropa-workflow.outputs.missing-count }}
+          ORPHANS: ${{ needs.ropa-workflow.outputs.orphan-count }}
+          ERRORS: ${{ needs.ropa-workflow.outputs.error-count }}
+        run: |
+          [ "${ACTIVITIES}/${MISSING}/${ORPHANS}/${ERRORS}" = "2/2/0/0" ] || { echo "::error title=ropa::expected 2 activities, 2 missing, 0 orphans, 0 errors from the workflow, got '${ACTIVITIES}/${MISSING}/${ORPHANS}/${ERRORS}'"; exit 1; }
+
+  # DSAR test (#122): the harness against a PostGIS container with the
+  # example schema and scripts: the happy path, a broken erase, a leaky
+  # export, a record without subject_keys. Egress audit: the image comes
+  # from Docker Hub.
+  dsar-test:
+    name: DSAR Test
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Example scripts through the harness
+        run: tests/dsar-test/run.sh
+
+  # Dogfood the reusable workflow on the worked example (schema, seed,
+  # export and erase scripts, example ropa.yml); the verify job checks the
+  # output. No failure issue: that only runs on a schedule.
+  dsar-test-workflow:
+    name: DSAR Test (workflow)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/dsar-test.yml
+    with:
+      migrate-command: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f docs/examples/dsar/schema.sql
+      seed-command: docs/examples/dsar/seed.sh
+      export-command: docs/examples/dsar/export.sh
+      erase-command: docs/examples/dsar/erase.sh
+      ropa-path: docs/examples/ropa.yml
+      open-issue: false
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  dsar-test-workflow-verify:
+    name: DSAR Test (workflow) verify
+    needs: dsar-test-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: The workflow passed every assertion
+        env:
+          FAILED: ${{ needs.dsar-test-workflow.outputs.failed }}
+          ASSERTIONS: ${{ needs.dsar-test-workflow.outputs.assertions }}
+        run: |
+          [ "${FAILED}" = "0" ] || { echo "::error title=dsar::expected 0 failed assertions from the workflow, got '${FAILED}'"; exit 1; }
+          [ "${ASSERTIONS:-0}" -ge 20 ] 2>/dev/null || { echo "::error title=dsar::expected at least 20 assertions from the workflow, got '${ASSERTIONS}'"; exit 1; }
+
+  # Retention check (#120): check.py against the hand-built plan JSON
+  # (passing and failing) and the CDK template, then the composite on the
+  # passing plan and on the CDK fixture, both clean.
+  retention:
+    name: Retention Check
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (block egress)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            pypi.org:443
+            files.pythonhosted.org:443
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - id: tofu
+        uses: ./.github/actions/retention
+        with:
+          retention-path: tests/retention-check/fixtures/retention.yml
+          plan-json: tests/retention-check/fixtures/tofu/plan-pass.json
+          fail-on: all
+          output-path: ${{ runner.temp }}/retention-tofu.json
+
+      - id: cdk
+        uses: ./.github/actions/retention
+        with:
+          retention-path: tests/retention-check/fixtures/cdk/retention.yml
+          template: tests/retention-check/fixtures/cdk/Prod.template.json
+          fail-on: all
+          output-path: ${{ runner.temp }}/retention-cdk.json
+
+      # The failing plan through the composite: fail-on and the exit code
+      # must reach the caller.
+      - id: bad
+        continue-on-error: true
+        uses: ./.github/actions/retention
+        with:
+          retention-path: tests/retention-check/fixtures/retention.yml
+          plan-json: tests/retention-check/fixtures/tofu/plan-fail.json
+          output-path: ${{ runner.temp }}/retention-bad.json
+
+      - name: Fixtures
+        env:
+          RETENTION_PYTHON: ${{ runner.temp }}/retention-env/bin/python
+        run: tests/retention-check/run.sh
+
+      - name: Outcome
+        env:
+          TOFU: ${{ steps.tofu.outputs.finding-count }}
+          CDK: ${{ steps.cdk.outputs.finding-count }}
+          STORES: ${{ steps.tofu.outputs.store-count }}
+          BAD: ${{ steps.bad.outcome }}/${{ steps.bad.outputs.error-count }}
+        run: |
+          { [ "${TOFU}" = "0" ] && [ "${CDK}" = "0" ] && [ "${STORES}" = "5" ]; } || { echo "::error title=retention::expected clean fixtures with 5 stores; got tofu=${TOFU} cdk=${CDK} stores=${STORES}"; exit 1; }
+          [ "${BAD}" = "failure/7" ] || { echo "::error title=retention::expected the failing plan to fail the composite with 7 errors, got ${BAD}"; exit 1; }
+
+  # The plan as a caller's plan job hands it over: an artifact of this run.
+  retention-plan:
+    name: Retention Check (plan artifact)
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress; artifact upload)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            tests/retention-check/fixtures/tofu
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: retention-plan-${{ github.run_attempt }}
+          path: tests/retention-check/fixtures/tofu/plan-pass.json
+          retention-days: 1
+          if-no-files-found: error
+
+  # Dogfood the reusable workflow on the passing plan from the artifact,
+  # gating on every finding, without a comment; the verify job checks the
+  # outputs.
+  retention-workflow:
+    name: Retention Check (workflow)
+    needs: retention-plan
+    permissions:
+      contents: read
+    uses: ./.github/workflows/retention-check.yml
+    with:
+      retention-path: tests/retention-check/fixtures/retention.yml
+      plan-artifact: retention-plan-${{ github.run_attempt }}
+      plan-json: plan-pass.json
+      name: dogfood
+      fail-on: all
+      comment: false
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  retention-workflow-verify:
+    name: Retention Check (workflow) verify
+    needs: retention-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: The workflow passed the clean plan
+        env:
+          STORES: ${{ needs.retention-workflow.outputs.store-count }}
+          FINDINGS: ${{ needs.retention-workflow.outputs.finding-count }}
+          ERRORS: ${{ needs.retention-workflow.outputs.error-count }}
+        run: |
+          [ "${STORES}/${FINDINGS}/${ERRORS}" = "5/0/0" ] || { echo "::error title=retention::expected 5 stores, 0 findings, 0 errors from the workflow, got '${STORES}/${FINDINGS}/${ERRORS}'"; exit 1; }
+
+  # Privacy review gate (#121): gate.py against fixture PRs, reviews, team
+  # members, changed-file lists and privado reports (no API calls).
+  privacy-review-gate:
+    name: Privacy Review Gate
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (block egress)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Fixtures
+        run: tests/privacy-review-gate/run.sh
+
+  # Dogfood the reusable workflow on this PR with a path list that matches
+  # nothing and no privado signal: it must report "not triggered" and post
+  # nothing. Push and schedule runs skip it (the gate needs a PR).
+  privacy-review-gate-workflow:
+    name: Privacy Review Gate (workflow)
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/privacy-review-gate.yml
+    with:
+      privacy-paths: 'no/such/path/**'
+      use-privado-signal: false
+      comment: false
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  privacy-review-gate-workflow-verify:
+    name: Privacy Review Gate (workflow) verify
+    if: github.event_name == 'pull_request'
+    needs: privacy-review-gate-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      # A filled-in "## Privacy impact" section in this PR's body would
+      # trigger the gate and fail this job: leave it out of PRs here.
+      - name: The workflow ran, was not triggered and passed
+        env:
+          TRIGGERED: ${{ needs.privacy-review-gate-workflow.outputs.triggered }}
+          COMPLETE: ${{ needs.privacy-review-gate-workflow.outputs.complete }}
+        run: |
+          if [ "${TRIGGERED}" != "false" ] || [ "${COMPLETE}" != "true" ]; then
+            echo "::error title=privacy-review::expected triggered=false complete=true from the workflow, got '${TRIGGERED}' '${COMPLETE}'"
+            exit 1
+          fi
+
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
   # is its exit code, which needs continue-on-error + if:always; those are
@@ -3001,6 +4232,52 @@ jobs:
           fetch-depth: 0  # full history so the PR commit range can be scanned
 
       - uses: ./.github/actions/gitleaks
+        with:
+          extra-config: policies/pii/gitleaks-pii.toml  # dogfood the PII rules (#98) on this repo's history
+
+  # Gitleaks PII rules (#98): generated true positives report under PII-*
+  # ids, the documented placeholders do not, the default secret rules still
+  # apply, and a consuming repo's allowlist survives the merge.
+  gitleaks-pii:
+    name: Gitleaks PII Rules
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Install Gitleaks
+        env:
+          GITLEAKS_VERSION: "8.30.1"  # same pin as the composite
+        run: |
+          set -euo pipefail
+          # The rule tests must run the gitleaks consumers get: fail if the
+          # composite's default moved without this pin.
+          want=$(awk '/^  version:/{v=1} v && /default:/{gsub(/[" ]/, "", $2); print $2; exit}' .github/actions/gitleaks/action.yml)
+          if [ "${want}" != "${GITLEAKS_VERSION}" ]; then
+            echo "::error title=gitleaks-pii::GITLEAKS_VERSION ${GITLEAKS_VERSION} differs from the composite default ${want}; bump both"; exit 1
+          fi
+          TMP="$(mktemp -d)"
+          BASE="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+          TARBALL="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfL -o "${TMP}/${TARBALL}" "${BASE}/${TARBALL}"
+          curl -sSfL -o "${TMP}/checksums.txt" "${BASE}/gitleaks_${GITLEAKS_VERSION}_checksums.txt"
+          ( cd "${TMP}" && grep " ${TARBALL}\$" checksums.txt | sha256sum -c - )
+          tar -xzf "${TMP}/${TARBALL}" -C "${TMP}" gitleaks
+          install "${TMP}/gitleaks" "${RUNNER_TEMP}/gitleaks"
+
+      - name: Rule file against the fixtures
+        env:
+          GITLEAKS: ${{ runner.temp }}/gitleaks
+        run: tests/gitleaks-pii/run.sh
 
   # Verified active-secret detection with TruffleHog.
   # Hard-fails on any verified secret; unverified matches are warnings in the
@@ -3487,8 +4764,26 @@ jobs:
           # redistributed. semgrep and its certifi (MPL-2.0), cffi, mcp and
           # protobuf come from the semgrep composite's hash-locked
           # requirements.txt: a CI tool install, never redistributed. Revisit
-          # when regenerating that lock: new packages may need adding.
-          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:golang/golang.org/x/text@v0.3.6
+          # when regenerating that lock: new packages may need adding. The
+          # mcp-scan composite's hash-locked requirements.txt (snyk-agent-scan)
+          # is the same kind of CI tool install: aiohappyeyeballs (declared
+          # PSF-2.0, with code from CPython's asyncio; the detector also
+          # reports GPL-1.0-or-later), lark (MIT AND MPL-2.0) and regex
+          # (Apache-2.0 AND CNRI-Python). The sigma-lint composite's
+          # hash-locked requirements.txt is a CI tool install too: sigma-cli,
+          # pySigma and the backends are LGPL-2.1/LGPL-3.0, and the Loki
+          # backend AGPL-3.0; with them comes wcwidth (HPND-Markus-Kuhn AND
+          # MIT, via prettytable). They run in the job and are never
+          # redistributed. The axe composite's locked @axe-core/cli,
+          # @axe-core/webdriverjs and axe-core are MPL-2.0: a CI tool install
+          # with the same reasoning. The presidio composite's hash-locked
+          # requirements.txt brings tqdm (MPL-2.0 AND MIT, via spaCy) into the
+          # CI venv the same way. The guarddog composite's hash-locked
+          # requirements.txt brings pygit2 (GPL-2.0 with the linking
+          # exception), a CI tool install with the same reasoning. The
+          # supplier-sbom composite's hash-locked requirements.txt brings fqdn
+          # (MPL-2.0, via jsonschema's format checks) the same way.
+          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:pypi/tqdm,pkg:pypi/pygit2,pkg:pypi/fqdn,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6
 
   # Unit and drift checks for the licence gate scripts (#69): the allowlist
   # resolution, the no-licence denial, and the doc and hook lists.
@@ -3525,7 +4820,7 @@ jobs:
       comment-summary-in-pr: never
       # Same exemptions as the dependency-review job above.
       allow-ghsas: GHSA-ppp9-7jff-5vj2, GHSA-69ch-w2m2-3vjp
-      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:golang/golang.org/x/text@v0.3.6
+      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:pypi/tqdm,pkg:pypi/pygit2,pkg:pypi/fqdn,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6
 
   # Verify Terramate and OpenTofu are installed correctly.
   # Terramate stack steps are no-ops in this repo (no stacks defined).
@@ -3624,3 +4919,421 @@ jobs:
         run: |
           [ "${SUPPRESSED}" = "1" ] || { echo "::error title=vex::expected 1 match not affected per VEX, got ${SUPPRESSED}"; exit 1; }
           [ "${STALE}" = "0" ] || { echo "::error title=vex::expected 0 stale statements, got ${STALE}"; exit 1; }
+
+  # Malicious-package check (issue #229): gate.py against GuardDog scans of the
+  # fixture packages (a PyPI install hook and an npm postinstall downloader,
+  # both high_risk; one allowlisted), then the composite on a clean lockfile
+  # plus a fixture .vsix built here, asserting the counts. Audit egress: the
+  # hosts are documented in malicious-package-check.yml.
+  guarddog:
+    name: GuardDog
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      # Same venv path and lock copy the composite uses, so its install step
+      # reuses this venv.
+      - name: Gate fixtures
+        run: |
+          set -euo pipefail
+          ENV="${RUNNER_TEMP}/guarddog-venv"; REQ=.github/actions/guarddog/requirements.txt
+          python3 -I -m venv "${ENV}"
+          "${ENV}/bin/python" -I -m pip install --quiet --disable-pip-version-check --retries 5 --timeout 30 --only-binary=:all: --require-hashes --no-deps -r "${REQ}"
+          cp "${REQ}" "${ENV}/requirements.txt"
+          tests/guarddog/run.sh "${ENV}/bin"
+          tests/guarddog/packages.sh
+
+      - name: Build the fixture .vsix
+        working-directory: tests/guarddog/fixtures/vsix
+        run: |
+          python3 -I -c 'import os, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1], "w") as z:
+              [z.write(os.path.join(r, f)) for r, _, fs in os.walk("extension") for f in fs]' "${GITHUB_WORKSPACE}/fixture.vsix"
+
+      # Live registries: assert only that both clean pins were analysed.
+      - id: clean
+        uses: ./.github/actions/guarddog
+        with:
+          working-directory: tests/guarddog/fixtures/clean
+          fail-on-severity: none
+          sarif-upload: "false"
+
+      # The .vsix alone (no lockfile under its directory) at fail-on high: the composite must fail.
+      - id: vsix
+        uses: ./.github/actions/guarddog
+        continue-on-error: true
+        with:
+          working-directory: tests/guarddog/fixtures/vsix
+          vsix-paths: fixture.vsix
+          sarif-upload: "false"
+
+      - name: Assert the composite results
+        env:
+          SCANNED: ${{ steps.clean.outputs.scanned-count }}
+          ERRORS: ${{ steps.clean.outputs.error-count }}
+          VSIX_OUTCOME: ${{ steps.vsix.outcome }}
+          VSIX_BLOCKING: ${{ steps.vsix.outputs.blocking-count }}
+        run: |
+          set -euo pipefail
+          # six and github.com/pkg/errors, both analysed.
+          [ "${SCANNED}/${ERRORS}" = "2/0" ] || { echo "::error title=guarddog::expected 2 analysed, got ${SCANNED} scanned, ${ERRORS} errors"; exit 1; }
+          [ "${VSIX_OUTCOME}/${VSIX_BLOCKING}" = "failure/1" ] || { echo "::error title=guarddog::expected the .vsix to block, got ${VSIX_OUTCOME}, ${VSIX_BLOCKING} blocking"; exit 1; }
+
+  # End-of-life check (issue #230): eol.py against recorded endoflife.date
+  # responses with a fixed date (detection, eol/warn/ok, cache fallback) and
+  # issues.sh against a fake gh (open once, then update), then a live smoke
+  # run of the composite with open-issues off. Audit egress: endoflife.date.
+  eol-check:
+    name: End-of-life check
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Recorded-response fixtures
+        run: tests/eol-check/run.sh
+
+      - id: live
+        uses: ./.github/actions/eol-check
+        with:
+          working-directory: .github
+          products: python:3.12
+          open-issues: "false"
+
+      - name: Assert the live smoke run
+        env:
+          EOL: ${{ steps.live.outputs.eol-count }}
+          UNKNOWN: ${{ steps.live.outputs.unknown-count }}
+        run: |
+          [ "${EOL}" = "0" ] || { echo "::error title=eol-check::python 3.12 reported past end of life (${EOL})"; exit 1; }
+          # unknown-count 0 proves endoflife.date answered: a failed fetch fails open with eol-count 0.
+          [ "${UNKNOWN}" = "0" ] || { echo "::error title=eol-check::python 3.12 got no endoflife.date answer (${UNKNOWN} unknown)"; exit 1; }
+
+  eol-check-workflow:
+    name: End-of-life check (workflow)
+    uses: ./.github/workflows/eol-check.yml
+    permissions:
+      contents: read
+    with:
+      working-directory: .github
+      products: python:3.12
+      open-issues: false
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  eol-check-workflow-verify:
+    name: End-of-life check (workflow outputs)
+    needs: eol-check-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Workflow outputs match the smoke run
+        env:
+          EOL: ${{ needs.eol-check-workflow.outputs.eol-count }}
+          WARN: ${{ needs.eol-check-workflow.outputs.warn-count }}
+          UNKNOWN: ${{ needs.eol-check-workflow.outputs.unknown-count }}
+        run: |
+          # python 3.12 reaches end of life in 2028-10; the outputs must be set, not empty.
+          [ "${EOL}" = "0" ] || { echo "::error title=eol-check::expected eol-count 0, got '${EOL}'"; exit 1; }
+          [ -n "${WARN}" ] || { echo "::error title=eol-check::warn-count output is empty"; exit 1; }
+          [ "${UNKNOWN}" = "0" ] || { echo "::error title=eol-check::expected unknown-count 0 (endoflife.date answered), got '${UNKNOWN}'"; exit 1; }
+
+  # Pipeline posture (issue #234): dogfood the composite on this repository
+  # (scope repo, report-only, no upload), then the installed poutine on the
+  # fixture repository, which must report the injection and the
+  # pull_request_target head checkout. Audit egress: github.com release assets.
+  pipeline-posture:
+    name: Pipeline posture
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - id: posture
+        uses: ./.github/actions/pipeline-posture
+        with:
+          sarif-upload: "false"
+
+      - name: Fixture repository
+        run: tests/poutine/run.sh "${RUNNER_TEMP}/poutine"
+
+      # The composite on the fixture: outputs at fail-on-severity none, then the gate
+      # step at high (must fail), then the input and token guards (must fail).
+      - id: fixture
+        uses: ./.github/actions/pipeline-posture
+        with:
+          path: tests/poutine/fixtures/repo
+          sarif-upload: "false"
+
+      - id: gate
+        continue-on-error: true
+        uses: ./.github/actions/pipeline-posture
+        with:
+          path: tests/poutine/fixtures/repo
+          fail-on-severity: high
+          sarif-upload: "false"
+
+      - id: bad-input
+        continue-on-error: true
+        uses: ./.github/actions/pipeline-posture
+        with:
+          fail-on-severity: error
+          sarif-upload: "false"
+
+      - id: legitify-no-token
+        continue-on-error: true
+        uses: ./.github/actions/pipeline-posture
+        with:
+          path: tests/poutine/fixtures/repo
+          run-legitify: "true"
+          sarif-upload: "false"
+
+      - name: Assert the composite runs
+        env:
+          COUNTS: ${{ steps.fixture.outputs.error-count }}/${{ steps.fixture.outputs.warning-count }}/${{ steps.fixture.outputs.note-count }}
+          SARIF: ${{ steps.fixture.outputs.sarif }}
+          GATE: ${{ steps.gate.outcome }}
+          BAD_INPUT: ${{ steps.bad-input.outcome }}
+          NO_TOKEN: ${{ steps.legitify-no-token.outcome }}
+        run: |
+          [ "${COUNTS}" = "1/1/0" ] || { echo "::error title=pipeline-posture::expected 1/1/0 error/warning/note on the fixture, got ${COUNTS}"; exit 1; }
+          [ -s "${SARIF}" ] || { echo "::error title=pipeline-posture::sarif output '${SARIF}' is not a file"; exit 1; }
+          [ "${GATE}/${BAD_INPUT}/${NO_TOKEN}" = "failure/failure/failure" ] \
+            || { echo "::error title=pipeline-posture::expected gate, bad input and Legitify-without-token to fail, got ${GATE}/${BAD_INPUT}/${NO_TOKEN}"; exit 1; }
+
+  pipeline-posture-workflow:
+    name: Pipeline posture (workflow)
+    uses: ./.github/workflows/pipeline-posture.yml
+    permissions:
+      contents: read
+    with:
+      sarif-upload: false
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  pipeline-posture-workflow-verify:
+    name: Pipeline posture (workflow outputs)
+    needs: pipeline-posture-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Workflow output is set
+        env:
+          ERRORS: ${{ needs.pipeline-posture-workflow.outputs.error-count }}
+        run: |
+          # Report-only on this repository: the count varies with the workflows here, but it must be a number.
+          # The tests/poutine fixture is outside the scanned tree's .github/workflows, so it is not in this count.
+          [[ "${ERRORS}" =~ ^[0-9]+$ ]] || { echo "::error title=pipeline-posture::error-count output is '${ERRORS}', expected a number"; exit 1; }
+
+  # Supplier SBOM intake (issue #233): sbom.py and upload.sh against a stub
+  # Dependency-Track, then the composite on the SPDX fixture (converted with
+  # syft) and on an archive holding a zlib 1.2.11 signature, which
+  # cve-bin-tool must list. Audit egress: github.com, PyPI.
+  supplier-sbom:
+    name: Supplier SBOM
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - id: spdx
+        uses: ./.github/actions/supplier-sbom
+        with:
+          supplier: acme-geo-sdk
+          version: 4.2.0
+          sbom-path: tests/supplier-sbom/fixtures/vendor.spdx.json
+          output-dir: ${{ runner.temp }}/spdx
+
+      - name: Script checks
+        run: tests/supplier-sbom/run.sh "${RUNNER_TEMP}/supplier-venv/bin"
+
+      # The composite's own upload step, against the stub Dependency-Track.
+      - name: Start the stub Dependency-Track
+        id: stub
+        run: |
+          mkdir -p "${RUNNER_TEMP}/stub"
+          nohup "${RUNNER_TEMP}/supplier-venv/bin/python" -I tests/supplier-sbom/stub_dtrack.py "${RUNNER_TEMP}/stub" > "${RUNNER_TEMP}/stub/port" 2>&1 &
+          for _ in $(seq 50); do [ -s "${RUNNER_TEMP}/stub/port" ] && break; sleep 0.1; done
+          echo "url=http://127.0.0.1:$(cat "${RUNNER_TEMP}/stub/port")" >> "${GITHUB_OUTPUT}"
+
+      - id: upload
+        uses: ./.github/actions/supplier-sbom
+        with:
+          supplier: acme-geo-sdk
+          version: 4.2.0
+          sbom-path: tests/supplier-sbom/fixtures/vendor.spdx.json
+          vex-path: tests/supplier-sbom/fixtures/vendor.vex.cdx.json
+          output-dir: ${{ runner.temp }}/upload
+          dtrack-url: ${{ steps.stub.outputs.url }}
+          dtrack-api-key: test-key
+
+      - name: Assert the composite upload
+        env:
+          UPLOADED: ${{ steps.upload.outputs.uploaded }}
+          SKIPPED: ${{ steps.spdx.outputs.uploaded }}
+        run: |
+          set -euo pipefail
+          [ "${UPLOADED}/${SKIPPED}" = "true/false" ] || { echo "::error title=supplier-sbom::expected uploaded true/false, got ${UPLOADED}/${SKIPPED}"; exit 1; }
+          jq -e '.body.projectName == "acme-geo-sdk" and .body.parentName == "Suppliers"' "${RUNNER_TEMP}/stub/bom.json" > /dev/null
+          jq -e '.body.vex | @base64d | fromjson | .vulnerabilities[0].analysis.state == "in_triage"' "${RUNNER_TEMP}/stub/vex.json" > /dev/null
+          [ -f "${RUNNER_TEMP}/upload/vendor.vex.cdx.json" ] || { echo "::error title=supplier-sbom::the VEX was not copied to output-dir"; exit 1; }
+
+      # A stand-in for a vendor archive: a file carrying zlib 1.2.11's version
+      # strings, which cve-bin-tool's zlib checker recognises.
+      - name: Build the fixture archive
+        run: |
+          mkdir -p "${RUNNER_TEMP}/acme-sdk/lib"
+          printf '\177ELF\002\001\001\000 deflate 1.2.11 Copyright 1995-2017 Jean-loup Gailly and Mark Adler \000 inflate 1.2.11 Copyright 1995-2017 Mark Adler \000' \
+            > "${RUNNER_TEMP}/acme-sdk/lib/libz.so.1"
+          tar -czf "${RUNNER_TEMP}/acme-sdk.tar.gz" -C "${RUNNER_TEMP}" acme-sdk
+
+      - id: binary
+        uses: ./.github/actions/supplier-sbom
+        with:
+          supplier: acme-geo-sdk
+          version: 4.2.0
+          artefact-path: ${{ runner.temp }}/acme-sdk.tar.gz
+          output-dir: ${{ runner.temp }}/binary
+
+      - name: Assert both SBOMs
+        env:
+          SPDX_COUNT: ${{ steps.spdx.outputs.component-count }}
+          BINARY_SBOM: ${{ steps.binary.outputs.sbom }}
+        run: |
+          set -euo pipefail
+          [ "${SPDX_COUNT}" = "3" ] || { echo "::error title=supplier-sbom::expected 3 components from the SPDX fixture, got ${SPDX_COUNT}"; exit 1; }
+          jq -e '.components | any(.name == "zlib" and .version == "1.2.11")' "${BINARY_SBOM}" > /dev/null \
+            || { echo "::error title=supplier-sbom::cve-bin-tool did not list zlib 1.2.11"; exit 1; }
+          jq -e '.metadata.properties | any(.name == "sparkgeo:sbom-origin" and .value == "generated-from-binary")' "${BINARY_SBOM}" > /dev/null \
+            || { echo "::error title=supplier-sbom::generated SBOM is not marked as ours"; exit 1; }
+
+  supplier-sbom-workflow:
+    name: Supplier SBOM (workflow)
+    uses: ./.github/workflows/supplier-sbom.yml
+    permissions:
+      contents: read
+    with:
+      supplier: acme-geo-sdk
+      version: 4.2.0
+      sbom-path: tests/supplier-sbom/fixtures/vendor.spdx.json
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  supplier-sbom-workflow-verify:
+    name: Supplier SBOM (workflow outputs)
+    needs: supplier-sbom-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Workflow outputs are set
+        env:
+          COUNT: ${{ needs.supplier-sbom-workflow.outputs.component-count }}
+          UNIDENTIFIED: ${{ needs.supplier-sbom-workflow.outputs.unidentified-count }}
+          UPLOADED: ${{ needs.supplier-sbom-workflow.outputs.uploaded }}
+        # No DTRACK_URL or key in this repository, so the upload job does nothing.
+        run: |
+          [ "${COUNT}/${UNIDENTIFIED}/${UPLOADED}" = "3/1/false" ] \
+            || { echo "::error title=supplier-sbom::expected 3/1/false (components/unidentified/uploaded) through the workflow, got '${COUNT}/${UNIDENTIFIED}/${UPLOADED}'"; exit 1; }
+
+  # ZAP baseline (issue #65): gate.py against a recorded ZAP 2.17.0 report,
+  # then a live scan of tests/dast-baseline/fixtures/site served on the
+  # runner. The fixture rules file ignores 10036 and forces 10021 to FAIL, so
+  # the live run must fail on exactly that rule and ZAP must report the
+  # IGNORE. Audit egress: ghcr.io (ZAP image).
+  dast-baseline:
+    name: DAST baseline
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Gate fixtures
+        run: tests/dast-baseline/run.sh
+
+      - name: Serve the fixture site
+        run: |
+          python3 -m http.server 8080 --bind 127.0.0.1 --directory tests/dast-baseline/fixtures/site > /dev/null 2>&1 &
+          for _ in $(seq 30); do curl -sf http://127.0.0.1:8080/ > /dev/null && exit 0; sleep 1; done
+          echo "::error title=dast-baseline::fixture site did not start"; exit 1
+
+      - id: live
+        uses: ./.github/actions/zap-baseline
+        continue-on-error: true
+        with:
+          target-url: http://127.0.0.1:8080/
+          rules-file: tests/dast-baseline/fixtures/rules.tsv
+          report-dir: ${{ runner.temp }}/zap-report
+
+      - name: Assert the live scan
+        env:
+          OUTCOME: ${{ steps.live.outcome }}
+          BLOCKING: ${{ steps.live.outputs.blocking-count }}
+          MEDIUM: ${{ steps.live.outputs.medium-count }}
+          OUT: ${{ runner.temp }}/zap-report
+        run: |
+          set -euo pipefail
+          [ "${OUTCOME}" = "failure" ] || { echo "::error title=dast-baseline::the FAIL rule did not fail the scan (${OUTCOME})"; exit 1; }
+          [ "${BLOCKING}" = "1" ] || { echo "::error title=dast-baseline::expected 1 blocking alert (10021), got ${BLOCKING}"; exit 1; }
+          [ "${MEDIUM}" -ge 2 ] || { echo "::error title=dast-baseline::expected the fixture's missing CSP and anti-clickjacking alerts, got ${MEDIUM} Medium"; exit 1; }
+          grep -q 'IGNORE: 1' "${OUT}/zap-output.txt" || { echo "::error title=dast-baseline::ZAP did not apply the rules file"; exit 1; }

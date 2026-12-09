@@ -57,7 +57,7 @@ The repository declares its highest tier here and the scanners are configured fr
 | `LOCATION` | free text (NER) | off | off (geospatial repositories name places by design) | advise, score ≥ 0.85 |
 | client-specific identifier (custom, #97) | structured | off | block | block |
 
-Structured recognizers block at every tier because a real card number or government id has no legitimate reason to be in a repository. Free-text recognizers start advisory: `PERSON` fires on changelog authors and `LOCATION` on every place name in a geospatial repository, so they only gate at Restricted, with a raised score threshold and the allowlist below. The `pii-scan.yml` defaults (`block-entities: CREDIT_CARD,US_SSN,CA_SIN,IBAN_CODE`, `score-threshold: 0.7`) are the Public and Internal row; a Confidential or Restricted repository passes the longer `block-entities` list and the threshold from its row.
+Structured recognizers block at every tier because a real card number or government id has no legitimate reason to be in a repository. Free-text recognizers start advisory: `PERSON` fires on changelog authors and `LOCATION` on every place name in a geospatial repository, so they only gate at Restricted, with a raised score threshold and the allowlist below. The `pii-scan.yml` defaults (`block-entities: CREDIT_CARD,US_SSN,CA_SIN,IBAN_CODE`, `score-threshold: 0.7`) are the Public and Internal row; a Confidential or Restricted repository passes the longer `block-entities` list. `score-threshold` is one value for every entity, so keep 0.7 unless the repository blocks `PERSON` or `LOCATION` (Restricted): context-boosted phone, postal code and SIN matches peak at 0.75, and a higher threshold drops them.
 
 ## 5. `.pii-allowlist.yml`
 
@@ -72,5 +72,5 @@ Every repository that runs the scanners carries `.pii-allowlist.yml` at its root
 
 1. Copy this page into the repository as `docs/data-classification.md`; fill in sections 3 and 4; keep sections 1, 2 and 5 verbatim so every repository reads the same tiers.
 2. Add `.pii-allowlist.yml` from the starter and the `CODEOWNERS` line.
-3. Enable the gitleaks PII rules (`pii-rules: true` on `secrets-precommit.yml` and `secrets-scan.yml`, #98) and, from Confidential up, `pii-scan.yml` (#97) with the row from section 4.
+3. Enable the gitleaks PII rules (`pii-rules: true` on `secrets-precommit.yml`, #98; `secrets-scan.yml` is TruffleHog and has no PII rules; every enabled rule blocks, so turn off `advise` rows with `disabledRules`) and, from Confidential up, `pii-scan.yml` (#97) with the row from section 4.
 4. Link the page from the repository README's security section.

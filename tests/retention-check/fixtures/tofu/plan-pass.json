@@ -1,0 +1,1912 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.13.11",
+  "planned_values": {
+    "root_module": {
+      "resources": [
+        {
+          "address": "aws_backup_plan.daily",
+          "mode": "managed",
+          "type": "aws_backup_plan",
+          "name": "daily",
+          "provider_name": "registry.opentofu.org/hashicorp/aws",
+          "schema_version": 1,
+          "values": {
+            "advanced_backup_setting": [],
+            "name": "fixture-daily",
+            "rule": [
+              {
+                "completion_window": 180,
+                "copy_action": [
+                  {
+                    "lifecycle": [
+                      {
+                        "cold_storage_after": null,
+                        "delete_after": 120
+                      }
+                    ]
+                  }
+                ],
+                "enable_continuous_backup": false,
+                "lifecycle": [
+                  {
+                    "cold_storage_after": null,
+                    "delete_after": 120
+                  }
+                ],
+                "recovery_point_tags": null,
+                "rule_name": "daily",
+                "schedule": "",
+                "schedule_expression_timezone": "Etc/UTC",
+                "start_window": 60,
+                "target_vault_name": "main"
+              }
+            ],
+            "tags": null,
+            "tags_all": {
+              "environment": "prod",
+              "owner": "team-platform",
+              "project": "fixture"
+            }
+          },
+          "sensitive_values": {
+            "advanced_backup_setting": [],
+            "rule": [
+              {
+                "copy_action": [
+                  {
+                    "lifecycle": [
+                      {}
+                    ]
+                  }
+                ],
+                "lifecycle": [
+                  {}
+                ]
+              }
+            ],
+            "tags_all": {}
+          }
+        },
+        {
+          "address": "aws_backup_vault.dr",
+          "mode": "managed",
+          "type": "aws_backup_vault",
+          "name": "dr",
+          "provider_name": "registry.opentofu.org/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "force_destroy": false,
+            "name": "dr",
+            "tags": null,
+            "tags_all": {
+              "environment": "prod",
+              "owner": "team-platform",
+              "project": "fixture"
+            },
+            "timeouts": null
+          },
+          "sensitive_values": {
+            "tags_all": {}
+          }
+        },
+        {
+          "address": "aws_cloudwatch_log_group.api",
+          "mode": "managed",
+          "type": "aws_cloudwatch_log_group",
+          "name": "api",
+          "provider_name": "registry.opentofu.org/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "kms_key_id": null,
+            "name": "/fixture/api",
+            "retention_in_days": 30,
+            "skip_destroy": false,
+            "tags": {
+              "data-class": "internal"
+            },
+            "tags_all": {
+              "data-class": "internal",
+              "environment": "prod",
+              "owner": "team-platform",
+              "project": "fixture"
+            }
+          },
+          "sensitive_values": {
+            "tags": {},
+            "tags_all": {}
+          }
+        },
+        {
+          "address": "aws_dynamodb_table.sessions",
+          "mode": "managed",
+          "type": "aws_dynamodb_table",
+          "name": "sessions",
+          "provider_name": "registry.opentofu.org/hashicorp/aws",
+          "schema_version": 1,
+          "values": {
+            "attribute": [
+              {
+                "name": "id",
+                "type": "S"
+              }
+            ],
+            "billing_mode": "PAY_PER_REQUEST",
+            "deletion_protection_enabled": null,
+            "global_secondary_index": [],
+            "hash_key": "id",
+            "import_table": [],
+            "local_secondary_index": [],
+            "name": "fixture-sessions",
+            "on_demand_throughput": [],
+            "range_key": null,
+            "replica": [],
+            "restore_date_time": null,
+            "restore_source_name": null,
+            "restore_source_table_arn": null,
+            "restore_to_latest_time": null,
+            "stream_enabled": null,
+            "table_class": null,
+            "tags": {
+              "data-class": "restricted"
+            },
+            "tags_all": {
+              "data-class": "restricted",
+              "environment": "prod",
+              "owner": "team-platform",
+              "project": "fixture"
+            },
+            "timeouts": null,
+            "ttl": [
+              {
+                "attribute_name": "expires_at",
+                "enabled": true
+              }
+            ]
+          },
+          "sensitive_values": {
+            "attribute": [
+              {}
+            ],
+            "global_secondary_index": [],
+            "import_table": [],
+            "local_secondary_index": [],
+            "on_demand_throughput": [],
+            "point_in_time_recovery": [],
+            "replica": [],
+            "server_side_encryption": [],
+            "tags": {},
+            "tags_all": {},
+            "ttl": [
+              {}
+            ]
+          }
+        },
+        {
+          "address": "aws_iam_role.app",
+          "mode": "managed",
+          "type": "aws_iam_role",
+          "name": "app",
+          "provider_name": "registry.opentofu.org/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "assume_role_policy": "",
+            "description": null,
+            "force_detach_policies": false,
+            "max_session_duration": 3600,
+            "name": "fixture-app",
+            "path": "/",
+            "permissions_boundary": null,
+            "tags": {
+              "data-class": "internal"
+            },
+            "tags_all": {
+              "data-class": "internal",
+              "environment": "prod",
+              "owner": "team-platform",
+              "project": "fixture"
+            }
+          },
+          "sensitive_values": {
+            "inline_policy": [],
+            "managed_policy_arns": [],
+            "tags": {},
+            "tags_all": {}
+          }
+        },
+        {
+          "address": "aws_rds_cluster.app",
+          "mode": "managed",
+          "type": "aws_rds_cluster",
+          "name": "app",
+          "provider_name": "registry.opentofu.org/hashicorp/aws",
+          "schema_version": 1,
+          "values": {
+            "allow_major_version_upgrade": null,
+            "backtrack_window": null,
+            "backup_retention_period": 35,
+            "cluster_identifier": "fixture-app",
+            "copy_tags_to_snapshot": false,
+            "db_cluster_instance_class": null,
+            "db_instance_parameter_group_name": null,
+            "delete_automated_backups": true,
+            "deletion_protection": null,
+            "domain": null,
+            "domain_iam_role_name": null,
+            "enable_global_write_forwarding": false,
+            "enable_http_endpoint": false,
+            "enable_local_write_forwarding": false,
+            "enabled_cloudwatch_logs_exports": null,
+            "engine": "aurora-postgresql",
+            "engine_mode": "provisioned",
+            "final_snapshot_identifier": null,
+            "global_cluster_identifier": null,
+            "iam_database_authentication_enabled": null,
+            "iops": null,
+            "manage_master_user_password": true,
+            "master_password": null,
+            "master_password_wo": null,
+            "master_password_wo_version": null,
+            "master_username": "fixture",
+            "performance_insights_enabled": null,
+            "replication_source_identifier": null,
+            "restore_to_point_in_time": [],
+            "s3_import": [],
+            "scaling_configuration": [],
+            "serverlessv2_scaling_configuration": [],
+            "skip_final_snapshot": false,
+            "snapshot_identifier": null,
+            "source_region": null,
+            "tags": {
+              "data-class": "confidential"
+            },
+            "tags_all": {
+              "data-class": "confidential",
+              "environment": "prod",
+              "owner": "team-platform",
+              "project": "fixture"
+            },
+            "timeouts": null
+          },
+          "sensitive_values": {
+            "availability_zones": [],
+            "cluster_members": [],
+            "iam_roles": [],
+            "master_password": true,
+            "master_password_wo": true,
+            "master_user_secret": [],
+            "restore_to_point_in_time": [],
+            "s3_import": [],
+            "scaling_configuration": [],
+            "serverlessv2_scaling_configuration": [],
+            "tags": {},
+            "tags_all": {},
+            "vpc_security_group_ids": []
+          }
+        },
+        {
+          "address": "aws_s3_bucket.ingest",
+          "mode": "managed",
+          "type": "aws_s3_bucket",
+          "name": "ingest",
+          "provider_name": "registry.opentofu.org/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "bucket": "fixture-ingest",
+            "force_destroy": false,
+            "tags": {
+              "data-class": "confidential"
+            },
+            "tags_all": {
+              "data-class": "confidential",
+              "environment": "prod",
+              "owner": "team-platform",
+              "project": "fixture"
+            },
+            "timeouts": null
+          },
+          "sensitive_values": {
+            "cors_rule": [],
+            "grant": [],
+            "lifecycle_rule": [],
+            "logging": [],
+            "object_lock_configuration": [],
+            "replication_configuration": [],
+            "server_side_encryption_configuration": [],
+            "tags": {},
+            "tags_all": {},
+            "versioning": [],
+            "website": []
+          }
+        },
+        {
+          "address": "aws_s3_bucket.replica",
+          "mode": "managed",
+          "type": "aws_s3_bucket",
+          "name": "replica",
+          "provider_name": "registry.opentofu.org/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "bucket": "fixture-replica",
+            "force_destroy": false,
+            "tags": {
+              "data-class": "confidential"
+            },
+            "tags_all": {
+              "data-class": "confidential",
+              "environment": "prod",
+              "owner": "team-platform",
+              "project": "fixture"
+            },
+            "timeouts": null
+          },
+          "sensitive_values": {
+            "cors_rule": [],
+            "grant": [],
+            "lifecycle_rule": [],
+            "logging": [],
+            "object_lock_configuration": [],
+            "replication_configuration": [],
+            "server_side_encryption_configuration": [],
+            "tags": {},
+            "tags_all": {},
+            "versioning": [],
+            "website": []
+          }
+        },
+        {
+          "address": "aws_s3_bucket_lifecycle_configuration.ingest",
+          "mode": "managed",
+          "type": "aws_s3_bucket_lifecycle_configuration",
+          "name": "ingest",
+          "provider_name": "registry.opentofu.org/hashicorp/aws",
+          "schema_version": 1,
+          "values": {
+            "rule": [
+              {
+                "abort_incomplete_multipart_upload": [],
+                "expiration": [
+                  {
+                    "date": null,
+                    "days": 90,
+                    "expired_object_delete_marker": false
+                  }
+                ],
+                "filter": [
+                  {
+                    "and": [],
+                    "object_size_greater_than": null,
+                    "object_size_less_than": null,
+                    "prefix": "",
+                    "tag": []
+                  }
+                ],
+                "id": "expire",
+                "noncurrent_version_expiration": [
+                  {
+                    "newer_noncurrent_versions": null,
+                    "noncurrent_days": 90
+                  }
+                ],
+                "noncurrent_version_transition": [],
+                "prefix": "",
+                "status": "Enabled",
+                "transition": []
+              }
+            ],
+            "timeouts": null,
+            "transition_default_minimum_object_size": "all_storage_classes_128K"
+          },
+          "sensitive_values": {
+            "rule": [
+              {
+                "abort_incomplete_multipart_upload": [],
+                "expiration": [
+                  {}
+                ],
+                "filter": [
+                  {
+                    "and": [],
+                    "tag": []
+                  }
+                ],
+                "noncurrent_version_expiration": [
+                  {}
+                ],
+                "noncurrent_version_transition": [],
+                "transition": []
+              }
+            ]
+          }
+        },
+        {
+          "address": "aws_s3_bucket_lifecycle_configuration.replica",
+          "mode": "managed",
+          "type": "aws_s3_bucket_lifecycle_configuration",
+          "name": "replica",
+          "provider_name": "registry.opentofu.org/hashicorp/aws",
+          "schema_version": 1,
+          "values": {
+            "rule": [
+              {
+                "abort_incomplete_multipart_upload": [],
+                "expiration": [
+                  {
+                    "date": null,
+                    "days": 90,
+                    "expired_object_delete_marker": false
+                  }
+                ],
+                "filter": [
+                  {
+                    "and": [],
+                    "object_size_greater_than": null,
+                    "object_size_less_than": null,
+                    "prefix": "",
+                    "tag": []
+                  }
+                ],
+                "id": "expire",
+                "noncurrent_version_expiration": [],
+                "noncurrent_version_transition": [],
+                "prefix": "",
+                "status": "Enabled",
+                "transition": []
+              }
+            ],
+            "timeouts": null,
+            "transition_default_minimum_object_size": "all_storage_classes_128K"
+          },
+          "sensitive_values": {
+            "rule": [
+              {
+                "abort_incomplete_multipart_upload": [],
+                "expiration": [
+                  {}
+                ],
+                "filter": [
+                  {
+                    "and": [],
+                    "tag": []
+                  }
+                ],
+                "noncurrent_version_expiration": [],
+                "noncurrent_version_transition": [],
+                "transition": []
+              }
+            ]
+          }
+        },
+        {
+          "address": "aws_s3_bucket_replication_configuration.ingest",
+          "mode": "managed",
+          "type": "aws_s3_bucket_replication_configuration",
+          "name": "ingest",
+          "provider_name": "registry.opentofu.org/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "rule": [
+              {
+                "delete_marker_replication": [],
+                "destination": [
+                  {
+                    "access_control_translation": [],
+                    "account": null,
+                    "encryption_configuration": [],
+                    "metrics": [],
+                    "replication_time": [],
+                    "storage_class": null
+                  }
+                ],
+                "existing_object_replication": [],
+                "filter": [],
+                "id": "dr",
+                "prefix": null,
+                "priority": null,
+                "source_selection_criteria": [],
+                "status": "Enabled"
+              }
+            ],
+            "token": null
+          },
+          "sensitive_values": {
+            "rule": [
+              {
+                "delete_marker_replication": [],
+                "destination": [
+                  {
+                    "access_control_translation": [],
+                    "encryption_configuration": [],
+                    "metrics": [],
+                    "replication_time": []
+                  }
+                ],
+                "existing_object_replication": [],
+                "filter": [],
+                "source_selection_criteria": []
+              }
+            ],
+            "token": true
+          }
+        },
+        {
+          "address": "aws_s3_bucket_versioning.ingest",
+          "mode": "managed",
+          "type": "aws_s3_bucket_versioning",
+          "name": "ingest",
+          "provider_name": "registry.opentofu.org/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "expected_bucket_owner": null,
+            "mfa": null,
+            "versioning_configuration": [
+              {
+                "status": "Enabled"
+              }
+            ]
+          },
+          "sensitive_values": {
+            "versioning_configuration": [
+              {}
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "resource_changes": [
+    {
+      "address": "aws_backup_plan.daily",
+      "mode": "managed",
+      "type": "aws_backup_plan",
+      "name": "daily",
+      "provider_name": "registry.opentofu.org/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "advanced_backup_setting": [],
+          "name": "fixture-daily",
+          "rule": [
+            {
+              "completion_window": 180,
+              "copy_action": [
+                {
+                  "lifecycle": [
+                    {
+                      "cold_storage_after": null,
+                      "delete_after": 120
+                    }
+                  ]
+                }
+              ],
+              "enable_continuous_backup": false,
+              "lifecycle": [
+                {
+                  "cold_storage_after": null,
+                  "delete_after": 120
+                }
+              ],
+              "recovery_point_tags": null,
+              "rule_name": "daily",
+              "schedule": "",
+              "schedule_expression_timezone": "Etc/UTC",
+              "start_window": 60,
+              "target_vault_name": "main"
+            }
+          ],
+          "tags": null,
+          "tags_all": {
+            "environment": "prod",
+            "owner": "team-platform",
+            "project": "fixture"
+          }
+        },
+        "after_unknown": {
+          "advanced_backup_setting": [],
+          "arn": true,
+          "id": true,
+          "rule": [
+            {
+              "copy_action": [
+                {
+                  "destination_vault_arn": true,
+                  "lifecycle": [
+                    {
+                      "opt_in_to_archive_for_supported_resources": true
+                    }
+                  ]
+                }
+              ],
+              "lifecycle": [
+                {
+                  "opt_in_to_archive_for_supported_resources": true
+                }
+              ]
+            }
+          ],
+          "tags_all": {},
+          "version": true
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "advanced_backup_setting": [],
+          "rule": [
+            {
+              "copy_action": [
+                {
+                  "lifecycle": [
+                    {}
+                  ]
+                }
+              ],
+              "lifecycle": [
+                {}
+              ]
+            }
+          ],
+          "tags_all": {}
+        }
+      }
+    },
+    {
+      "address": "aws_backup_vault.dr",
+      "mode": "managed",
+      "type": "aws_backup_vault",
+      "name": "dr",
+      "provider_name": "registry.opentofu.org/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "force_destroy": false,
+          "name": "dr",
+          "tags": null,
+          "tags_all": {
+            "environment": "prod",
+            "owner": "team-platform",
+            "project": "fixture"
+          },
+          "timeouts": null
+        },
+        "after_unknown": {
+          "arn": true,
+          "id": true,
+          "kms_key_arn": true,
+          "recovery_points": true,
+          "tags_all": {}
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "tags_all": {}
+        }
+      }
+    },
+    {
+      "address": "aws_cloudwatch_log_group.api",
+      "mode": "managed",
+      "type": "aws_cloudwatch_log_group",
+      "name": "api",
+      "provider_name": "registry.opentofu.org/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "kms_key_id": null,
+          "name": "/fixture/api",
+          "retention_in_days": 30,
+          "skip_destroy": false,
+          "tags": {
+            "data-class": "internal"
+          },
+          "tags_all": {
+            "data-class": "internal",
+            "environment": "prod",
+            "owner": "team-platform",
+            "project": "fixture"
+          }
+        },
+        "after_unknown": {
+          "arn": true,
+          "id": true,
+          "log_group_class": true,
+          "name_prefix": true,
+          "tags": {},
+          "tags_all": {}
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "tags": {},
+          "tags_all": {}
+        }
+      }
+    },
+    {
+      "address": "aws_dynamodb_table.sessions",
+      "mode": "managed",
+      "type": "aws_dynamodb_table",
+      "name": "sessions",
+      "provider_name": "registry.opentofu.org/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "attribute": [
+            {
+              "name": "id",
+              "type": "S"
+            }
+          ],
+          "billing_mode": "PAY_PER_REQUEST",
+          "deletion_protection_enabled": null,
+          "global_secondary_index": [],
+          "hash_key": "id",
+          "import_table": [],
+          "local_secondary_index": [],
+          "name": "fixture-sessions",
+          "on_demand_throughput": [],
+          "range_key": null,
+          "replica": [],
+          "restore_date_time": null,
+          "restore_source_name": null,
+          "restore_source_table_arn": null,
+          "restore_to_latest_time": null,
+          "stream_enabled": null,
+          "table_class": null,
+          "tags": {
+            "data-class": "restricted"
+          },
+          "tags_all": {
+            "data-class": "restricted",
+            "environment": "prod",
+            "owner": "team-platform",
+            "project": "fixture"
+          },
+          "timeouts": null,
+          "ttl": [
+            {
+              "attribute_name": "expires_at",
+              "enabled": true
+            }
+          ]
+        },
+        "after_unknown": {
+          "arn": true,
+          "attribute": [
+            {}
+          ],
+          "global_secondary_index": [],
+          "id": true,
+          "import_table": [],
+          "local_secondary_index": [],
+          "on_demand_throughput": [],
+          "point_in_time_recovery": true,
+          "read_capacity": true,
+          "replica": [],
+          "server_side_encryption": true,
+          "stream_arn": true,
+          "stream_label": true,
+          "stream_view_type": true,
+          "tags": {},
+          "tags_all": {},
+          "ttl": [
+            {}
+          ],
+          "write_capacity": true
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "attribute": [
+            {}
+          ],
+          "global_secondary_index": [],
+          "import_table": [],
+          "local_secondary_index": [],
+          "on_demand_throughput": [],
+          "point_in_time_recovery": [],
+          "replica": [],
+          "server_side_encryption": [],
+          "tags": {},
+          "tags_all": {},
+          "ttl": [
+            {}
+          ]
+        }
+      }
+    },
+    {
+      "address": "aws_iam_role.app",
+      "mode": "managed",
+      "type": "aws_iam_role",
+      "name": "app",
+      "provider_name": "registry.opentofu.org/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "assume_role_policy": "",
+          "description": null,
+          "force_detach_policies": false,
+          "max_session_duration": 3600,
+          "name": "fixture-app",
+          "path": "/",
+          "permissions_boundary": null,
+          "tags": {
+            "data-class": "internal"
+          },
+          "tags_all": {
+            "data-class": "internal",
+            "environment": "prod",
+            "owner": "team-platform",
+            "project": "fixture"
+          }
+        },
+        "after_unknown": {
+          "arn": true,
+          "create_date": true,
+          "id": true,
+          "inline_policy": true,
+          "managed_policy_arns": true,
+          "name_prefix": true,
+          "tags": {},
+          "tags_all": {},
+          "unique_id": true
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "inline_policy": [],
+          "managed_policy_arns": [],
+          "tags": {},
+          "tags_all": {}
+        }
+      }
+    },
+    {
+      "address": "aws_rds_cluster.app",
+      "mode": "managed",
+      "type": "aws_rds_cluster",
+      "name": "app",
+      "provider_name": "registry.opentofu.org/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "allow_major_version_upgrade": null,
+          "backtrack_window": null,
+          "backup_retention_period": 35,
+          "cluster_identifier": "fixture-app",
+          "copy_tags_to_snapshot": false,
+          "db_cluster_instance_class": null,
+          "db_instance_parameter_group_name": null,
+          "delete_automated_backups": true,
+          "deletion_protection": null,
+          "domain": null,
+          "domain_iam_role_name": null,
+          "enable_global_write_forwarding": false,
+          "enable_http_endpoint": false,
+          "enable_local_write_forwarding": false,
+          "enabled_cloudwatch_logs_exports": null,
+          "engine": "aurora-postgresql",
+          "engine_mode": "provisioned",
+          "final_snapshot_identifier": null,
+          "global_cluster_identifier": null,
+          "iam_database_authentication_enabled": null,
+          "iops": null,
+          "manage_master_user_password": true,
+          "master_password": null,
+          "master_password_wo": null,
+          "master_password_wo_version": null,
+          "master_username": "fixture",
+          "performance_insights_enabled": null,
+          "replication_source_identifier": null,
+          "restore_to_point_in_time": [],
+          "s3_import": [],
+          "scaling_configuration": [],
+          "serverlessv2_scaling_configuration": [],
+          "skip_final_snapshot": false,
+          "snapshot_identifier": null,
+          "source_region": null,
+          "tags": {
+            "data-class": "confidential"
+          },
+          "tags_all": {
+            "data-class": "confidential",
+            "environment": "prod",
+            "owner": "team-platform",
+            "project": "fixture"
+          },
+          "timeouts": null
+        },
+        "after_unknown": {
+          "allocated_storage": true,
+          "apply_immediately": true,
+          "arn": true,
+          "availability_zones": true,
+          "ca_certificate_identifier": true,
+          "ca_certificate_valid_till": true,
+          "cluster_identifier_prefix": true,
+          "cluster_members": true,
+          "cluster_resource_id": true,
+          "cluster_scalability_type": true,
+          "database_insights_mode": true,
+          "database_name": true,
+          "db_cluster_parameter_group_name": true,
+          "db_subnet_group_name": true,
+          "db_system_id": true,
+          "endpoint": true,
+          "engine_lifecycle_support": true,
+          "engine_version": true,
+          "engine_version_actual": true,
+          "hosted_zone_id": true,
+          "iam_roles": true,
+          "id": true,
+          "kms_key_id": true,
+          "master_user_secret": true,
+          "master_user_secret_kms_key_id": true,
+          "monitoring_interval": true,
+          "monitoring_role_arn": true,
+          "network_type": true,
+          "performance_insights_kms_key_id": true,
+          "performance_insights_retention_period": true,
+          "port": true,
+          "preferred_backup_window": true,
+          "preferred_maintenance_window": true,
+          "reader_endpoint": true,
+          "restore_to_point_in_time": [],
+          "s3_import": [],
+          "scaling_configuration": [],
+          "serverlessv2_scaling_configuration": [],
+          "storage_encrypted": true,
+          "storage_type": true,
+          "tags": {},
+          "tags_all": {},
+          "vpc_security_group_ids": true
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "availability_zones": [],
+          "cluster_members": [],
+          "iam_roles": [],
+          "master_password": true,
+          "master_password_wo": true,
+          "master_user_secret": [],
+          "restore_to_point_in_time": [],
+          "s3_import": [],
+          "scaling_configuration": [],
+          "serverlessv2_scaling_configuration": [],
+          "tags": {},
+          "tags_all": {},
+          "vpc_security_group_ids": []
+        }
+      }
+    },
+    {
+      "address": "aws_s3_bucket.ingest",
+      "mode": "managed",
+      "type": "aws_s3_bucket",
+      "name": "ingest",
+      "provider_name": "registry.opentofu.org/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "bucket": "fixture-ingest",
+          "force_destroy": false,
+          "tags": {
+            "data-class": "confidential"
+          },
+          "tags_all": {
+            "data-class": "confidential",
+            "environment": "prod",
+            "owner": "team-platform",
+            "project": "fixture"
+          },
+          "timeouts": null
+        },
+        "after_unknown": {
+          "acceleration_status": true,
+          "acl": true,
+          "arn": true,
+          "bucket_domain_name": true,
+          "bucket_prefix": true,
+          "bucket_regional_domain_name": true,
+          "cors_rule": true,
+          "grant": true,
+          "hosted_zone_id": true,
+          "id": true,
+          "lifecycle_rule": true,
+          "logging": true,
+          "object_lock_configuration": true,
+          "object_lock_enabled": true,
+          "policy": true,
+          "region": true,
+          "replication_configuration": true,
+          "request_payer": true,
+          "server_side_encryption_configuration": true,
+          "tags": {},
+          "tags_all": {},
+          "versioning": true,
+          "website": true,
+          "website_domain": true,
+          "website_endpoint": true
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "cors_rule": [],
+          "grant": [],
+          "lifecycle_rule": [],
+          "logging": [],
+          "object_lock_configuration": [],
+          "replication_configuration": [],
+          "server_side_encryption_configuration": [],
+          "tags": {},
+          "tags_all": {},
+          "versioning": [],
+          "website": []
+        }
+      }
+    },
+    {
+      "address": "aws_s3_bucket.replica",
+      "mode": "managed",
+      "type": "aws_s3_bucket",
+      "name": "replica",
+      "provider_name": "registry.opentofu.org/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "bucket": "fixture-replica",
+          "force_destroy": false,
+          "tags": {
+            "data-class": "confidential"
+          },
+          "tags_all": {
+            "data-class": "confidential",
+            "environment": "prod",
+            "owner": "team-platform",
+            "project": "fixture"
+          },
+          "timeouts": null
+        },
+        "after_unknown": {
+          "acceleration_status": true,
+          "acl": true,
+          "arn": true,
+          "bucket_domain_name": true,
+          "bucket_prefix": true,
+          "bucket_regional_domain_name": true,
+          "cors_rule": true,
+          "grant": true,
+          "hosted_zone_id": true,
+          "id": true,
+          "lifecycle_rule": true,
+          "logging": true,
+          "object_lock_configuration": true,
+          "object_lock_enabled": true,
+          "policy": true,
+          "region": true,
+          "replication_configuration": true,
+          "request_payer": true,
+          "server_side_encryption_configuration": true,
+          "tags": {},
+          "tags_all": {},
+          "versioning": true,
+          "website": true,
+          "website_domain": true,
+          "website_endpoint": true
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "cors_rule": [],
+          "grant": [],
+          "lifecycle_rule": [],
+          "logging": [],
+          "object_lock_configuration": [],
+          "replication_configuration": [],
+          "server_side_encryption_configuration": [],
+          "tags": {},
+          "tags_all": {},
+          "versioning": [],
+          "website": []
+        }
+      }
+    },
+    {
+      "address": "aws_s3_bucket_lifecycle_configuration.ingest",
+      "mode": "managed",
+      "type": "aws_s3_bucket_lifecycle_configuration",
+      "name": "ingest",
+      "provider_name": "registry.opentofu.org/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "rule": [
+            {
+              "abort_incomplete_multipart_upload": [],
+              "expiration": [
+                {
+                  "date": null,
+                  "days": 90,
+                  "expired_object_delete_marker": false
+                }
+              ],
+              "filter": [
+                {
+                  "and": [],
+                  "object_size_greater_than": null,
+                  "object_size_less_than": null,
+                  "prefix": "",
+                  "tag": []
+                }
+              ],
+              "id": "expire",
+              "noncurrent_version_expiration": [
+                {
+                  "newer_noncurrent_versions": null,
+                  "noncurrent_days": 90
+                }
+              ],
+              "noncurrent_version_transition": [],
+              "prefix": "",
+              "status": "Enabled",
+              "transition": []
+            }
+          ],
+          "timeouts": null,
+          "transition_default_minimum_object_size": "all_storage_classes_128K"
+        },
+        "after_unknown": {
+          "bucket": true,
+          "expected_bucket_owner": true,
+          "id": true,
+          "rule": [
+            {
+              "abort_incomplete_multipart_upload": [],
+              "expiration": [
+                {}
+              ],
+              "filter": [
+                {
+                  "and": [],
+                  "tag": []
+                }
+              ],
+              "noncurrent_version_expiration": [
+                {}
+              ],
+              "noncurrent_version_transition": [],
+              "transition": []
+            }
+          ]
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "rule": [
+            {
+              "abort_incomplete_multipart_upload": [],
+              "expiration": [
+                {}
+              ],
+              "filter": [
+                {
+                  "and": [],
+                  "tag": []
+                }
+              ],
+              "noncurrent_version_expiration": [
+                {}
+              ],
+              "noncurrent_version_transition": [],
+              "transition": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "address": "aws_s3_bucket_lifecycle_configuration.replica",
+      "mode": "managed",
+      "type": "aws_s3_bucket_lifecycle_configuration",
+      "name": "replica",
+      "provider_name": "registry.opentofu.org/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "rule": [
+            {
+              "abort_incomplete_multipart_upload": [],
+              "expiration": [
+                {
+                  "date": null,
+                  "days": 90,
+                  "expired_object_delete_marker": false
+                }
+              ],
+              "filter": [
+                {
+                  "and": [],
+                  "object_size_greater_than": null,
+                  "object_size_less_than": null,
+                  "prefix": "",
+                  "tag": []
+                }
+              ],
+              "id": "expire",
+              "noncurrent_version_expiration": [],
+              "noncurrent_version_transition": [],
+              "prefix": "",
+              "status": "Enabled",
+              "transition": []
+            }
+          ],
+          "timeouts": null,
+          "transition_default_minimum_object_size": "all_storage_classes_128K"
+        },
+        "after_unknown": {
+          "bucket": true,
+          "expected_bucket_owner": true,
+          "id": true,
+          "rule": [
+            {
+              "abort_incomplete_multipart_upload": [],
+              "expiration": [
+                {}
+              ],
+              "filter": [
+                {
+                  "and": [],
+                  "tag": []
+                }
+              ],
+              "noncurrent_version_expiration": [],
+              "noncurrent_version_transition": [],
+              "transition": []
+            }
+          ]
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "rule": [
+            {
+              "abort_incomplete_multipart_upload": [],
+              "expiration": [
+                {}
+              ],
+              "filter": [
+                {
+                  "and": [],
+                  "tag": []
+                }
+              ],
+              "noncurrent_version_expiration": [],
+              "noncurrent_version_transition": [],
+              "transition": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "address": "aws_s3_bucket_replication_configuration.ingest",
+      "mode": "managed",
+      "type": "aws_s3_bucket_replication_configuration",
+      "name": "ingest",
+      "provider_name": "registry.opentofu.org/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "rule": [
+            {
+              "delete_marker_replication": [],
+              "destination": [
+                {
+                  "access_control_translation": [],
+                  "account": null,
+                  "encryption_configuration": [],
+                  "metrics": [],
+                  "replication_time": [],
+                  "storage_class": null
+                }
+              ],
+              "existing_object_replication": [],
+              "filter": [],
+              "id": "dr",
+              "prefix": null,
+              "priority": null,
+              "source_selection_criteria": [],
+              "status": "Enabled"
+            }
+          ],
+          "token": null
+        },
+        "after_unknown": {
+          "bucket": true,
+          "id": true,
+          "role": true,
+          "rule": [
+            {
+              "delete_marker_replication": [],
+              "destination": [
+                {
+                  "access_control_translation": [],
+                  "bucket": true,
+                  "encryption_configuration": [],
+                  "metrics": [],
+                  "replication_time": []
+                }
+              ],
+              "existing_object_replication": [],
+              "filter": [],
+              "source_selection_criteria": []
+            }
+          ]
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "rule": [
+            {
+              "delete_marker_replication": [],
+              "destination": [
+                {
+                  "access_control_translation": [],
+                  "encryption_configuration": [],
+                  "metrics": [],
+                  "replication_time": []
+                }
+              ],
+              "existing_object_replication": [],
+              "filter": [],
+              "source_selection_criteria": []
+            }
+          ],
+          "token": true
+        }
+      }
+    },
+    {
+      "address": "aws_s3_bucket_versioning.ingest",
+      "mode": "managed",
+      "type": "aws_s3_bucket_versioning",
+      "name": "ingest",
+      "provider_name": "registry.opentofu.org/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "expected_bucket_owner": null,
+          "mfa": null,
+          "versioning_configuration": [
+            {
+              "status": "Enabled"
+            }
+          ]
+        },
+        "after_unknown": {
+          "bucket": true,
+          "id": true,
+          "versioning_configuration": [
+            {
+              "mfa_delete": true
+            }
+          ]
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "versioning_configuration": [
+            {}
+          ]
+        }
+      }
+    }
+  ],
+  "configuration": {
+    "provider_config": {
+      "aws": {
+        "name": "aws",
+        "full_name": "registry.opentofu.org/hashicorp/aws",
+        "version_constraint": "5.100.0",
+        "expressions": {
+          "access_key": {
+            "references": [
+              "local.offline.access_key",
+              "local.offline"
+            ]
+          },
+          "default_tags": [
+            {
+              "tags": {
+                "references": [
+                  "local.tags"
+                ]
+              }
+            }
+          ],
+          "region": {
+            "constant_value": "ca-central-1"
+          },
+          "secret_key": {
+            "references": [
+              "local.offline.secret_key",
+              "local.offline"
+            ]
+          },
+          "skip_credentials_validation": {
+            "constant_value": true
+          },
+          "skip_metadata_api_check": {
+            "constant_value": true
+          },
+          "skip_requesting_account_id": {
+            "constant_value": true
+          }
+        }
+      },
+      "aws.west": {
+        "name": "aws",
+        "full_name": "registry.opentofu.org/hashicorp/aws",
+        "alias": "west",
+        "version_constraint": "5.100.0",
+        "expressions": {
+          "access_key": {
+            "references": [
+              "local.offline.access_key",
+              "local.offline"
+            ]
+          },
+          "default_tags": [
+            {
+              "tags": {
+                "references": [
+                  "local.tags"
+                ]
+              }
+            }
+          ],
+          "region": {
+            "constant_value": "us-west-2"
+          },
+          "secret_key": {
+            "references": [
+              "local.offline.secret_key",
+              "local.offline"
+            ]
+          },
+          "skip_credentials_validation": {
+            "constant_value": true
+          },
+          "skip_metadata_api_check": {
+            "constant_value": true
+          },
+          "skip_requesting_account_id": {
+            "constant_value": true
+          }
+        }
+      }
+    },
+    "root_module": {
+      "resources": [
+        {
+          "address": "aws_backup_plan.daily",
+          "mode": "managed",
+          "type": "aws_backup_plan",
+          "name": "daily",
+          "provider_config_key": "aws",
+          "expressions": {
+            "name": {
+              "constant_value": "fixture-daily"
+            },
+            "rule": [
+              {
+                "copy_action": [
+                  {
+                    "destination_vault_arn": {
+                      "references": [
+                        "aws_backup_vault.dr.arn",
+                        "aws_backup_vault.dr"
+                      ]
+                    },
+                    "lifecycle": [
+                      {
+                        "delete_after": {
+                          "constant_value": 120
+                        }
+                      }
+                    ]
+                  }
+                ],
+                "lifecycle": [
+                  {
+                    "delete_after": {
+                      "constant_value": 120
+                    }
+                  }
+                ],
+                "rule_name": {
+                  "constant_value": "daily"
+                },
+                "target_vault_name": {
+                  "constant_value": "main"
+                }
+              }
+            ]
+          },
+          "schema_version": 1
+        },
+        {
+          "address": "aws_backup_vault.dr",
+          "mode": "managed",
+          "type": "aws_backup_vault",
+          "name": "dr",
+          "provider_config_key": "aws.west",
+          "expressions": {
+            "name": {
+              "constant_value": "dr"
+            }
+          },
+          "schema_version": 0
+        },
+        {
+          "address": "aws_cloudwatch_log_group.api",
+          "mode": "managed",
+          "type": "aws_cloudwatch_log_group",
+          "name": "api",
+          "provider_config_key": "aws",
+          "expressions": {
+            "name": {
+              "constant_value": "/fixture/api"
+            },
+            "retention_in_days": {
+              "constant_value": 30
+            },
+            "tags": {
+              "constant_value": {
+                "data-class": "internal"
+              }
+            }
+          },
+          "schema_version": 0
+        },
+        {
+          "address": "aws_dynamodb_table.sessions",
+          "mode": "managed",
+          "type": "aws_dynamodb_table",
+          "name": "sessions",
+          "provider_config_key": "aws",
+          "expressions": {
+            "attribute": [
+              {
+                "name": {
+                  "constant_value": "id"
+                },
+                "type": {
+                  "constant_value": "S"
+                }
+              }
+            ],
+            "billing_mode": {
+              "constant_value": "PAY_PER_REQUEST"
+            },
+            "hash_key": {
+              "constant_value": "id"
+            },
+            "name": {
+              "constant_value": "fixture-sessions"
+            },
+            "tags": {
+              "constant_value": {
+                "data-class": "restricted"
+              }
+            },
+            "ttl": [
+              {
+                "attribute_name": {
+                  "constant_value": "expires_at"
+                },
+                "enabled": {
+                  "constant_value": true
+                }
+              }
+            ]
+          },
+          "schema_version": 1
+        },
+        {
+          "address": "aws_iam_role.app",
+          "mode": "managed",
+          "type": "aws_iam_role",
+          "name": "app",
+          "provider_config_key": "aws",
+          "expressions": {
+            "assume_role_policy": {
+              "constant_value": "{}"
+            },
+            "name": {
+              "constant_value": "fixture-app"
+            },
+            "tags": {
+              "constant_value": {
+                "data-class": "internal"
+              }
+            }
+          },
+          "schema_version": 0
+        },
+        {
+          "address": "aws_rds_cluster.app",
+          "mode": "managed",
+          "type": "aws_rds_cluster",
+          "name": "app",
+          "provider_config_key": "aws",
+          "expressions": {
+            "backup_retention_period": {
+              "constant_value": 35
+            },
+            "cluster_identifier": {
+              "constant_value": "fixture-app"
+            },
+            "engine": {
+              "constant_value": "aurora-postgresql"
+            },
+            "manage_master_user_password": {
+              "constant_value": true
+            },
+            "master_username": {
+              "constant_value": "fixture"
+            },
+            "tags": {
+              "constant_value": {
+                "data-class": "confidential"
+              }
+            }
+          },
+          "schema_version": 1
+        },
+        {
+          "address": "aws_s3_bucket.ingest",
+          "mode": "managed",
+          "type": "aws_s3_bucket",
+          "name": "ingest",
+          "provider_config_key": "aws",
+          "expressions": {
+            "bucket": {
+              "constant_value": "fixture-ingest"
+            },
+            "tags": {
+              "constant_value": {
+                "data-class": "confidential"
+              }
+            }
+          },
+          "schema_version": 0
+        },
+        {
+          "address": "aws_s3_bucket.replica",
+          "mode": "managed",
+          "type": "aws_s3_bucket",
+          "name": "replica",
+          "provider_config_key": "aws.west",
+          "expressions": {
+            "bucket": {
+              "constant_value": "fixture-replica"
+            },
+            "tags": {
+              "constant_value": {
+                "data-class": "confidential"
+              }
+            }
+          },
+          "schema_version": 0
+        },
+        {
+          "address": "aws_s3_bucket_lifecycle_configuration.ingest",
+          "mode": "managed",
+          "type": "aws_s3_bucket_lifecycle_configuration",
+          "name": "ingest",
+          "provider_config_key": "aws",
+          "expressions": {
+            "bucket": {
+              "references": [
+                "aws_s3_bucket.ingest.id",
+                "aws_s3_bucket.ingest"
+              ]
+            },
+            "rule": [
+              {
+                "expiration": [
+                  {
+                    "days": {
+                      "constant_value": 90
+                    }
+                  }
+                ],
+                "filter": [
+                  {}
+                ],
+                "id": {
+                  "constant_value": "expire"
+                },
+                "noncurrent_version_expiration": [
+                  {
+                    "noncurrent_days": {
+                      "constant_value": 90
+                    }
+                  }
+                ],
+                "status": {
+                  "constant_value": "Enabled"
+                }
+              }
+            ]
+          },
+          "schema_version": 1
+        },
+        {
+          "address": "aws_s3_bucket_lifecycle_configuration.replica",
+          "mode": "managed",
+          "type": "aws_s3_bucket_lifecycle_configuration",
+          "name": "replica",
+          "provider_config_key": "aws.west",
+          "expressions": {
+            "bucket": {
+              "references": [
+                "aws_s3_bucket.replica.id",
+                "aws_s3_bucket.replica"
+              ]
+            },
+            "rule": [
+              {
+                "expiration": [
+                  {
+                    "days": {
+                      "constant_value": 90
+                    }
+                  }
+                ],
+                "filter": [
+                  {}
+                ],
+                "id": {
+                  "constant_value": "expire"
+                },
+                "status": {
+                  "constant_value": "Enabled"
+                }
+              }
+            ]
+          },
+          "schema_version": 1
+        },
+        {
+          "address": "aws_s3_bucket_replication_configuration.ingest",
+          "mode": "managed",
+          "type": "aws_s3_bucket_replication_configuration",
+          "name": "ingest",
+          "provider_config_key": "aws",
+          "expressions": {
+            "bucket": {
+              "references": [
+                "aws_s3_bucket.ingest.id",
+                "aws_s3_bucket.ingest"
+              ]
+            },
+            "role": {
+              "references": [
+                "aws_iam_role.app.arn",
+                "aws_iam_role.app"
+              ]
+            },
+            "rule": [
+              {
+                "destination": [
+                  {
+                    "bucket": {
+                      "references": [
+                        "aws_s3_bucket.replica.arn",
+                        "aws_s3_bucket.replica"
+                      ]
+                    }
+                  }
+                ],
+                "id": {
+                  "constant_value": "dr"
+                },
+                "status": {
+                  "constant_value": "Enabled"
+                }
+              }
+            ]
+          },
+          "schema_version": 0,
+          "depends_on": [
+            "aws_s3_bucket_versioning.ingest"
+          ]
+        },
+        {
+          "address": "aws_s3_bucket_versioning.ingest",
+          "mode": "managed",
+          "type": "aws_s3_bucket_versioning",
+          "name": "ingest",
+          "provider_config_key": "aws",
+          "expressions": {
+            "bucket": {
+              "references": [
+                "aws_s3_bucket.ingest.id",
+                "aws_s3_bucket.ingest"
+              ]
+            },
+            "versioning_configuration": [
+              {
+                "status": {
+                  "constant_value": "Enabled"
+                }
+              }
+            ]
+          },
+          "schema_version": 0
+        }
+      ]
+    }
+  },
+  "relevant_attributes": [
+    {
+      "resource": "aws_backup_vault.dr",
+      "attribute": [
+        "arn"
+      ]
+    },
+    {
+      "resource": "aws_iam_role.app",
+      "attribute": [
+        "arn"
+      ]
+    },
+    {
+      "resource": "aws_s3_bucket.ingest",
+      "attribute": [
+        "id"
+      ]
+    },
+    {
+      "resource": "aws_s3_bucket.replica",
+      "attribute": [
+        "arn"
+      ]
+    },
+    {
+      "resource": "aws_s3_bucket.replica",
+      "attribute": [
+        "id"
+      ]
+    }
+  ],
+  "timestamp": "2026-12-09T19:33:46Z",
+  "errored": false
+}
