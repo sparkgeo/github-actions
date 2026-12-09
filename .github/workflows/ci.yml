@@ -3140,20 +3140,17 @@ jobs:
   # composite on this repository, which carries no model: empty ML-BOM.
   model-scan:
     name: Model Scan
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
-      - name: Harden the runner (block egress)
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411  # v2.19.4
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
-          egress-policy: block
-          allowed-endpoints: >
-            github.com:443
-            pypi.org:443
-            files.pythonhosted.org:443
+          egress-policy: audit
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
 
@@ -3173,6 +3170,38 @@ jobs:
           [ "${ERRORS}" = "0" ] || exit 1
           [ "$(jq -r '.components | length' sbom/mlbom.cdx.json)" = "0" ] || { echo "::error title=model-scan::this repository's ML-BOM should be empty"; exit 1; }
           echo "models=${MODELS}"
+
+  # Dogfood model-scan.yml at the PR head on this repository (no models
+  # outside tests/).
+  model-scan-workflow:
+    name: Model Scan (workflow)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/model-scan.yml
+    with:
+      paths: .github,docs,policies
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  model-scan-workflow-verify:
+    name: Model Scan (workflow outputs)
+    needs: model-scan-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Check the workflow outputs
+        env:
+          MODELS: ${{ needs.model-scan-workflow.outputs.model-count }}
+          ERRORS: ${{ needs.model-scan-workflow.outputs.error-count }}
+        run: |
+          if [ "${MODELS}|${ERRORS}" != "0|0" ]; then
+            echo "::error title=model-scan::workflow outputs '${MODELS}|${ERRORS}' (want '0|0')"; exit 1
+          fi
 
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate

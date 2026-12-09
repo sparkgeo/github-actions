@@ -54,39 +54,56 @@ on:
       actions-ref:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the composite
-          from. Pin this to the SAME SHA you pinned model-scan.yml to, so the
-          whole workflow is immutable.
+          from. Pin this to the SAME SHA you pinned model-scan.yml to; the
+          default main floats (#282).
         default: 'main'
         type: string
+      runs-on:
+        description: 'Runner label; use ubuntu-latest without Blacksmith'
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      timeout-minutes:
+        description: 'Job timeout in minutes'
+        default: 15
+        type: number
     outputs:
       model-count:
         description: 'Model files and SavedModel directories found'
         value: ${{ jobs.scan.outputs.model-count }}
+      error-count:
+        description: 'Errors found'
+        value: ${{ jobs.scan.outputs.error-count }}
 
 # No permissions block: a reusable workflow inherits the caller job's granted
 # permissions. The caller grants `contents: read`.
 jobs:
   scan:
     name: Model scan
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
     outputs:
       model-count: ${{ steps.scan.outputs.model-count }}
+      error-count: ${{ steps.scan.outputs.error-count }}
     steps:
       - name: Checkout repository under test
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
+          dissociate: true
 
-      # Load the composite action at the caller-pinned ref into a fixed path,
-      # then invoke it locally. Keeps the action reference immutable (no mutable
-      # cross-repo @main) while honouring the repo's SHA-pin policy.
+      # Load the composite action at actions-ref into a fixed path, then
+      # invoke it locally. Immutable only when the caller pins actions-ref to
+      # a SHA; the default main floats (#282).
       - name: Checkout modelscan composite action
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           repository: sparkgeo/github-actions
           ref: ${{ inputs.actions-ref }}
           path: .sparkgeo-github-actions
           persist-credentials: false
+          dissociate: true
+          sparse-checkout: |
+            .github/actions/modelscan
 
       - id: scan
         uses: ./.sparkgeo-github-actions/.github/actions/modelscan
@@ -102,7 +119,7 @@ jobs:
 
       - name: Upload ML-BOM artefact
         if: ${{ always() && inputs.mlbom }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ${{ inputs.artifact-name }}
           path: sbom/mlbom.cdx.json
