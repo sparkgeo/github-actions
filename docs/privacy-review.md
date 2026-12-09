@@ -89,6 +89,6 @@ CODEOWNERS makes the team a requested reviewer; the gate checks that the approva
 
 ## Ruleset
 
-At Standard tier (#84) add the check `gate / Privacy review` (`<caller job id> / Privacy review`) to the branch ruleset's required status checks for the default branch, with "dismiss stale pull request approvals when new commits are pushed" on, so the gate's on-head rule and the platform agree. At Baseline the workflow runs but is not required.
+At Standard tier (#84) add the check `gate / Privacy review` (`<caller job id> / Privacy review`) to the branch ruleset's required status checks for the default branch, with "dismiss stale pull request approvals when new commits are pushed" and "require approval of the most recent reviewable push" on (so a privacy reviewer who pushed the last commit cannot approve their own change), so the gate's on-head rule and the platform agree. At Baseline the workflow runs but is not required.
 
 The job uses `cancel-in-progress`, so a review that arrives while a push run is still going cancels that run; the newer run then reports the check on the same head. If a cancelled run is ever the last one, re-run the job.
