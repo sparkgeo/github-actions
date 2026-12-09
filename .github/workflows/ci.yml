@@ -5192,6 +5192,37 @@ jobs:
       - name: Script checks
         run: tests/supplier-sbom/run.sh "${RUNNER_TEMP}/supplier-venv/bin"
 
+      # The composite's own upload step, against the stub Dependency-Track.
+      - name: Start the stub Dependency-Track
+        id: stub
+        run: |
+          mkdir -p "${RUNNER_TEMP}/stub"
+          nohup "${RUNNER_TEMP}/supplier-venv/bin/python" -I tests/supplier-sbom/stub_dtrack.py "${RUNNER_TEMP}/stub" > "${RUNNER_TEMP}/stub/port" 2>&1 &
+          for _ in $(seq 50); do [ -s "${RUNNER_TEMP}/stub/port" ] && break; sleep 0.1; done
+          echo "url=http://127.0.0.1:$(cat "${RUNNER_TEMP}/stub/port")" >> "${GITHUB_OUTPUT}"
+
+      - id: upload
+        uses: ./.github/actions/supplier-sbom
+        with:
+          supplier: acme-geo-sdk
+          version: 4.2.0
+          sbom-path: tests/supplier-sbom/fixtures/vendor.spdx.json
+          vex-path: tests/supplier-sbom/fixtures/vendor.vex.cdx.json
+          output-dir: ${{ runner.temp }}/upload
+          dtrack-url: ${{ steps.stub.outputs.url }}
+          dtrack-api-key: test-key
+
+      - name: Assert the composite upload
+        env:
+          UPLOADED: ${{ steps.upload.outputs.uploaded }}
+          SKIPPED: ${{ steps.spdx.outputs.uploaded }}
+        run: |
+          set -euo pipefail
+          [ "${UPLOADED}/${SKIPPED}" = "true/false" ] || { echo "::error title=supplier-sbom::expected uploaded true/false, got ${UPLOADED}/${SKIPPED}"; exit 1; }
+          jq -e '.body.projectName == "acme-geo-sdk" and .body.parentName == "Suppliers"' "${RUNNER_TEMP}/stub/bom.json" > /dev/null
+          jq -e '.body.vex | @base64d | fromjson | .vulnerabilities[0].analysis.state == "in_triage"' "${RUNNER_TEMP}/stub/vex.json" > /dev/null
+          [ -f "${RUNNER_TEMP}/upload/vendor.vex.cdx.json" ] || { echo "::error title=supplier-sbom::the VEX was not copied to output-dir"; exit 1; }
+
       # A stand-in for a vendor archive: a file carrying zlib 1.2.11's version
       # strings, which cve-bin-tool's zlib checker recognises.
       - name: Build the fixture archive
@@ -5244,8 +5275,12 @@ jobs:
         with:
           egress-policy: audit
 
-      - name: Workflow output is set
+      - name: Workflow outputs are set
         env:
           COUNT: ${{ needs.supplier-sbom-workflow.outputs.component-count }}
+          UNIDENTIFIED: ${{ needs.supplier-sbom-workflow.outputs.unidentified-count }}
+          UPLOADED: ${{ needs.supplier-sbom-workflow.outputs.uploaded }}
+        # No DTRACK_URL or key in this repository, so the upload job does nothing.
         run: |
-          [ "${COUNT}" = "3" ] || { echo "::error title=supplier-sbom::expected 3 components from the SPDX fixture through the workflow, got '${COUNT}'"; exit 1; }
+          [ "${COUNT}/${UNIDENTIFIED}/${UPLOADED}" = "3/1/false" ] \
+            || { echo "::error title=supplier-sbom::expected 3/1/false (components/unidentified/uploaded) through the workflow, got '${COUNT}/${UNIDENTIFIED}/${UPLOADED}'"; exit 1; }
