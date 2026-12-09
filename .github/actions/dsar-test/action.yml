@@ -44,6 +44,23 @@ outputs:
 runs:
   using: "composite"
   steps:
+    # A venv outside the checkout, from hash-locked requirements, so nothing in
+    # the repository under test can shadow the harness's imports.
+    - id: env
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      run: |
+        set -euo pipefail
+        ENV="${RUNNER_TEMP}/dsar-env"
+        REQ="${GITHUB_ACTION_PATH}/requirements.txt"
+        if ! cmp -s "${REQ}" "${ENV}/requirements.txt"; then
+          rm -rf "${ENV:?}"
+          python3 -I -m venv "${ENV}"
+          "${ENV}/bin/python" -I -m pip install --quiet --disable-pip-version-check --retries 5 --timeout 30 --require-hashes --no-deps -r "${REQ}"
+          cp "${REQ}" "${ENV}/requirements.txt"
+        fi
+        echo "python=${ENV}/bin/python" >> "${GITHUB_OUTPUT}"
+
     - id: harness
       shell: bash
       env:
@@ -54,9 +71,10 @@ runs:
         ERASE: ${{ inputs.erase-command }}
         OUT: ${{ inputs.output-dir }}
         PSQL: ${{ inputs.psql }}
+        PY: ${{ steps.env.outputs.python }}
       run: |
         set -euo pipefail
         : "${DATABASE_URL:?set DATABASE_URL on the job}"
         ARGS=(--ropa "${ROPA}" --activities "${ACTIVITIES}" --seed "${SEED}" --export "${EXPORT}" --erase "${ERASE}" --out "${OUT}")
         if [ -n "${PSQL}" ]; then ARGS+=(--psql "${PSQL}"); fi
-        python3 -I "${GITHUB_ACTION_PATH}/harness.py" "${ARGS[@]}"
+        "${PY}" -I "${GITHUB_ACTION_PATH}/harness.py" "${ARGS[@]}"

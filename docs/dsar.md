@@ -1,6 +1,6 @@
 # DSAR export and erasure: the test harness
 
-SecOps plan Step 36 Standard (issue #122): "DSAR runbook with per-store export and erasure scripts tested annually". `dsar-test.yml` runs the repository's scripts monthly against a synthetic subject in a fresh database and keeps the export bundle and the assertion log for 400 days, so "tested annually" is a dated green check rather than a calendar reminder. The repository owns the scripts and the schema; this repository owns the database, the subject and the assertions.
+SecOps plan Step 36 Standard (issue #122): "DSAR runbook with per-store export and erasure scripts tested annually". `dsar-test.yml`, called from a monthly schedule in the repository (below), runs the repository's scripts against a synthetic subject in a fresh database and keeps the export bundle and the assertion log for 400 days, so "tested annually" is a dated green check rather than a calendar reminder. The repository owns the scripts and the schema; this repository owns the database, the subject and the assertions.
 
 ## Contract for the consuming repository
 
@@ -8,7 +8,7 @@ SecOps plan Step 36 Standard (issue #122): "DSAR runbook with per-store export a
 |---|---|---|
 | `scripts/dsar/export.sh <subject-id>` | repository | writes everything held about the subject to `$DSAR_OUT` (JSON or CSV, one file per table); the bundle is what a data subject receives under Art. 15 and 20 |
 | `scripts/dsar/erase.sh <subject-id>` | repository | deletes or anonymises every row about the subject (Art. 17); rows that must stay (audit, legal obligation) keep no identifier or personal value |
-| `ropa.yml` → `subject_keys` | repository (#119) | per activity, the tables and columns that reference the subject, with `erase: delete` (rows go) or `erase: anonymise` (rows stay, identifier and personal values gone) |
+| `ropa.yml` → `subject_keys` | repository (#119) | per activity, the tables and columns that reference the subject, with `erase: delete` (rows go) or `erase: anonymise` (rows stay, identifier and personal values gone). Flow or block YAML; `table` may be `schema.table`. Names are SQL identifiers taken as written and quoted, so case counts (`User` is not `user`). An entry without a table, a column or a valid `erase` is a failed assertion. |
 | `migrate-command` | workflow input | applies the schema to the empty service database (`DATABASE_URL` is set) |
 | `seed-command` | workflow input | inserts one subject from `SUBJECT_ID`, `SUBJECT_EMAIL`, `SUBJECT_NAME`, `SUBJECT_PHONE`, `SUBJECT_TRAIL` (a JSON array of `[lon, lat, iso-time]`) |
 
@@ -16,12 +16,14 @@ Worked example for a small PostGIS schema: [`examples/dsar/`](examples/dsar) (`s
 
 ## What the harness asserts
 
-1. `ropa.yml` declares `subject_keys` for the tested activities.
+1. `ropa.yml` declares `subject_keys` for the tested activities, every entry is usable, and every activity named in `activities` exists.
 2. Seeding the subject and a bystander succeeds; every `subject_keys` table references the subject before export.
 3. The export bundle is not empty and contains the subject's id, email, name, phone and every trail point; it contains none of the bystander's id, email or name.
-4. After erasure, no row in a `delete` table references the subject; no row in an `anonymise` table carries the identifier; no text column of any `subject_keys` table still holds the subject's email, name or phone; the bystander's data survived; every single-column foreign key in `public` still holds (no orphan rows).
+4. After erasure, no row in a `delete` table references the subject; no row in an `anonymise` table carries the identifier, and the `anonymise` table kept all its rows; no column of any `subject_keys` table still holds the subject's email, name or phone (case-insensitive substring of the whole row); the bystander has the same number of rows in every `subject_keys` column as before; every single-column foreign key in `public` still holds (no orphan rows).
 
-Each assertion is a line in `dsar-log.md`; the log, `subject.json` and the export bundle are the `dsar-evidence-<run id>` artefact.
+Only the tables in `subject_keys` are checked: a table that references the subject but is not listed is not. Each seed, export and erase command has 600 seconds, each query 120; a timeout is a failed assertion, so the log and the issue still appear. The foreign-key check catches orphans that PostgreSQL itself lets through: `NOT VALID` constraints and erase scripts that disable triggers (`session_replication_role = replica`).
+
+Each assertion is a line in `dsar-log.md`; the log, `subject.json` and the export bundle are the `dsar-evidence-<run id>-<attempt>` artefact.
 
 ## Running it monthly
 
@@ -47,7 +49,9 @@ jobs:
       seed-command: scripts/dsar/seed.sh
 ```
 
-A scheduled failure opens (or comments on) one issue labelled `dsar-failure` with the failed assertions and the run link; close it when the rerun is green. The 30-day statutory clock on a real request does not wait for the fix.
+A scheduled failure, in the harness or before it (inputs, the database, `migrate-command`), opens (or comments on) one issue labelled `dsar-failure` with the failed assertions and the run link; close it when the rerun is green. The 30-day statutory clock on a real request does not wait for the fix.
+
+Add `subject_keys` to `ropa.yml` only once `ropa-check.yml` is pinned to a commit that has this field in the schema; an older schema rejects it as an unknown field.
 
 ## The 30-day checklist (what this harness does not do)
 

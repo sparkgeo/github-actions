@@ -3987,8 +3987,10 @@ jobs:
       - name: The workflow passed every assertion
         env:
           FAILED: ${{ needs.dsar-test-workflow.outputs.failed }}
+          ASSERTIONS: ${{ needs.dsar-test-workflow.outputs.assertions }}
         run: |
           [ "${FAILED}" = "0" ] || { echo "::error title=dsar::expected 0 failed assertions from the workflow, got '${FAILED}'"; exit 1; }
+          [ "${ASSERTIONS:-0}" -ge 20 ] 2>/dev/null || { echo "::error title=dsar::expected at least 20 assertions from the workflow, got '${ASSERTIONS}'"; exit 1; }
 
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate

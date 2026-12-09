@@ -12,7 +12,8 @@ name: DSAR Test
 # Caller permissions: contents: read, plus issues: write for open-issue.
 # Deliberately does NOT use step-security/harden-runner: this workflow runs in
 # the caller's context and may be consumed by private repos where third-party
-# CI telemetry is not acceptable. Egress: github.com and Docker Hub (the
+# CI telemetry is not acceptable. Egress: github.com, pypi.org and
+# files.pythonhosted.org (PyYAML, hash-locked), and Docker Hub (the
 # database image).
 
 on:
@@ -69,6 +70,9 @@ on:
       failed:
         description: 'Assertions failed'
         value: ${{ jobs.dsar.outputs.failed }}
+      assertions:
+        description: 'Assertions run'
+        value: ${{ jobs.dsar.outputs.assertions }}
 
 # No permissions block: a reusable workflow inherits the caller job's granted
 # permissions.
@@ -79,23 +83,35 @@ jobs:
     timeout-minutes: ${{ inputs.timeout-minutes }}
     outputs:
       failed: ${{ steps.harness.outputs.failed }}
+      assertions: ${{ steps.harness.outputs.assertions }}
     services:
       db:
         # Pinned by digest: postgis/postgis 16-3.5 or postgres 16.
-        image: ${{ inputs.database == 'postgis' && 'postgis/postgis@sha256:94146ac37bc61e2322f88016056c5920729cb8c64c8542ed590af8fc2abdac07' || 'postgres@sha256:ca0bd484cb98bf4b24eb1010e73fb3fcbd6714d240fbc1a10eea5b7dbecb641d' }}
+        image: ${{ inputs.database == 'postgis' && 'postgis/postgis@sha256:94146ac37bc61e2322f88016056c5920729cb8c64c8542ed590af8fc2abdac07' || 'postgres@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a' }}
         env:
           POSTGRES_PASSWORD: dsar
           POSTGRES_DB: dsar
         ports:
-          - 5432:5432
+          - 127.0.0.1:5432:5432
+        # Over TCP: the image's init server listens on the socket only, so a
+        # socket check can pass before the final server is up.
         options: >-
-          --health-cmd "pg_isready -U postgres"
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d dsar"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
     env:
       DATABASE_URL: postgresql://postgres:dsar@127.0.0.1:5432/dsar
     steps:
+      - name: Check inputs
+        env:
+          DATABASE: ${{ inputs.database }}
+        run: |
+          case "${DATABASE}" in
+            postgis|postgres) ;;
+            *) echo "::error title=dsar::database must be postgis or postgres, got '${DATABASE}'"; exit 1 ;;
+          esac
+
       - name: Checkout repository under test
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
@@ -136,13 +152,13 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dsar-evidence-${{ github.run_id }}
+          name: dsar-evidence-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/dsar-evidence/
           retention-days: 400
           if-no-files-found: warn
 
       - name: Open or update the failure issue
-        if: ${{ always() && inputs.open-issue && steps.harness.outcome == 'failure' && github.event_name == 'schedule' }}
+        if: ${{ always() && inputs.open-issue && github.event_name == 'schedule' && (failure() || steps.harness.outcome == 'failure') }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -152,7 +168,7 @@ jobs:
           set -euo pipefail
           gh label create dsar-failure --description "The scheduled DSAR export/erasure test failed" --color B60205 --force > /dev/null
           TITLE="DSAR test failed: export or erasure script no longer passes"
-          { echo "The scheduled DSAR harness failed: ${RUN_URL}"; echo; [ -f "${LOG}" ] && grep '^- FAIL' "${LOG}"; echo; echo "Fix the script, rerun the workflow, and close this when green. The 30-day clock for a real request does not pause (docs/dsar.md)."; } > "${RUNNER_TEMP}/issue.md"
+          { echo "The scheduled DSAR harness failed: ${RUN_URL}"; echo; if [ -f "${LOG}" ]; then grep '^- FAIL' "${LOG}" || true; else echo "The run failed before the harness (inputs, checkout, the database or migrate-command); see the run log."; fi; echo; echo "Fix the script, rerun the workflow, and close this when green. The 30-day clock for a real request does not pause (docs/dsar.md)."; } > "${RUNNER_TEMP}/issue.md"
           ID="$(gh issue list --label dsar-failure --state open --json number,title | jq -r --arg t "${TITLE}" '.[] | select(.title == $t) | .number' | head -1)"
           if [ -n "${ID}" ]; then
             gh issue comment "${ID}" --body-file "${RUNNER_TEMP}/issue.md"
