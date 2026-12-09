@@ -67,7 +67,7 @@ Renovate's cooldown applies to the PRs it opens. Lock-file maintenance, pins and
 | uv | `exclude-newer` under `[tool.uv]` in `pyproject.toml` (duration or RFC 3339 timestamp) | `exclude-newer = "5 days"` |
 | Dependabot (`github-actions`) | `cooldown.default-days` in `.github/dependabot.yml` | `default-days: 7` in this organisation (#87), inside the 3-to-7-day range |
 
-Each has an exclusion list for a security fix that must land early (`minimumReleaseAgeExclude`, `min-release-age-exclude`, `exclude-newer-package`); use it per package and say why in the commit.
+Each has an exclusion list for a security fix that must land early (`minimumReleaseAgeExclude`; npm 12's `min-release-age-exclude`, while on npm 11 a run with `--min-release-age=0` is the way round; `exclude-newer-package = { name = false }`); use it per package and say why in the commit.
 
 ## Running the central runner
 
