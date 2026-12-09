@@ -7,44 +7,74 @@ name: Anonymise Fixtures
 # a geohash cell), dumps the result, scans the dump with presidio with the
 # structured entities blocking, and publishes the artefact only when the scan
 # is clean. The job runs in a protected environment (required reviewers, #35)
-# because the input is production data; the output artefact is the only thing
-# that leaves. Nothing is sent anywhere.
+# because the input is production data; a preflight job refuses to start when
+# that environment has no required reviewers. The source dump artefact is
+# deleted when the job ends; the anonymised artefact is the only output.
 #
-# Caller permissions: contents: read, actions: read (source artefact).
+# Caller permissions: contents: read, actions: write (read the environment's
+# protection rules, delete the source artefact).
 # Deliberately does NOT use step-security/harden-runner: this workflow runs in
 # the caller's context and may be consumed by private repos where third-party
 # CI telemetry is not acceptable. Egress: github.com, registry.gitlab.com (the
-# image), apt.postgresql.org (PostGIS package), PyPI (presidio).
+# image), apt.postgresql.org (PostGIS package, before the dump is mounted),
+# PyPI and GitHub release assets (presidio and its spaCy model). The anonymizer
+# container is taken off the network before the dump is restored.
 
 on:
   workflow_call:
     inputs:
       source-dump-artifact:
-        description: 'Artefact containing a schema-plus-data dump produced in a trusted environment (plain SQL or pg_dump custom format; the first .sql or .dump file is used)'
+        description: >-
+          Artefact of this run holding a schema-plus-data dump produced in a
+          trusted environment (plain SQL or pg_dump custom format). Upload it
+          with retention-days: 1; this workflow deletes it when it ends.
         required: true
+        type: string
+      dump-file:
+        description: 'File name inside the artefact; empty requires exactly one .sql, .dump or .pgdump file'
+        default: ''
         type: string
       masking-rules:
         description: 'SQL file with anon SECURITY LABEL rules'
         default: 'db/anon-rules.sql'
         type: string
       geohash-precision:
-        description: 'Precision for truncating point geometries (5 is about 5 km)'
+        description: 'Geohash characters for truncating point geometries, 1-12 (5 is about 4.9 km)'
         default: 5
         type: number
+      fail-on-unlabelled:
+        description: "Stop before the dump when a text, JSON, array, date or time, or geometry column has no anon label (label kept columns 'NOT MASKED')"
+        default: true
+        type: boolean
       output-artifact:
         description: 'Artefact name for the anonymised dump'
         default: 'fixtures-anonymised'
         type: string
+      retention-days:
+        description: 'Retention of the anonymised artefact'
+        default: 7
+        type: number
+      delete-source-artifact:
+        description: 'Delete the source dump artefact when the job ends (re-running the job then needs the producing job re-run)'
+        default: true
+        type: boolean
       environment:
-        description: 'Deployment environment whose required reviewers gate the run'
+        description: 'Deployment environment whose required reviewers gate the run; the preflight job fails when it has none'
         default: 'anonymise'
         type: string
+      require-reviewers:
+        description: >-
+          Refuse to run unless the environment has required reviewers. Set
+          false only where the plan has no environment reviewers for private
+          repositories, and gate the run another way.
+        default: true
+        type: boolean
       allowlist-path:
-        description: 'presidio allowlist for the dump; empty uses the bundled docs/examples/anon-allowlist.yml'
+        description: 'presidio allowlist for the dump; empty uses policies/pii/anon-allowlist.yml'
         default: ''
         type: string
       postgis-package:
-        description: 'PGDG apt package adding PostGIS to the anonymizer image (match its PostgreSQL major)'
+        description: 'PGDG apt package adding PostGIS to the anonymizer image (match its PostgreSQL major; package=version pins it)'
         default: 'postgresql-18-postgis-3'
         type: string
       runs-on:
@@ -60,31 +90,67 @@ on:
         type: number
       actions-ref:
         description: >-
-          Ref or commit SHA of sparkgeo/github-actions to load the composites
-          from. Pin this to the SAME SHA you pinned anonymise-fixtures.yml to,
-          so the whole workflow is immutable.
-        default: 'main'
+          Commit SHA of sparkgeo/github-actions to load the composites from:
+          the SAME SHA you pinned anonymise-fixtures.yml to. Required, and
+          refused unless it is a 40-character SHA, because this code reads
+          production data.
+        required: true
         type: string
 
-# No permissions block: a reusable workflow inherits the caller job's granted
-# permissions.
 jobs:
+  preflight:
+    name: Check the environment gate
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: Not a pull request; actions-ref is a commit SHA; the environment has required reviewers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+          REQUIRE_REVIEWERS: ${{ inputs.require-reviewers }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          # The caller's rules file runs as superuser next to the production
+          # data: never from a pull request's head.
+          [[ "${EVENT}" != pull_request* ]] || { echo "::error title=anonymise::refusing to run on ${EVENT}; call this from workflow_dispatch, schedule or push"; exit 1; }
+          [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error title=anonymise::actions-ref must be a 40-character commit SHA, got '${ACTIONS_REF}'"; exit 1; }
+          # A missing environment is created on first use with no protection:
+          # refuse rather than run production data ungated.
+          if ! rules="$(gh api "repos/${REPO}/environments/${ENVIRONMENT}" --jq '[.protection_rules[]?.type] | join(",")' 2>/dev/null)"; then
+            echo "::error title=anonymise::environment '${ENVIRONMENT}' does not exist or cannot be read (grant actions: read); create it with required reviewers first"
+            exit 1
+          fi
+          if [ "${REQUIRE_REVIEWERS}" != "true" ]; then
+            echo "::warning title=anonymise::require-reviewers is false: environment '${ENVIRONMENT}' (${rules:-no rules}) is not checked for reviewers"
+            exit 0
+          fi
+          [[ ",${rules}," == *",required_reviewers,"* ]] || { echo "::error title=anonymise::environment '${ENVIRONMENT}' has no required reviewers (rules: ${rules:-none})"; exit 1; }
+          echo "environment '${ENVIRONMENT}': ${rules}"
+
   anonymise:
     name: Anonymise fixtures
+    needs: preflight
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      actions: write  # delete the source dump artefact
     steps:
       - name: Checkout repository under test
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
 
-      # Load the composite actions at the caller-pinned ref into a fixed path,
-      # then invoke them locally. Keeps the action reference immutable (no
-      # mutable cross-repo @main) while honouring the repo's SHA-pin policy.
+      # Load the composite actions at the caller's actions-ref (a commit SHA,
+      # checked by preflight) into a fixed path, then invoke them locally.
       - name: Checkout sparkgeo composite actions
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           repository: sparkgeo/github-actions
           ref: ${{ inputs.actions-ref }}
@@ -101,10 +167,17 @@ jobs:
         id: dump
         env:
           SRC: ${{ runner.temp }}/source
+          DUMP_FILE: ${{ inputs.dump-file }}
         run: |
           set -euo pipefail
-          FILE="$(find "${SRC}" -type f \( -name '*.sql' -o -name '*.dump' -o -name '*.pgdump' \) | head -1)"
-          [ -n "${FILE}" ] || { echo "::error title=anonymise::no .sql or .dump file in the artefact"; exit 1; }
+          if [ -n "${DUMP_FILE}" ]; then
+            FILE="${SRC}/${DUMP_FILE}"
+            [ -f "${FILE}" ] || { echo "::error title=anonymise::${DUMP_FILE} is not in the artefact"; exit 1; }
+          else
+            mapfile -t found < <(find "${SRC}" -type f \( -name '*.sql' -o -name '*.dump' -o -name '*.pgdump' \) | sort)
+            [ "${#found[@]}" -eq 1 ] || { echo "::error title=anonymise::expected one .sql, .dump or .pgdump file in the artefact, found ${#found[@]}; set dump-file"; exit 1; }
+            FILE="${found[0]}"
+          fi
           echo "path=${FILE}" >> "${GITHUB_OUTPUT}"
 
       - id: anonymise
@@ -113,31 +186,58 @@ jobs:
           dump-path: ${{ steps.dump.outputs.path }}
           masking-rules: ${{ inputs.masking-rules }}
           geohash-precision: ${{ inputs.geohash-precision }}
+          fail-on-unlabelled: ${{ inputs.fail-on-unlabelled }}
           output-dir: ${{ runner.temp }}/anonymised
           postgis-package: ${{ inputs.postgis-package }}
 
-      # The independent check: presidio over the dump, structured entities and
-      # contact details blocking. A finding stops the publish.
+      # The independent check: presidio over the dump, in chunks under its
+      # per-file limit, with structured entities and contact details blocking.
+      # A finding, or any chunk left unscanned, stops the publish.
       - name: List the dump for the scan
         env:
           OUT: ${{ runner.temp }}/anonymised
-        run: printf '%s\n' "${OUT}/anonymised.sql" > "${OUT}/files.txt"
+        run: bash .sparkgeo-github-actions/.github/actions/anonymise/scan-list.sh "${OUT}/anonymised.sql" "${OUT}/scan"
 
       - id: verify
         uses: ./.sparkgeo-github-actions/.github/actions/presidio
         with:
-          files-list: ${{ runner.temp }}/anonymised/files.txt
+          files-list: ${{ runner.temp }}/anonymised/scan/files.txt
           include-globs: '**/*.sql'
           entities: CREDIT_CARD,US_SSN,CA_SIN,IBAN_CODE,EMAIL_ADDRESS,PHONE_NUMBER,IP_ADDRESS
           block-entities: CREDIT_CARD,US_SSN,CA_SIN,IBAN_CODE,EMAIL_ADDRESS,PHONE_NUMBER
-          allowlist-path: ${{ inputs.allowlist-path != '' && inputs.allowlist-path || '.sparkgeo-github-actions/docs/examples/anon-allowlist.yml' }}
+          allowlist-path: ${{ inputs.allowlist-path != '' && inputs.allowlist-path || '.sparkgeo-github-actions/policies/pii/anon-allowlist.yml' }}
           sarif-path: ${{ runner.temp }}/anonymised/verify.sarif
 
+      - name: Every chunk was scanned
+        env:
+          FILES: ${{ steps.verify.outputs.file-count }}
+          LIST: ${{ runner.temp }}/anonymised/scan/files.txt
+        run: |
+          set -euo pipefail
+          want="$(wc -l < "${LIST}")"
+          [ "${FILES}" = "${want}" ] || { echo "::error title=anonymise::presidio scanned ${FILES:-0} of ${want} chunk(s); an allowlisted or skipped chunk is not verified"; exit 1; }
+
       - name: Publish the anonymised fixtures
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ${{ inputs.output-artifact }}
           path: |
             ${{ runner.temp }}/anonymised/anonymised.sql
             ${{ runner.temp }}/anonymised/masking.json
           if-no-files-found: error
+          retention-days: ${{ inputs.retention-days }}
+
+      - name: Delete the source dump artefact
+        if: always() && inputs.delete-source-artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          NAME: ${{ inputs.source-dump-artifact }}
+        run: |
+          set -euo pipefail
+          ids="$(gh api "repos/${REPO}/actions/runs/${RUN_ID}/artifacts?name=${NAME}" --jq '.artifacts[].id')"
+          for id in ${ids}; do
+            gh api -X DELETE "repos/${REPO}/actions/artifacts/${id}"
+            echo "deleted source artefact ${NAME} (${id})"
+          done
