@@ -3997,12 +3997,13 @@ jobs:
   # passing plan and on the CDK fixture, both clean.
   retention:
     name: Retention Check
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
       - name: Harden the runner (block egress)
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411  # v2.19.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -4010,7 +4011,7 @@ jobs:
             pypi.org:443
             files.pythonhosted.org:443
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
 
@@ -4042,6 +4043,35 @@ jobs:
           STORES: ${{ steps.tofu.outputs.store-count }}
         run: |
           { [ "${TOFU}" = "0" ] && [ "${CDK}" = "0" ] && [ "${STORES}" = "5" ]; } || { echo "::error title=retention::expected clean fixtures with 5 stores; got tofu=${TOFU} cdk=${CDK} stores=${STORES}"; exit 1; }
+
+  # Dogfood the reusable workflow on the passing plan, gating on every
+  # finding, without a comment; the verify job checks the outputs.
+  retention-workflow:
+    name: Retention Check (workflow)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/retention-check.yml
+    with:
+      retention-path: tests/retention-check/fixtures/retention.yml
+      plan-json: tests/retention-check/fixtures/tofu/plan-pass.json
+      fail-on: all
+      comment: false
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  retention-workflow-verify:
+    name: Retention Check (workflow) verify
+    needs: retention-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: The workflow passed the clean plan
+        env:
+          STORES: ${{ needs.retention-workflow.outputs.store-count }}
+          FINDINGS: ${{ needs.retention-workflow.outputs.finding-count }}
+          ERRORS: ${{ needs.retention-workflow.outputs.error-count }}
+        run: |
+          [ "${STORES}/${FINDINGS}/${ERRORS}" = "5/0/0" ] || { echo "::error title=retention::expected 5 stores, 0 findings, 0 errors from the workflow, got '${STORES}/${FINDINGS}/${ERRORS}'"; exit 1; }
 
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate

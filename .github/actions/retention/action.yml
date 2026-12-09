@@ -50,14 +50,21 @@ outputs:
 runs:
   using: "composite"
   steps:
-    # A virtualenv because the runner's python3 has no YAML parser; PyPI is
-    # the only egress.
+    # A virtualenv outside the checkout, from hash-locked requirements, because
+    # the runner's python3 has no YAML parser; PyPI is the only egress.
     - id: env
       shell: bash
+      working-directory: ${{ runner.temp }}
       run: |
         set -euo pipefail
         ENV="${RUNNER_TEMP}/retention-env"
-        [ -x "${ENV}/bin/python" ] || { python3 -m venv "${ENV}"; "${ENV}/bin/python" -m pip install --quiet --disable-pip-version-check "pyyaml==6.0.3"; }
+        REQ="${GITHUB_ACTION_PATH}/requirements.txt"
+        if ! cmp -s "${REQ}" "${ENV}/requirements.txt"; then
+          rm -rf "${ENV:?}"
+          python3 -I -m venv "${ENV}"
+          "${ENV}/bin/python" -I -m pip install --quiet --disable-pip-version-check --retries 5 --timeout 30 --require-hashes --no-deps -r "${REQ}"
+          cp "${REQ}" "${ENV}/requirements.txt"
+        fi
         echo "python=${ENV}/bin/python" >> "${GITHUB_OUTPUT}"
 
     - id: check
@@ -80,10 +87,10 @@ runs:
         elif [ -n "${TEMPLATE}" ]; then
           ARGS+=(--template "${TEMPLATE}")
           M="${MANIFEST:-$(dirname "${TEMPLATE}")/manifest.json}"
-          [ -f "${M}" ] && ARGS+=(--manifest "${M}")
+          if [ -f "${M}" ]; then ARGS+=(--manifest "${M}"); fi
         else
           echo "::error title=retention::give plan-json or template"; exit 1
         fi
-        [ -n "${REGION}" ] && ARGS+=(--region "${REGION}")
-        [ -n "${COMMENT}" ] && ARGS+=(--comment "${COMMENT}")
+        if [ -n "${REGION}" ]; then ARGS+=(--region "${REGION}"); fi
+        if [ -n "${COMMENT}" ]; then ARGS+=(--comment "${COMMENT}"); fi
         "${PY}" -I "${GITHUB_ACTION_PATH}/check.py" "${ARGS[@]}"

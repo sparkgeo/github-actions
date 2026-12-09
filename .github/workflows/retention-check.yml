@@ -46,14 +46,29 @@ on:
         description: 'Post or update the PR comment'
         default: true
         type: boolean
+      runs-on:
+        description: 'Runner label; use ubuntu-latest in a repo without the Blacksmith app'
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      timeout-minutes:
+        description: 'Job timeout (plan-command runs inside it)'
+        default: 20
+        type: number
       actions-ref:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the composite
-          from. Pin this to the SAME SHA you pinned retention-check.yml to, so
-          the whole workflow is immutable.
+          from. Pin this to the SAME SHA you pinned retention-check.yml to.
+          The default floats (#282), so the job warns when this is not a
+          commit SHA.
         default: 'main'
         type: string
     outputs:
+      store-count:
+        description: 'Stores declared in retention.yml'
+        value: ${{ jobs.retention.outputs.store-count }}
+      finding-count:
+        description: 'Findings of every kind'
+        value: ${{ jobs.retention.outputs.finding-count }}
       error-count:
         description: 'Findings that fail at the chosen level'
         value: ${{ jobs.retention.outputs.error-count }}
@@ -63,14 +78,23 @@ on:
 jobs:
   retention:
     name: Retention check
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    # A newer push cancels the older check, so an older run cannot overwrite
+    # the comment after a newer one.
+    concurrency:
+      group: retention-check-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
     outputs:
+      store-count: ${{ steps.check.outputs.store-count }}
+      finding-count: ${{ steps.check.outputs.finding-count }}
       error-count: ${{ steps.check.outputs.error-count }}
     steps:
       - name: Checkout repository under test
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
+          dissociate: true  # the composite checkout below shares the Blacksmith git mirror
 
       - name: Produce the plan or template
         if: ${{ inputs.plan-command != '' }}
@@ -79,15 +103,17 @@ jobs:
           PLAN_COMMAND: ${{ inputs.plan-command }}
         run: bash -euo pipefail -c "${PLAN_COMMAND}"
 
-      # Load the composite action at the caller-pinned ref into a fixed path,
-      # then invoke it locally. Keeps the action reference immutable (no mutable
-      # cross-repo @main) while honouring the repo's SHA-pin policy.
+      # Load the composite action at the caller's actions-ref into a fixed
+      # path, then invoke it locally. Immutable only when actions-ref is a
+      # commit SHA (the Outcome step warns otherwise).
       - name: Checkout retention composite action
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           repository: sparkgeo/github-actions
           ref: ${{ inputs.actions-ref }}
           path: .sparkgeo-github-actions
+          sparse-checkout: |
+            .github/actions/retention
           persist-credentials: false
 
       - id: check
@@ -102,8 +128,10 @@ jobs:
           comment-path: ${{ runner.temp }}/retention-comment.md
           output-path: ${{ runner.temp }}/retention-report.json
 
+      # Fork and Dependabot PRs get a read-only token: skip, as the sibling
+      # workflows do. Only a comment by github-actions[bot] is ours to edit.
       - name: Post or update the PR comment
-        if: ${{ always() && inputs.comment && github.event_name == 'pull_request' }}
+        if: ${{ always() && inputs.comment && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -112,11 +140,14 @@ jobs:
         run: |
           set -euo pipefail
           [ -s "${BODY_FILE}" ] || exit 0
-          ID="$(gh api "repos/${GH_REPO}/issues/${PR}/comments?per_page=100" --jq '[.[] | select(.body | startswith("<!-- retention-check -->"))] | first | .id // empty')"
+          ID="$(gh api --paginate "repos/${GH_REPO}/issues/${PR}/comments?per_page=100" \
+            | jq -r '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- retention-check -->"))) | .id' | head -n 1)"
           if [ -n "${ID}" ]; then
-            gh api -X PATCH "repos/${GH_REPO}/issues/comments/${ID}" -F body=@"${BODY_FILE}" > /dev/null
+            gh api -X PATCH "repos/${GH_REPO}/issues/comments/${ID}" -F body=@"${BODY_FILE}" > /dev/null \
+              || echo "::warning title=retention::could not update the PR comment (needs pull-requests: write)"
           else
-            gh pr comment "${PR}" --body-file "${BODY_FILE}"
+            gh pr comment "${PR}" --body-file "${BODY_FILE}" \
+              || echo "::warning title=retention::could not post the PR comment (needs pull-requests: write)"
           fi
 
       - name: Outcome
@@ -124,5 +155,16 @@ jobs:
         env:
           OUTCOME: ${{ steps.check.outcome }}
           ERRORS: ${{ steps.check.outputs.error-count }}
+          ACTIONS_REF: ${{ inputs.actions-ref }}
         run: |
-          [ "${OUTCOME}" != "failure" ] || { echo "::error title=retention::${ERRORS:-?} failing finding(s); see the summary"; exit 1; }
+          if ! [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning title=retention::actions-ref ${ACTIONS_REF} is not a commit SHA, so the check code can change under this pin; set it to the SHA retention-check.yml is pinned to"
+          fi
+          if [ "${OUTCOME}" = "failure" ]; then
+            if [ -n "${ERRORS}" ]; then
+              echo "::error title=retention::${ERRORS} failing finding(s); see the summary"
+            else
+              echo "::error title=retention::the check failed before it reported (bad input path or plan); see the check step log"
+            fi
+            exit 1
+          fi

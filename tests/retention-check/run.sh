@@ -14,8 +14,8 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "${TMP:?}"' EXIT
 
 if [ -z "${RETENTION_PYTHON:-}" ]; then
-  python3 -m venv "${TMP}/env"
-  "${TMP}/env/bin/python" -m pip install --quiet --disable-pip-version-check "pyyaml==6.0.3"
+  python3 -I -m venv "${TMP}/env"
+  "${TMP}/env/bin/python" -I -m pip install --quiet --disable-pip-version-check --require-hashes --no-deps -r "${HERE}/../../.github/actions/retention/requirements.txt"
   RETENTION_PYTHON="${TMP}/env/bin/python"
 fi
 
@@ -39,7 +39,7 @@ run pass --retention "${FIX}/retention.yml" --plan-json "${FIX}/tofu/plan-pass.j
 grep -q "^## Retention check: 5 store(s) declared, 5 row(s), 0 finding(s), 0 failing (fail-on: mismatch)" "${TMP}/pass.summary" || fail "summary: $(head -1 "${TMP}/pass.summary")"
 # shellcheck disable=SC2016  # the backticks are literal markdown, not command substitutions
 grep -q '^| `aws_s3_bucket.ingest` | 90d | lifecycle | 90 | ok |' "${TMP}/pass.summary" || fail "row: $(grep ingest "${TMP}/pass.summary" | head -1)"
-head -1 "${TMP}/pass.md" | grep -q '^<!-- retention-check -->$' || fail "comment marker"
+[ "$(head -n 1 "${TMP}/pass.md")" = "<!-- retention-check -->" ] || fail "comment marker"
 
 echo "== failing plan: lifecycle 365, log group never expires, RDS 7, TTL off, backup 400d and copied to eu-west-1, an unlisted restricted bucket in us-east-1"
 run fail --retention "${FIX}/retention.yml" --plan-json "${FIX}/tofu/plan-fail.json"
