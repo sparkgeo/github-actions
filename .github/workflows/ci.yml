@@ -3992,6 +3992,129 @@ jobs:
           [ "${FAILED}" = "0" ] || { echo "::error title=dsar::expected 0 failed assertions from the workflow, got '${FAILED}'"; exit 1; }
           [ "${ASSERTIONS:-0}" -ge 20 ] 2>/dev/null || { echo "::error title=dsar::expected at least 20 assertions from the workflow, got '${ASSERTIONS}'"; exit 1; }
 
+  # Retention check (#120): check.py against the hand-built plan JSON
+  # (passing and failing) and the CDK template, then the composite on the
+  # passing plan and on the CDK fixture, both clean.
+  retention:
+    name: Retention Check
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (block egress)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            pypi.org:443
+            files.pythonhosted.org:443
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - id: tofu
+        uses: ./.github/actions/retention
+        with:
+          retention-path: tests/retention-check/fixtures/retention.yml
+          plan-json: tests/retention-check/fixtures/tofu/plan-pass.json
+          fail-on: all
+          output-path: ${{ runner.temp }}/retention-tofu.json
+
+      - id: cdk
+        uses: ./.github/actions/retention
+        with:
+          retention-path: tests/retention-check/fixtures/cdk/retention.yml
+          template: tests/retention-check/fixtures/cdk/Prod.template.json
+          fail-on: all
+          output-path: ${{ runner.temp }}/retention-cdk.json
+
+      # The failing plan through the composite: fail-on and the exit code
+      # must reach the caller.
+      - id: bad
+        continue-on-error: true
+        uses: ./.github/actions/retention
+        with:
+          retention-path: tests/retention-check/fixtures/retention.yml
+          plan-json: tests/retention-check/fixtures/tofu/plan-fail.json
+          output-path: ${{ runner.temp }}/retention-bad.json
+
+      - name: Fixtures
+        env:
+          RETENTION_PYTHON: ${{ runner.temp }}/retention-env/bin/python
+        run: tests/retention-check/run.sh
+
+      - name: Outcome
+        env:
+          TOFU: ${{ steps.tofu.outputs.finding-count }}
+          CDK: ${{ steps.cdk.outputs.finding-count }}
+          STORES: ${{ steps.tofu.outputs.store-count }}
+          BAD: ${{ steps.bad.outcome }}/${{ steps.bad.outputs.error-count }}
+        run: |
+          { [ "${TOFU}" = "0" ] && [ "${CDK}" = "0" ] && [ "${STORES}" = "5" ]; } || { echo "::error title=retention::expected clean fixtures with 5 stores; got tofu=${TOFU} cdk=${CDK} stores=${STORES}"; exit 1; }
+          [ "${BAD}" = "failure/7" ] || { echo "::error title=retention::expected the failing plan to fail the composite with 7 errors, got ${BAD}"; exit 1; }
+
+  # The plan as a caller's plan job hands it over: an artifact of this run.
+  retention-plan:
+    name: Retention Check (plan artifact)
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress; artifact upload)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            tests/retention-check/fixtures/tofu
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: retention-plan-${{ github.run_attempt }}
+          path: tests/retention-check/fixtures/tofu/plan-pass.json
+          retention-days: 1
+          if-no-files-found: error
+
+  # Dogfood the reusable workflow on the passing plan from the artifact,
+  # gating on every finding, without a comment; the verify job checks the
+  # outputs.
+  retention-workflow:
+    name: Retention Check (workflow)
+    needs: retention-plan
+    permissions:
+      contents: read
+    uses: ./.github/workflows/retention-check.yml
+    with:
+      retention-path: tests/retention-check/fixtures/retention.yml
+      plan-artifact: retention-plan-${{ github.run_attempt }}
+      plan-json: plan-pass.json
+      name: dogfood
+      fail-on: all
+      comment: false
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  retention-workflow-verify:
+    name: Retention Check (workflow) verify
+    needs: retention-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: The workflow passed the clean plan
+        env:
+          STORES: ${{ needs.retention-workflow.outputs.store-count }}
+          FINDINGS: ${{ needs.retention-workflow.outputs.finding-count }}
+          ERRORS: ${{ needs.retention-workflow.outputs.error-count }}
+        run: |
+          [ "${STORES}/${FINDINGS}/${ERRORS}" = "5/0/0" ] || { echo "::error title=retention::expected 5 stores, 0 findings, 0 errors from the workflow, got '${STORES}/${FINDINGS}/${ERRORS}'"; exit 1; }
+
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
   # is its exit code, which needs continue-on-error + if:always; those are
