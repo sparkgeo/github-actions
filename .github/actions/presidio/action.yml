@@ -43,8 +43,11 @@ inputs:
     description: "Larger matched files are not scanned and fail the step (raise it, or allowlist the path)."
     default: "1000000"
   scope:
-    description: "changed (PR diff when on a pull_request, else the tree) or all."
+    description: "changed (PR diff when on a pull_request, else the tree) or all; ignored when files-list is set."
     default: "changed"
+  files-list:
+    description: "A file listing paths to scan, one per line, relative to the workspace or absolute (for a file outside it, such as an artefact); replaces the git-derived list and takes precedence over scope. include-globs and the allowlist apply to each line as written. An empty list is an error."
+    default: ""
   sarif-path:
     description: "SARIF output file."
     default: "pii-scan.sarif"
@@ -108,6 +111,7 @@ runs:
       shell: bash
       env:
         SCOPE: ${{ inputs.scope }}
+        FILES_LIST: ${{ inputs.files-list }}
         PR_BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
         PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
         ALLOWLIST: ${{ inputs.allowlist-path }}
@@ -115,7 +119,11 @@ runs:
         set -euo pipefail
         LIST="${RUNNER_TEMP}/pii-files.txt"
         # quotePath off: non-ASCII names stay as-is instead of C-quoted (and unscannable).
-        if [ "${SCOPE}" = "changed" ] && [ -n "${PR_BASE_SHA}" ] && [ -n "${PR_HEAD_SHA}" ]; then
+        if [ -n "${FILES_LIST}" ]; then
+          [ -s "${FILES_LIST}" ] || { echo "::error title=pii::files-list ${FILES_LIST} is missing or empty"; exit 1; }
+          cp "${FILES_LIST}" "${LIST}"
+          echo "Scope: given list ($(wc -l < "${LIST}") candidate(s))"
+        elif [ "${SCOPE}" = "changed" ] && [ -n "${PR_BASE_SHA}" ] && [ -n "${PR_HEAD_SHA}" ]; then
           if ! git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
             # A full fetch of the one commit: --depth would mark the repo shallow and break the merge base.
             git fetch -q --no-tags origin "${PR_BASE_SHA}"
