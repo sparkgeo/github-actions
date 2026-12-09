@@ -37,7 +37,7 @@ run() {  # <name> <root> <files list> [args]; sets rc
 count() { jq -r --arg e "$2" '[.findings[] | select(.entity == $e)] | length' "${TMP}/$1.json"; }
 
 echo "== recognizer unit tests"
-"${PRESIDIO_PYTHON}" -I "${HERE}/test_recognizers.py" 2>&1 | tail -3 | grep -q "^OK" || fail "unit tests: $("${PRESIDIO_PYTHON}" -I "${HERE}/test_recognizers.py" 2>&1 | tail -20)"
+grep -q "^OK" <<<"$("${PRESIDIO_PYTHON}" -I "${HERE}/test_recognizers.py" 2>&1 | tail -3)" || fail "unit tests: $("${PRESIDIO_PYTHON}" -I "${HERE}/test_recognizers.py" 2>&1 | tail -20)"
 
 echo "== fixture repo, defaults: cards and IBANs block, the allowlisted email and RFC 5737 address are silent, binary and vendor files skipped"
 run fx "${FIX}" "${HERE}/fixtures/files.txt"
@@ -72,7 +72,7 @@ run low2 "${FIX}" "${HERE}/fixtures/files.txt" --score-threshold 0.4 --entities 
 [ "$(count low CA_POSTAL_CODE)" -ge 1 ] || fail "postal code next to a name"
 
 echo "== generated values (never committed): a random Luhn-valid card and SSN are found"
-cp -r "${FIX}" "${TMP}/gen"
+cp -R "${FIX}" "${TMP}/gen"
 "${PRESIDIO_PYTHON}" - "${TMP}/gen/data/generated.csv" <<'PY'
 import random, sys
 random.seed(97)
