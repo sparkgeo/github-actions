@@ -4,3 +4,4 @@
 # Gate inputs every consumer loads at actions-ref, and this repo's agent registry.
 /policies/          @sparkgeo/security-team
 /docs/ai-agents.md  @sparkgeo/security-team
+/docs/ai-security-agent-rule.md  @sparkgeo/security-team
