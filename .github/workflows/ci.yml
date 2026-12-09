@@ -3711,6 +3711,80 @@ jobs:
           [ "${FILES}" -gt 0 ] || { echo "::error title=pii::no files scanned"; exit 1; }
           [ -s "${RUNNER_TEMP}/pii-self.sarif" ] || { echo "::error title=pii::no SARIF written"; exit 1; }
 
+  # Anonymise fixtures (#123): both composites as the reusable workflow wires
+  # them (the anonymise composite on the sample PostGIS schema, the dump split
+  # by scan-list.sh, the presidio composite over the absolute chunk paths
+  # through files-list, and an empty files-list that must fail), then run.sh
+  # on the composite's virtualenv: dump assertions, the pg_restore branch,
+  # precision 3, and the unlabelled-column and bad-rule failures. Egress
+  # audit: the image comes from registry.gitlab.com, PostGIS from apt, and
+  # presidio from PyPI and GitHub release assets.
+  anonymise:
+    name: Anonymise Fixtures
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - id: anonymise
+        uses: ./.github/actions/anonymise
+        with:
+          dump-path: tests/anonymise/fixtures/schema.sql
+          masking-rules: docs/examples/anon-rules.sql
+          geohash-precision: 5
+          output-dir: ${{ runner.temp }}/anon-ci
+
+      - name: List the dump for the scan (small chunks, so several are listed)
+        env:
+          OUT: ${{ runner.temp }}/anon-ci
+        run: |
+          set -euo pipefail
+          bash .github/actions/anonymise/scan-list.sh "${OUT}/anonymised.sql" "${OUT}/scan" 2000
+          : > "${OUT}/empty.txt"
+
+      - id: verify
+        uses: ./.github/actions/presidio
+        with:
+          files-list: ${{ runner.temp }}/anon-ci/scan/files.txt
+          include-globs: '**/*.sql'
+          entities: CREDIT_CARD,US_SSN,CA_SIN,IBAN_CODE,EMAIL_ADDRESS,PHONE_NUMBER,IP_ADDRESS
+          block-entities: CREDIT_CARD,US_SSN,CA_SIN,IBAN_CODE,EMAIL_ADDRESS,PHONE_NUMBER
+          allowlist-path: policies/pii/anon-allowlist.yml
+          sarif-path: ${{ runner.temp }}/anon-ci/verify.sarif
+
+      - id: empty
+        continue-on-error: true
+        uses: ./.github/actions/presidio
+        with:
+          files-list: ${{ runner.temp }}/anon-ci/empty.txt
+          sarif-path: ${{ runner.temp }}/anon-ci/empty.sarif
+
+      - name: Every chunk scanned; an empty list fails
+        env:
+          FILES: ${{ steps.verify.outputs.file-count }}
+          LIST: ${{ runner.temp }}/anon-ci/scan/files.txt
+          EMPTY: ${{ steps.empty.outcome }}
+        run: |
+          set -euo pipefail
+          want="$(wc -l < "${LIST}")"
+          [ "${want}" -gt 1 ] || { echo "::error title=anonymise::expected several chunks, got ${want}"; exit 1; }
+          [ "${FILES}" = "${want}" ] || { echo "::error title=anonymise::presidio scanned ${FILES} of ${want} chunk(s)"; exit 1; }
+          [ "${EMPTY}" = "failure" ] || { echo "::error title=anonymise::an empty files-list should fail the presidio composite (outcome ${EMPTY})"; exit 1; }
+
+      - name: Dump assertions and failure paths
+        env:
+          PRESIDIO_PYTHON: ${{ runner.temp }}/presidio-env/bin/python
+        run: tests/anonymise/run.sh
+
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
   # is its exit code, which needs continue-on-error + if:always; those are
