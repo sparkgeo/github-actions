@@ -1,0 +1,12 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Self-hosted (global) settings for the central Renovate runner (issue #86). Copy to .github/renovate-global.json in the private runner repository, next to the example renovate.yml. Repository-level policy lives in default.json of sparkgeo/github-actions, which each repository extends from its own renovate.json. binarySource global: tools come from the -full image the example workflow pins by digest, nothing is downloaded at run time. gitAuthor is left out: Renovate detects the App's bot identity from the installation token.",
+  "platform": "github",
+  "autodiscover": true,
+  "autodiscoverFilter": [
+    "sparkgeo/*"
+  ],
+  "onboarding": false,
+  "requireConfig": "required",
+  "binarySource": "global"
+}
