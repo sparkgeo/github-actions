@@ -3861,12 +3861,13 @@ jobs:
   # in advisory mode, asserting it reports the two gaps the example leaves.
   ropa:
     name: RoPA Check
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
       - name: Harden the runner (block egress)
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411  # v2.19.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -3874,7 +3875,7 @@ jobs:
             pypi.org:443
             files.pythonhosted.org:443
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
 
@@ -3899,6 +3900,35 @@ jobs:
           ERRORS: ${{ steps.example.outputs.error-count }}
         run: |
           { [ "${ACTIVITIES}" = "2" ] && [ "${MISSING}" = "2" ] && [ "${ERRORS}" = "0" ]; } || { echo "::error title=ropa::expected 2 activities, 2 missing, 0 errors; got ${ACTIVITIES}/${MISSING}/${ERRORS}"; exit 1; }
+
+  # Dogfood the reusable workflow on the example record and the committed
+  # fixtures, advisory, without a comment; the verify job checks the output.
+  ropa-workflow:
+    name: RoPA Check (workflow)
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/ropa-check.yml
+    with:
+      ropa-path: docs/examples/ropa.yml
+      inventory-path: tests/ropa/fixtures/inventory.json
+      privado-report-path: tests/ropa/fixtures/privado-report.json
+      fail-on: none
+      comment: false
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  ropa-workflow-verify:
+    name: RoPA Check (workflow) verify
+    needs: ropa-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: The workflow reported the two gaps
+        env:
+          MISSING: ${{ needs.ropa-workflow.outputs.missing-count }}
+        run: |
+          [ "${MISSING}" = "2" ] || { echo "::error title=ropa::expected missing-count 2 from the workflow, got '${MISSING}'"; exit 1; }
 
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate

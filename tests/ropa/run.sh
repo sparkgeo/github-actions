@@ -15,8 +15,8 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "${TMP:?}"' EXIT
 
 if [ -z "${ROPA_PYTHON:-}" ]; then
-  python3 -m venv "${TMP}/env"
-  "${TMP}/env/bin/python" -m pip install --quiet --disable-pip-version-check "pyyaml==6.0.3" "jsonschema==4.26.0"
+  python3 -I -m venv "${TMP}/env"
+  "${TMP}/env/bin/python" -I -m pip install --quiet --disable-pip-version-check -r "$(dirname "$0")/../../.github/actions/ropa/requirements.txt"
   ROPA_PYTHON="${TMP}/env/bin/python"
 fi
 
@@ -42,7 +42,7 @@ grep -q '^::error title=ropa::third-party sink Sinks.ThirdParties.API.api.exampl
 grep -q '^## RoPA check: 2 activities, 3 sensitive store(s) in the inventory, 0 schema error(s), 2 missing, 0 orphan(s) (fail-on: missing)' "${TMP}/ex.summary" || fail "summary: $(head -1 "${TMP}/ex.summary")"
 # shellcheck disable=SC2016  # the backticks are literal markdown, not command substitutions
 grep -q '^| `ingest-user-locations` | consent | confidential | aws_rds_cluster.app, aws_s3_bucket.ingest | sendgrid | 90d | team-platform |' "${TMP}/ex.summary" || fail "activity row"
-head -1 "${TMP}/ex.md" | grep -q '^<!-- ropa-check -->$' || fail "comment marker"
+[ "$(head -n 1 "${TMP}/ex.md")" = '<!-- ropa-check -->' ] || fail "comment marker"
 [ "$(grep '^missing-count=' "${TMP}/ex.out" | cut -d= -f2)" = "2" ] || fail "missing-count output"
 
 echo "== fail-on none reports the same gaps as warnings and exits 0"

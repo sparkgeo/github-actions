@@ -50,13 +50,16 @@ runs:
   using: "composite"
   steps:
     # A virtualenv because the runner's python3 has no YAML parser and no
-    # jsonschema; PyPI is the only egress.
+    # jsonschema; PyPI is the only egress. -I and RUNNER_TEMP as the working
+    # directory: `python -m` would otherwise import a venv/ or pip/ package
+    # from the checkout in place of the real one.
     - id: env
       shell: bash
+      working-directory: ${{ runner.temp }}
       run: |
         set -euo pipefail
         ENV="${RUNNER_TEMP}/ropa-env"
-        [ -x "${ENV}/bin/python" ] || { python3 -m venv "${ENV}"; "${ENV}/bin/python" -m pip install --quiet --disable-pip-version-check "pyyaml==6.0.3" "jsonschema==4.26.0"; }
+        [ -x "${ENV}/bin/python" ] || { python3 -I -m venv "${ENV}"; "${ENV}/bin/python" -I -m pip install --quiet --disable-pip-version-check --retries 5 --timeout 30 -r "${GITHUB_ACTION_PATH}/requirements.txt"; }
         echo "python=${ENV}/bin/python" >> "${GITHUB_OUTPUT}"
 
     - id: check
@@ -74,7 +77,7 @@ runs:
       run: |
         set -euo pipefail
         ARGS=(--ropa "${ROPA}" --schema "${SCHEMA:-${BUNDLED}}" --fail-on "${FAIL_ON}" --output "${OUTPUT}")
-        [ -n "${INVENTORY}" ] && ARGS+=(--inventory "${INVENTORY}")
-        [ -n "${PRIVADO}" ] && ARGS+=(--privado "${PRIVADO}")
-        [ -n "${COMMENT}" ] && ARGS+=(--comment "${COMMENT}")
+        if [ -n "${INVENTORY}" ]; then ARGS+=(--inventory "${INVENTORY}"); fi
+        if [ -n "${PRIVADO}" ]; then ARGS+=(--privado "${PRIVADO}"); fi
+        if [ -n "${COMMENT}" ]; then ARGS+=(--comment "${COMMENT}"); fi
         "${PY}" -I "${GITHUB_ACTION_PATH}/check.py" "${ARGS[@]}"
