@@ -3493,7 +3493,8 @@ jobs:
       - name: Install atheris
         run: |
           python3 -m venv "${RUNNER_TEMP}/fuzz-env"
-          "${RUNNER_TEMP}/fuzz-env/bin/python" -m pip install --quiet --disable-pip-version-check "atheris==3.1.0"
+          "${RUNNER_TEMP}/fuzz-env/bin/python" -m pip install --quiet --disable-pip-version-check --require-hashes --no-deps \
+            -r .github/actions/fuzz/requirements.txt
 
       - name: Fixture targets
         env:
@@ -3518,14 +3519,17 @@ jobs:
           OUTCOME: ${{ steps.composite.outcome }}
           CRASHES: ${{ steps.composite.outputs.crash-count }}
           TARGETS: ${{ steps.composite.outputs.crashing-targets }}
+          ERRORS: ${{ steps.composite.outputs.error-count }}
         run: |
           [ "${OUTCOME}" = "failure" ] || { echo "::error title=fuzz::the composite should fail on the planted crash"; exit 1; }
-          { [ "${CRASHES}" = "1" ] && [ "${TARGETS}" = "fuzz_parse.py" ]; } || { echo "::error title=fuzz::expected 1 crash in fuzz_parse.py, got ${CRASHES} in '${TARGETS}'"; exit 1; }
+          { [ "${CRASHES}" = "1" ] && [ "${TARGETS}" = "fuzz_parse.py" ] && [ "${ERRORS}" = "0" ]; } || { echo "::error title=fuzz::expected 1 crash in fuzz_parse.py and no errors, got ${CRASHES} in '${TARGETS}' and ${ERRORS} error(s)"; exit 1; }
           [ -s "${RUNNER_TEMP}/fuzz-crashes/report.json" ] || { echo "::error title=fuzz::no report.json"; exit 1; }
 
-  # Dogfood fuzz.yml at the PR head on the python fixture. open-issue is off:
-  # this public repository never gets finding issues. fail-on-crash is off so
-  # the planted crash is reported through the outputs instead.
+  # Dogfood fuzz.yml at the PR head on the python and Go fixtures. open-issue
+  # is off: this public repository never gets finding issues, and
+  # allow-public-repo accepts that the planted fixture crash shows in the
+  # public run log. fail-on-crash is off so the planted crash is reported
+  # through the outputs instead.
   fuzz-workflow:
     name: Fuzz (workflow)
     permissions:
@@ -3538,12 +3542,32 @@ jobs:
       working-directory: tests/fuzz/fixtures/python
       open-issue: false
       fail-on-crash: false
+      allow-public-repo: true
+      retention-days: 1
+      timeout-minutes: 15
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  fuzz-workflow-go:
+    name: Fuzz (workflow, go)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/fuzz.yml
+    with:
+      runtime: go
+      targets: ./parse:FuzzParse
+      duration: 15s
+      working-directory: tests/fuzz/fixtures/go
+      open-issue: false
+      fail-on-crash: false
+      allow-public-repo: true
+      retention-days: 1
       timeout-minutes: 15
       actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
   fuzz-workflow-verify:
     name: Fuzz (workflow outputs)
-    needs: fuzz-workflow
+    needs: [fuzz-workflow, fuzz-workflow-go]
+    if: ${{ always() }}
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5
     permissions: {}
@@ -3555,10 +3579,11 @@ jobs:
 
       - name: Check the workflow outputs
         env:
-          CRASHES: ${{ needs.fuzz-workflow.outputs.crash-count }}
+          PY: ${{ needs.fuzz-workflow.result }} ${{ needs.fuzz-workflow.outputs.crash-count }} ${{ needs.fuzz-workflow.outputs.crashing-targets }} ${{ needs.fuzz-workflow.outputs.error-count }}
+          GO: ${{ needs.fuzz-workflow-go.result }} ${{ needs.fuzz-workflow-go.outputs.crash-count }} ${{ needs.fuzz-workflow-go.outputs.crashing-targets }} ${{ needs.fuzz-workflow-go.outputs.error-count }}
         run: |
-          if [ "${CRASHES}" != "1" ]; then
-            echo "::error title=fuzz::workflow crash-count=${CRASHES} (want 1 for the planted crash)"; exit 1
+          if [ "${PY}" != "success 1 fuzz_parse.py 0" ] || [ "${GO}" != "success 1 ./parse:FuzzParse 0" ]; then
+            echo "::error title=fuzz::want 'success 1 <target> 0' (result, crash-count, crashing-targets, error-count) for the planted crashes; got python '${PY}', go '${GO}'"; exit 1
           fi
 
   # Dogfood the app lint gate by calling the reusable workflow directly.

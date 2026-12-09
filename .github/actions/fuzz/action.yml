@@ -5,8 +5,10 @@ description: |
   cargo-fuzz targets (rust), each run for `duration`. Crash inputs are copied
   into crash-dir/<target>/ and annotated; the job summary lists each target's
   result and the log tail of a failing one. The toolchain and the fuzzing
-  engine are installed by the caller (fuzz.yml does it); this composite runs
-  the targets and reports. Exit 1 on any crash or a target that did not run.
+  engine are installed by the caller (fuzz.yml does it; requirements.txt is
+  the hash-locked atheris); this composite runs the targets and reports.
+  Exit 1 on any crash or a target that did not run (counted apart as
+  error-count).
 
   Required permissions on the calling job: contents: read.
 inputs:
@@ -31,6 +33,9 @@ inputs:
   python:
     description: "Python interpreter with atheris installed (python runtime)."
     default: "python3"
+  budget-minutes:
+    description: "Refuse to start when targets x (duration + overhead) exceeds this many minutes (pass the job timeout); empty or 0 skips the check."
+    default: ""
 outputs:
   crash-count:
     description: "Crash inputs found across all targets."
@@ -38,6 +43,12 @@ outputs:
   crashing-targets:
     description: "Comma-separated targets that crashed."
     value: ${{ steps.fuzz.outputs.crashing-targets }}
+  error-count:
+    description: "Targets that did not run (missing script, build error, no matching Go fuzz function)."
+    value: ${{ steps.fuzz.outputs.error-count }}
+  error-targets:
+    description: "Comma-separated targets that did not run."
+    value: ${{ steps.fuzz.outputs.error-targets }}
 runs:
   using: "composite"
   steps:
@@ -51,7 +62,10 @@ runs:
         CORPUS: ${{ inputs.corpus-dir }}
         CRASHES: ${{ inputs.crash-dir }}
         PYTHON: ${{ inputs.python }}
+        BUDGET: ${{ inputs.budget-minutes }}
       run: |
         set -euo pipefail
+        mkdir -p "${CRASHES}"
         python3 -I "${GITHUB_ACTION_PATH}/fuzz.py" --runtime "${RUNTIME}" --targets "${TARGETS}" --duration "${DURATION}" \
-          --corpus-dir "${CORPUS}" --crash-dir "${CRASHES}" --python "${PYTHON}" --output "${CRASHES}/report.json"
+          --corpus-dir "${CORPUS}" --crash-dir "${CRASHES}" --python "${PYTHON}" --output "${CRASHES}/report.json" \
+          --budget-minutes "${BUDGET:-0}"
