@@ -23,6 +23,27 @@ check "fail-on-severity critical: nothing blocks, all reported" "$(blocking)/${s
 gate "${HERE}/fixtures/nuclei-results.json" none
 check "fail-on-severity none reports only" "$(blocking)/${status}" "0/0"
 gate "${WORK}/missing.json" high
-check "no export (no findings) passes" "$(blocking)/${status}" "0/0"
+check "a missing export fails (nuclei always writes one)" "$(grep -c 'cannot read the nuclei export' "${WORK}/err")/${status}" "1/1"
+
+echo 'not json' > "${WORK}/broken.json"
+gate "${WORK}/broken.json" high
+check "an unreadable export fails with an error, not a traceback" "$(grep -c 'cannot read the nuclei export' "${WORK}/err")/$(grep -c Traceback "${WORK}/err")/${status}" "1/0/1"
+echo '{"template-id": "x"}' > "${WORK}/object.json"
+gate "${WORK}/object.json" high
+check "an export that is not a list fails" "$(grep -c 'not a JSON list' "${WORK}/err")/${status}" "1/1"
+printf '%s' '[{"template-id": "t,1", "info": {"name": "n\n::error::forged | cell", "severity": "high"}, "matched-at": "http://x/a|b"}]' > "${WORK}/inject.json"
+GITHUB_STEP_SUMMARY="${WORK}/summary" gate "${WORK}/inject.json" high
+check "finding text is escaped in workflow commands" "$(grep -c '^::error::forged' "${WORK}/err")/$(grep -c 'n%0A::error::forged' "${WORK}/err")/$(grep -c 'title=nuclei high t%2C1::' "${WORK}/err")" "0/1/1"
+check "finding text is escaped in the summary table" "$(grep -c 'forged \\| cell | http://x/a\\|b |' "${WORK}/summary")" "1"
+
+echo '[]' > "${WORK}/emptylist.json"; : > "${WORK}/empty.json"
+gate "${WORK}/emptylist.json" low; a="$(blocking)/${status}"
+gate "${WORK}/empty.json" low
+check "an empty list or an empty file has no findings" "${a}/$(blocking)/${status}" "0/0/0/0"
+printf '%s' '[{"template-id": "c", "info": {"severity": "Critical"}}, {"template-id": "u", "info": {"severity": "unknown"}}, {"template-id": "n", "info": {}}]' > "${WORK}/sev.json"
+gate "${WORK}/sev.json" critical
+check "a Critical finding blocks at critical (case-insensitive)" "$(blocking)/${status}/$(grep '^critical-count=' "${WORK}/out" | cut -d= -f2)" "1/1/1"
+gate "${WORK}/sev.json" low
+check "unknown and missing severities count as info and never block" "$(blocking)/$(grep '^info-count=' "${WORK}/out" | cut -d= -f2)" "1/2"
 
 exit "${fail}"

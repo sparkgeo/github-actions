@@ -7,7 +7,8 @@ description: |
 
   Installs a pinned nuclei release binary and a pinned nuclei-templates
   release, each checked against its release's SHA-256 list. The templates
-  are cached by version, so a run never fetches them unpinned. Results go to
+  archive is cached by version and checked again on every run, so a scan never
+  loads unpinned or unchecked templates. Results go to
   SARIF (code scanning, category nuclei) and to JSON, which gate.py
   annotates and gates on fail-on-severity.
 
@@ -49,7 +50,7 @@ inputs:
     default: "3.11.1"
   templates-version:
     description: "nuclei-templates release (no leading v)."
-    default: "10.5.0"
+    default: "10.5.4"
   sarif-upload:
     description: "Upload SARIF to the Security tab."
     default: "true"
@@ -87,29 +88,38 @@ runs:
         # Installed to RUNNER_TEMP and invoked by absolute path; avoids GITHUB_PATH.
         install "${TMP}/nuclei" "${RUNNER_TEMP}/nuclei"
 
-    - name: Restore cached templates
+    # The cache holds the release archive, not the extracted tree: every run
+    # checks it against the release's checksum list before extracting it.
+    - name: Restore cached templates archive
       id: cache
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
       with:
-        path: ${{ runner.temp }}/nuclei-templates
-        key: nuclei-templates-${{ inputs.templates-version }}
+        path: ${{ runner.temp }}/nuclei-templates-archive
+        key: nuclei-templates-archive-${{ inputs.templates-version }}
 
-    - name: Download templates
-      if: steps.cache.outputs.cache-hit != 'true'
+    - name: Fetch and verify templates
       shell: bash
       env:
         TVERSION: ${{ inputs.templates-version }}
       run: |
         set -euo pipefail
-        TMP="$(mktemp -d)"
+        DL="${RUNNER_TEMP}/nuclei-templates-archive"; mkdir -p "${DL}"
         TAR="nuclei-templates-${TVERSION}.tar.gz"
         # The release's checksum list covers GitHub's source archive of the tag.
-        curl -sSfL -o "${TMP}/${TAR}" "https://github.com/projectdiscovery/nuclei-templates/archive/refs/tags/v${TVERSION}.tar.gz"
-        curl -sSfL -o "${TMP}/checksums.txt" \
+        [ -s "${DL}/${TAR}" ] || curl -sSfL -o "${DL}/${TAR}" "https://github.com/projectdiscovery/nuclei-templates/archive/refs/tags/v${TVERSION}.tar.gz"
+        curl -sSfL -o "${DL}/checksums.txt" \
           "https://github.com/projectdiscovery/nuclei-templates/releases/download/v${TVERSION}/nuclei-templates-${TVERSION}_checksums.txt"
-        ( cd "${TMP}" && grep " ${TAR}\$" checksums.txt | sha256sum -c - )
-        mkdir -p "${RUNNER_TEMP}/nuclei-templates"
-        tar -xzf "${TMP}/${TAR}" -C "${RUNNER_TEMP}/nuclei-templates" --strip-components=1
+        ( cd "${DL}" && grep " ${TAR}\$" checksums.txt | sha256sum -c - )
+        rm -rf "${RUNNER_TEMP}/nuclei-templates"; mkdir -p "${RUNNER_TEMP}/nuclei-templates"
+        tar -xzf "${DL}/${TAR}" -C "${RUNNER_TEMP}/nuclei-templates" --strip-components=1
+
+    # Saved before the scan, so a run whose gate blocks still fills the cache.
+    - name: Save templates archive
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: ${{ runner.temp }}/nuclei-templates-archive
+        key: nuclei-templates-archive-${{ inputs.templates-version }}
 
     - name: Scan
       id: scan
@@ -125,14 +135,17 @@ runs:
       run: |
         set -euo pipefail
         case "${TARGET}" in http://*|https://*) ;; *) echo "::error title=nuclei::target-url must start with http:// or https://"; exit 1 ;; esac
+        # nuclei skips a host that does not answer and still exits 0 with no findings: check that the target answers at all (any HTTP status).
+        curl -sS -k -o /dev/null --max-time 30 "${TARGET}" \
+          || { echo "::error title=nuclei::target-url does not answer from the runner; nothing was scanned"; exit 1; }
         ROOT="${RUNNER_TEMP}/nuclei-templates"
         OUT="${RUNNER_TEMP}/nuclei-out"; mkdir -p "${OUT}"
-        args=(-u "${TARGET}" -duc -nc -silent -rl "${RATE}" -c "${CONCURRENCY}" -se "${OUT}/nuclei.sarif" -je "${OUT}/nuclei.json")
+        args=(-u "${TARGET}" -duc -nc -rl "${RATE}" -c "${CONCURRENCY}" -se "${OUT}/nuclei.sarif" -je "${OUT}/nuclei.json" -or)
         [ "${INTERACTSH}" = "true" ] || args+=(-ni)
         paths=()
         IFS=',' read -r -a entries <<< "${TEMPLATES}"
         for e in "${entries[@]}"; do
-          e="$(echo "${e}" | xargs)"; [ -n "${e}" ] || continue
+          e="${e#"${e%%[![:space:]]*}"}"; e="${e%"${e##*[![:space:]]}"}"; [ -n "${e}" ] || continue
           case "${e}" in /*|*..*) echo "::error title=nuclei::template entry '${e}' must be relative to the templates release"; exit 1 ;; esac
           if [ -e "${ROOT}/${e}" ]; then paths+=("${ROOT}/${e}")
           elif [ -e "${ROOT}/http/${e}" ]; then paths+=("${ROOT}/http/${e}")
@@ -141,9 +154,19 @@ runs:
         [ "${#paths[@]}" -gt 0 ] || { echo "::error title=nuclei::templates selects nothing"; exit 1; }
         args+=(-t "$(IFS=,; echo "${paths[*]}")")
         [ -z "${TAGS}" ] || args+=(-tags "${TAGS}")
-        while IFS= read -r h; do [ -z "${h}" ] || args+=(-H "${h}"); done <<< "${HEADERS}"
-        "${RUNNER_TEMP}/nuclei" "${args[@]}" > "${OUT}/nuclei.txt" 2>&1 || { cat "${OUT}/nuclei.txt"; exit 1; }
-        tail -n 20 "${OUT}/nuclei.txt"
+        while IFS= read -r h; do
+          h="${h%$'\r'}"; [ -n "${h}" ] || continue
+          # Mask each header value on its own line, whatever the secret's layout.
+          v="${h#*:}"; v="${v#"${v%%[![:space:]]*}"}"; [ -z "${v}" ] || echo "::add-mask::${v}"
+          args+=(-H "${h}")
+        done <<< "${HEADERS}"
+        # -or keeps request/response pairs (and so any SCAN_HEADERS value) out of the exports.
+        # Output streams to the log, so a job that times out still shows how far the scan got.
+        "${RUNNER_TEMP}/nuclei" "${args[@]}" 2>&1 | tee "${OUT}/nuclei.txt"
+        # After 30 errors (-mhe) nuclei drops the host, skips the remaining templates and still exits 0.
+        if grep -q 'from target list as found unresponsive' "${OUT}/nuclei.txt"; then
+          echo "::error title=nuclei::the target stopped answering during the scan, so templates were skipped; lower rate-limit or check the target"; exit 1
+        fi
         echo "results=${OUT}/nuclei.json" >> "${GITHUB_OUTPUT}"
         [ -s "${OUT}/nuclei.sarif" ] && echo "sarif=${OUT}/nuclei.sarif" >> "${GITHUB_OUTPUT}" || true
 

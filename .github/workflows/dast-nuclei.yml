@@ -34,6 +34,18 @@ on:
         description: 'Maximum requests per second'
         default: 50
         type: number
+      concurrency:
+        description: 'Templates run in parallel'
+        default: 10
+        type: number
+      version:
+        description: 'nuclei release (no leading v); bump with the pinned-tool review'
+        default: '3.11.1'
+        type: string
+      templates-version:
+        description: 'nuclei-templates release (no leading v); bump with the pinned-tool review'
+        default: '10.5.4'
+        type: string
       sarif-upload:
         description: 'Upload SARIF to the GitHub Security tab'
         default: true
@@ -70,9 +82,9 @@ jobs:
     name: Nuclei
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
-    # A newer scan of the same URL from the same caller workflow and ref replaces a running one.
+    # A newer scan of the same URL and templates from the same caller workflow and ref replaces a running one.
     concurrency:
-      group: dast-nuclei-${{ github.repository }}-${{ github.workflow }}-${{ github.ref }}-${{ inputs.target-url }}
+      group: dast-nuclei-${{ github.repository }}-${{ github.workflow }}-${{ github.ref }}-${{ inputs.target-url }}-${{ inputs.templates }}-${{ inputs.tags }}
       cancel-in-progress: true
     outputs:
       blocking-count: ${{ steps.nuclei.outputs.blocking-count }}
@@ -99,6 +111,9 @@ jobs:
           tags: ${{ inputs.tags }}
           fail-on-severity: ${{ inputs.fail-on-severity }}
           rate-limit: ${{ inputs.rate-limit }}
+          concurrency: ${{ inputs.concurrency }}
+          version: ${{ inputs.version }}
+          templates-version: ${{ inputs.templates-version }}
           headers: ${{ secrets.SCAN_HEADERS }}
           sarif-upload: ${{ inputs.sarif-upload }}
 
