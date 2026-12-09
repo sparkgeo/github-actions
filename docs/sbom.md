@@ -22,7 +22,7 @@ Set up once:
 
 When only one of `DTRACK_URL` and `DTRACK_API_KEY` is set, nothing is uploaded and a warning says why. The `uploaded` output is `true` once Dependency-Track accepts the SBOM.
 
-The SBOM goes to `PUT /api/v1/bom` as project `<supplier>` `<version>` under the parent. A vendor's CycloneDX VEX goes to `PUT /api/v1/vex`, after `GET /api/v1/event/token/<token>` reports that the BOM is processed: Dependency-Track applies a VEX only to findings that already exist. The wait is up to 10 minutes; past that the job fails and says to re-run. An OpenVEX file is kept in the artefact but not uploaded.
+The SBOM goes to `PUT /api/v1/bom` as project `<supplier>` `<version>` under the parent. Dependency-Track applies the parent only when it creates the project: if a project with that name and version already exists anywhere, the BOM replaces its components and the VEX applies to it. Use supplier names that cannot clash with our own project names (the vendor's legal or product name, not ours). The key has no portfolio read access, so the intake cannot check this for you. A vendor's CycloneDX VEX goes to `PUT /api/v1/vex`, after `GET /api/v1/event/token/<token>` reports that the BOM is processed: Dependency-Track applies a VEX only to findings that already exist. The wait is up to 10 minutes; past that the job fails and says to re-run. An OpenVEX file is kept in the artefact but not uploaded.
 
 ## Vendor VEX is a claim, not a decision
 
@@ -30,9 +30,9 @@ A `not_affected`, `false_positive` or `resolved` state in the vendor's VEX would
 
 ## Versions and licence
 
-**Dependency-Track version.** v4 reaches end of life in December 2026. New installations start on v5, and existing v4 ones should plan the migration. The upload uses only endpoints both versions serve. Running Dependency-Track itself is a platform concern (#56).
+**Dependency-Track version.** v4 reached end of life on 9 December 2026 ([endoflife.date](https://endoflife.date/dependency-track)): no more v4 patches, and the `:latest` image tag moves to v5. New installations start on v5, and existing v4 ones should migrate. The upload uses only endpoints both versions serve. Running Dependency-Track itself is a platform concern (#56).
 
-**Pinned tools.** Python packages come from hash-locked files next to the composite: `requirements.txt` (cyclonedx-python-lib) and `requirements-generate.txt` (adds cve-bin-tool 3.4, used only in generate mode), wheels only. gsutil is left out: cve-bin-tool runs it only to download OSV data, which `--offline` never does. Dependabot does not update these files; bump them by regenerating with `uv pip compile --generate-hashes`. cve-bin-tool 3.4 is the latest release; `seed_db.py` uses its internals, and the CI zlib run catches a break on a bump. syft is downloaded at a pinned version and checked against its release checksums.
+**Pinned tools.** Python packages come from hash-locked files next to the composite: `requirements.txt` (cyclonedx-python-lib) and `requirements-generate.txt` (adds cve-bin-tool 3.4, used only in generate mode), wheels only. gsutil is left out: cve-bin-tool runs it only to download OSV data, which `--offline` never does. Dependabot does not update these files, or the `syft-version` default; bump them by hand (regenerate the locks with the command in their header). cve-bin-tool 3.4 is the latest release; `seed_db.py` uses its internals, and the CI zlib run catches a break on a bump. syft is downloaded at a pinned version and checked against its release checksums.
 
 **Licence.** cve-bin-tool is GPL-3.0. It runs in CI on our side and is never redistributed, which the licence policy (#69) treats as outside the copyleft concern.
 
