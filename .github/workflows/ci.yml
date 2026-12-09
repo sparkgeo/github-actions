@@ -3588,8 +3588,8 @@ jobs:
 
   # Renovate config (#86): validate the shared preset (repo config) and the
   # example runner's global config with renovate-config-validator from the
-  # renovate image the example runner pins, by digest, and check that a bad
-  # option fails.
+  # slim renovate image at the version the example runner pins (by digest),
+  # and check that a bad option fails.
   renovate-config:
     name: Renovate Config
     runs-on: blacksmith-2vcpu-ubuntu-2404
@@ -3613,10 +3613,51 @@ jobs:
           set -euo pipefail
           validate() { docker run --rm --entrypoint renovate-config-validator -v "${PWD}:/w:ro" -w /w "${IMAGE}" --strict "$@"; }
           validate --no-global default.json
+          validate --no-global renovate.json
           validate docs/examples/renovate/renovate-global.json
           printf '{"extends": ["config:recommended"], "bogusOption": true}\n' > bad-renovate.json
-          if validate --no-global bad-renovate.json; then
+          if out=$(validate --no-global bad-renovate.json 2>&1); then
             echo "::error title=renovate-config::the validator accepted an unknown option"; exit 1
+          fi
+          if ! grep -q 'Invalid configuration option: bogusOption' <<<"${out}"; then
+            echo "${out}"; echo "::error title=renovate-config::the validator failed, but not on the unknown option"; exit 1
+          fi
+
+      # The validator checks the schema only; these are the policy values the
+      # preset exists for (cooldown, security exemption, manager split).
+      # zizmor's default collection skips docs/examples/; the example runner
+      # holds the org-wide App token, so scan it here (findings fail the job).
+      - name: Zizmor the example runner
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1  # v0.9.2
+        with:
+          inputs: docs/examples/renovate/renovate.yml
+          version: "1.25.2"
+          advanced-security: "false"
+          online-audits: "false"
+
+      - name: Assert the preset policy
+        run: |
+          set -euo pipefail
+          jq -e '
+            .minimumReleaseAge == "5 days"
+            and .internalChecksFilter == "strict"
+            and ([.packageRules[] | select(.matchManagers == ["github-actions"] and .enabled == false)
+                  | .matchDepTypes | sort] == [["action", "workflow"]])
+            and .vulnerabilityAlerts.minimumReleaseAge == null
+            and .osvVulnerabilityAlerts == true
+            and ([.packageRules[] | select(has("isVulnerabilityAlert"))] | length == 0)
+            and .lockFileMaintenance.enabled == false
+            and ([.packageRules[] | select(has("minimumReleaseAge"))] | length == 0)
+          ' default.json > /dev/null || {
+            echo "::error file=default.json,title=renovate-config::default.json no longer holds the 5-day cooldown policy (see docs/dependency-management.md)"; exit 1
+          }
+
+      - name: The example runner uses the version CI validates with
+        run: |
+          set -euo pipefail
+          want="${IMAGE%%@*}"; want="${want##*:}"
+          if ! grep -q "renovate-image: ghcr.io/renovatebot/renovate:${want}-full@sha256:" docs/examples/renovate/renovate.yml; then
+            echo "::error file=docs/examples/renovate/renovate.yml,title=renovate-config::the example runner image is not renovate ${want}-full by digest; move IMAGE in ci.yml with it"; exit 1
           fi
 
   # Dogfood the app lint gate by calling the reusable workflow directly.
