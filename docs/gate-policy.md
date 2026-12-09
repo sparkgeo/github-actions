@@ -120,6 +120,7 @@ which use checkov's own severity mapping (see the `checkov` composite).
 | `dep-scan-go.yml` / `govulncheck` | n/a (no CVSS) | `fail-on: reachable` or `none`, see [Reachability gate](#reachability-gate-govulncheck) |
 | `secrets-precommit.yml`, `secrets-scan.yml` | n/a | not configurable, see above |
 | `lint-app.yml` (MegaLinter), `lint-helm.yml` (kubeconform) | n/a | any error blocks; these are correctness checks, not severity-ranked findings |
+| `malicious-package-check.yml` / `guarddog` | no (GuardDog labels packages) | mapped in `gate.py` from GuardDog's package label: `critical` and `high` block on `high_risk`, `medium` adds `suspicious`, `low` adds `low`. Fails closed: a package GuardDog could not analyse blocks unless the threshold is `none` or a reviewer allowlists `unanalysed` for it; a verify run that fails twice fails the job |
 | `infracost` / `gate.py` (cost gate) | n/a | USD and percent thresholds, not severities: see [`cost-gate.md`](cost-gate.md). Unreadable or non-numeric Infracost output always fails |
 
 ## Adding a new scanner
