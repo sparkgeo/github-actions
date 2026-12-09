@@ -1,0 +1,173 @@
+name: "Privacy Review Gate"
+description: |
+  Privacy review gate for changes touching personal data (SecOps plan Step 36
+  Standard, issue #121). Needs review when a changed path matches
+  privacy-paths or names a store from ropa.yml, when the privado data-flow
+  report (#99) adds a source, sink or destination, or when the PR body's PIA
+  section is filled in. Then passes only with the privacy-review label, an
+  approving review on the current head from a member of privacy-owner (or
+  privacy-reviewers), and a PIA link in the body. Posts one updating comment
+  listing what is missing. Reads the PR, its reviews, its files and the
+  privado artefact with the job's GITHUB_TOKEN, and the team with `token`;
+  never writes to the repository.
+
+  Required permissions on the calling job: contents: read, pull-requests: write,
+  actions: read (the privado artefact).
+inputs:
+  privacy-paths:
+    description: "Comma-separated globs; empty uses ropa-path, retention-path, **/migrations/**, **/models/**, **/schemas/**, **/schema/**, **/*.sql plus IaC files naming a ropa.yml store."
+    default: ""
+  ropa-path:
+    description: "RoPA file (#119): a privacy path, and its stores mark IaC files that need review."
+    default: "ropa.yml"
+  retention-path:
+    description: "Retention policy file (#120): a privacy path."
+    default: "retention.yml"
+  privacy-owner:
+    description: "Team (org/slug) whose approval counts."
+    default: "sparkgeo/privacy"
+  privacy-reviewers:
+    description: "Comma-separated logins that count as privacy reviewers when the token cannot read the team."
+    default: ""
+  pia-link-pattern:
+    description: "Regex the PR body must contain (a PIA path or tracker URL)."
+    default: "docs/pia/"
+  pia-heading:
+    description: "Markdown heading of the PIA section in the PR template."
+    default: "## Privacy impact"
+  label:
+    description: "Label that marks the PR as under privacy review."
+    default: "privacy-review"
+  use-privado-signal:
+    description: "Read the privado-report artefact of this PR's head run for new data flows."
+    default: "true"
+  privado-name:
+    description: "The `name` given to pii-dataflow.yml, if any: the artefact is then privado-report-<name>."
+    default: ""
+  token:
+    description: "Token used only to list the privacy-owner team (needs members:read; the default GITHUB_TOKEN cannot read org teams). Every other read uses the job's GITHUB_TOKEN."
+    default: ${{ github.token }}
+  comment:
+    description: "Post or update the PR comment."
+    default: "true"
+outputs:
+  triggered:
+    description: "true when the PR needs privacy review."
+    value: ${{ steps.gate.outputs.triggered }}
+  complete:
+    description: "true when not triggered or every requirement holds."
+    value: ${{ steps.gate.outputs.complete }}
+runs:
+  using: "composite"
+  steps:
+    - id: collect
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TEAM_TOKEN: ${{ inputs.token }}
+        GH_REPO: ${{ github.repository }}
+        PR: ${{ github.event.pull_request.number }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        OWNER: ${{ inputs.privacy-owner }}
+        USE_PRIVADO: ${{ inputs.use-privado-signal }}
+        PRIVADO_NAME: ${{ inputs.privado-name }}
+      run: |
+        set -euo pipefail
+        OUT="${RUNNER_TEMP}/privacy-gate"; mkdir -p "${OUT}"
+        [ -n "${PR}" ] || { echo "::error title=privacy-review::not a pull_request or pull_request_review event"; exit 1; }
+        gh api "repos/${GH_REPO}/pulls/${PR}" > "${OUT}/pr.json"
+        gh api --paginate "repos/${GH_REPO}/pulls/${PR}/reviews" | jq -s 'add' > "${OUT}/reviews.json"
+        # Every path the PR adds, changes or deletes, and the old path of a rename.
+        gh api --paginate "repos/${GH_REPO}/pulls/${PR}/files?per_page=100" \
+          | jq -r '.[] | .filename, (.previous_filename // empty)' | sort -u > "${OUT}/changed.txt"
+        # The files API stops at 3000; past that the list is incomplete, so fail closed.
+        TOTAL="$(jq -r '.changed_files' "${OUT}/pr.json")"
+        if [ "${TOTAL}" -gt 3000 ]; then
+          echo "::error title=privacy-review::the PR changes ${TOTAL} files, more than the 3000 the API lists; split it or review it by hand"
+          exit 1
+        fi
+        ORG="${OWNER%%/*}"; SLUG="${OWNER#*/}"
+        if GH_TOKEN="${TEAM_TOKEN}" gh api --paginate "orgs/${ORG}/teams/${SLUG}/members" 2>/dev/null | jq -s 'add' > "${OUT}/members.json" && jq -e 'type == "array"' "${OUT}/members.json" > /dev/null; then
+          echo "privacy owner ${OWNER}: $(jq length "${OUT}/members.json") member(s)"
+        else
+          rm -f "${OUT}/members.json"; echo "::notice title=privacy-review::token cannot read team ${OWNER}; using privacy-reviewers"
+        fi
+        if [ "${USE_PRIVADO}" = "true" ]; then
+          # Only this run's artefact counts (pii-dataflow called with needs: in the
+          # same workflow): another workflow on the head could plant a clean report.
+          NAME="privado-report${PRIVADO_NAME:+-${PRIVADO_NAME}}"
+          ID="$(gh api "repos/${GH_REPO}/actions/runs/${GITHUB_RUN_ID}/artifacts?name=${NAME}&per_page=100" \
+            --jq '[.artifacts[] | select(.expired == false)] | last | .id // empty')" || ID=""
+          if [ -n "${ID}" ]; then
+            gh api "repos/${GH_REPO}/actions/artifacts/${ID}/zip" > "${OUT}/privado.zip" && mkdir -p "${OUT}/privado" && unzip -qo "${OUT}/privado.zip" -d "${OUT}/privado"
+            if [ -f "${OUT}/privado/report.json" ]; then
+              cp "${OUT}/privado/report.json" "${OUT}/report.json"
+              echo "privado report: artefact ${ID}"
+            fi
+          fi
+          if [ ! -f "${OUT}/report.json" ]; then
+            touch "${OUT}/privado-unavailable"
+            echo "::warning title=privacy-review::no ${NAME} artefact in this run (call pii-dataflow in the same workflow with needs:, check privado-name, grant actions: read); new data flows were not checked"
+          fi
+        fi
+        echo "dir=${OUT}" >> "${GITHUB_OUTPUT}"
+
+    - id: gate
+      shell: bash
+      env:
+        OUT: ${{ steps.collect.outputs.dir }}
+        PATHS: ${{ inputs.privacy-paths }}
+        OWNER: ${{ inputs.privacy-owner }}
+        REVIEWERS: ${{ inputs.privacy-reviewers }}
+        PATTERN: ${{ inputs.pia-link-pattern }}
+        HEADING: ${{ inputs.pia-heading }}
+        ROPA: ${{ inputs.ropa-path }}
+        RETENTION: ${{ inputs.retention-path }}
+        LABEL: ${{ inputs.label }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: |
+        set -euo pipefail
+        ARGS=(--pr "${OUT}/pr.json" --reviews "${OUT}/reviews.json" --changed "${OUT}/changed.txt" --privacy-paths "${PATHS}" \
+              --owner "${OWNER}" --reviewers "${REVIEWERS}" --pia-link-pattern "${PATTERN}" --pia-heading "${HEADING}" --label "${LABEL}" \
+              --ropa "${ROPA}" --retention "${RETENTION}" \
+              --head-sha "${HEAD_SHA}" --comment "${OUT}/comment.md" --output "${OUT}/gate.json")
+        [ -f "${OUT}/members.json" ] && ARGS+=(--members "${OUT}/members.json")
+        [ -f "${OUT}/report.json" ] && ARGS+=(--privado "${OUT}/report.json")
+        [ -f "${OUT}/privado-unavailable" ] && ARGS+=(--privado-unavailable)
+        set +e
+        python3 -I "${GITHUB_ACTION_PATH}/gate.py" "${ARGS[@]}"
+        rc=$?
+        set -e
+        echo "rc=${rc}" >> "${GITHUB_OUTPUT}"
+
+    # The comment goes out with the job's own token, never the reviewer
+    # token, so only a github-actions[bot] comment is ours to edit. Fork and
+    # Dependabot PRs get a read-only token: skip, as the sibling actions do.
+    - name: Post or update the PR comment
+      if: ${{ inputs.comment == 'true' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        PR: ${{ github.event.pull_request.number }}
+        BODY_FILE: ${{ steps.collect.outputs.dir }}/comment.md
+        TRIGGERED: ${{ steps.gate.outputs.triggered }}
+      run: |
+        set -euo pipefail
+        [ -s "${BODY_FILE}" ] || exit 0
+        ID="$(gh api --paginate "repos/${GH_REPO}/issues/${PR}/comments?per_page=100" \
+          | jq -r '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- privacy-review-gate -->"))) | .id' | head -n 1)"
+        if [ -n "${ID}" ]; then
+          gh api -X PATCH "repos/${GH_REPO}/issues/comments/${ID}" -F body=@"${BODY_FILE}" > /dev/null \
+            || echo "::warning title=privacy-review::could not update the PR comment (needs pull-requests: write)"
+        elif [ "${TRIGGERED}" = "true" ]; then
+          gh pr comment "${PR}" --body-file "${BODY_FILE}" \
+            || echo "::warning title=privacy-review::could not post the PR comment (needs pull-requests: write)"
+        fi
+
+    - name: Outcome
+      shell: bash
+      env:
+        RC: ${{ steps.gate.outputs.rc }}
+      run: |
+        [ "${RC}" = "0" ] || exit 1

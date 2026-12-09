@@ -1,0 +1,151 @@
+name: Privacy Review Gate
+
+# Reusable PR gate (issue #121, plan Step 36 Standard): a change that touches
+# personal data (privacy paths, a store from ropa.yml, a new data flow in the
+# privado report, or a filled-in PIA section) merges only with the
+# privacy-review label, an approving review on the current head from the
+# privacy owner team, and a PIA link in the body. Call it on pull_request
+# and pull_request_review so it re-evaluates when the reviewer approves.
+# Never pull_request_target: the token stays read-only on the repository
+# and only writes the PR comment. Mark the check required at Standard tier
+# (ruleset guidance in docs/privacy-review.md).
+#
+# Deliberately does NOT use step-security/harden-runner: this workflow runs in
+# the caller's context and may be consumed by private repos where third-party
+# CI telemetry is not acceptable. Egress: github.com only.
+
+on:
+  workflow_call:
+    inputs:
+      privacy-paths:
+        description: 'Comma-separated globs that need privacy review; empty uses the defaults'
+        default: ''
+        type: string
+      ropa-path:
+        description: 'RoPA file, relative to the repository root'
+        default: 'ropa.yml'
+        type: string
+      retention-path:
+        description: 'Retention policy file, relative to the repository root'
+        default: 'retention.yml'
+        type: string
+      privacy-owner:
+        description: 'Team (org/slug) whose approval counts'
+        default: 'sparkgeo/privacy'
+        type: string
+      privacy-reviewers:
+        description: 'Comma-separated logins that count when the token cannot read the team'
+        default: ''
+        type: string
+      pia-link-pattern:
+        description: 'Regex the PR body must contain'
+        default: 'docs/pia/'
+        type: string
+      use-privado-signal:
+        description: 'Read the privado-report artefact of this head for new data flows'
+        default: true
+        type: boolean
+      privado-name:
+        description: 'The name given to pii-dataflow.yml, if any (artefact privado-report-<name>)'
+        default: ''
+        type: string
+      pia-heading:
+        description: 'Markdown heading of the PIA section in the PR template'
+        default: '## Privacy impact'
+        type: string
+      label:
+        description: 'Label that marks the PR as under privacy review'
+        default: 'privacy-review'
+        type: string
+      comment:
+        description: 'Post or update the PR comment'
+        default: true
+        type: boolean
+      runs-on:
+        description: 'Runner label; use ubuntu-latest in a repo without the Blacksmith app'
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      timeout-minutes:
+        description: 'Job timeout'
+        default: 10
+        type: number
+      actions-ref:
+        description: >-
+          Ref or commit SHA of sparkgeo/github-actions to load the composite
+          from. Pin this to the SAME SHA you pinned privacy-review-gate.yml to.
+          The default floats (#282), so the job warns when this is not a
+          commit SHA.
+        default: 'main'
+        type: string
+    secrets:
+      reviewer-token:
+        description: 'Optional token with members:read to resolve the privacy-owner team; GITHUB_TOKEN cannot'
+        required: false
+    outputs:
+      triggered:
+        description: "'true' when the PR needs privacy review, 'false' when not, empty when the job was skipped (not a PR event)"
+        value: ${{ jobs.gate.outputs.triggered }}
+      complete:
+        description: "'true' when not triggered or every requirement holds; empty when the job was skipped"
+        value: ${{ jobs.gate.outputs.complete }}
+
+# No permissions block: a reusable workflow inherits the caller job's granted
+# permissions (contents: read, pull-requests: write, actions: read).
+jobs:
+  gate:
+    name: Privacy review
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    if: github.event_name == 'pull_request' || github.event_name == 'pull_request_review'
+    # A newer push or review cancels the older evaluation, so an older run
+    # cannot overwrite the comment after a newer one.
+    concurrency:
+      group: privacy-review-gate-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
+    outputs:
+      triggered: ${{ steps.gate.outputs.triggered }}
+      complete: ${{ steps.gate.outputs.complete }}
+    steps:
+      - name: Checkout repository under test
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false  # the file list comes from the API; the head tree is enough for the ropa.yml store scan
+          dissociate: true  # the composite checkout below shares the Blacksmith git mirror
+
+      # Load the composite action at the caller's actions-ref into a fixed
+      # path, then invoke it locally. Immutable only when actions-ref is a
+      # commit SHA (the Outcome step warns otherwise).
+      - name: Checkout privacy-review-gate composite action
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: |
+            .github/actions/privacy-review-gate
+          persist-credentials: false
+
+      - id: gate
+        uses: ./.sparkgeo-github-actions/.github/actions/privacy-review-gate
+        with:
+          privacy-paths: ${{ inputs.privacy-paths }}
+          privacy-owner: ${{ inputs.privacy-owner }}
+          ropa-path: ${{ inputs.ropa-path }}
+          retention-path: ${{ inputs.retention-path }}
+          privacy-reviewers: ${{ inputs.privacy-reviewers }}
+          pia-link-pattern: ${{ inputs.pia-link-pattern }}
+          use-privado-signal: ${{ inputs.use-privado-signal }}
+          privado-name: ${{ inputs.privado-name }}
+          pia-heading: ${{ inputs.pia-heading }}
+          label: ${{ inputs.label }}
+          token: ${{ secrets.reviewer-token || github.token }}
+          comment: ${{ inputs.comment }}
+
+      - name: Outcome
+        if: ${{ always() }}
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          if ! [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning title=privacy-review::actions-ref ${ACTIONS_REF} is not a commit SHA, so the gate code can change under this pin; set it to the SHA privacy-review-gate.yml is pinned to"
+          fi
