@@ -1666,6 +1666,7 @@ jobs:
     uses: sparkgeo/github-actions/.github/workflows/model-scan.yml@<SHA>
     with:
       actions-ref: <SHA>   # same SHA as above
+```
 
 ### Sigma Lint (detection as code)
 
