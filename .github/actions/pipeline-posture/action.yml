@@ -26,6 +26,9 @@ inputs:
   scope:
     description: "repo (the checked-out repository) or org (every repository in the owner organisation; needs token)."
     default: "repo"
+  path:
+    description: "Directory scanned with scope repo (relative to the workspace)."
+    default: "."
   fail-on-severity:
     description: "Fail on poutine findings at or above: critical, high, medium, low, or none (report only). poutine error = high, warning = medium, note = low (docs/gate-policy.md)."
     default: "none"
@@ -33,7 +36,7 @@ inputs:
     description: "Also run Legitify (needs token)."
     default: "false"
   token:
-    description: "Read-only token with read:org and repo scope (a GitHub App installation token is preferred). Used by poutine for scope org and by Legitify."
+    description: "poutine scope org: a GitHub App installation token or a fine-grained token with read-only metadata and contents. Legitify v1.0.11 does not accept fine-grained tokens and needs a classic token (admin:org, read:org, repo and hook scopes), which grants write: another reason it is off by default."
     default: ""
   poutine-version:
     description: "poutine release (with the leading v)."
@@ -60,6 +63,17 @@ outputs:
 runs:
   using: "composite"
   steps:
+    # Bad inputs fail before the scan, so the error cannot read like a gate failure.
+    - name: Check inputs
+      shell: bash
+      env:
+        SCOPE: ${{ inputs.scope }}
+        FAIL_ON: ${{ inputs.fail-on-severity }}
+      run: |
+        set -euo pipefail
+        case "${SCOPE}" in repo|org) ;; *) echo "::error title=pipeline-posture::scope must be repo or org, got '${SCOPE}'"; exit 1 ;; esac
+        case "${FAIL_ON}" in critical|high|medium|low|none) ;; *) echo "::error title=pipeline-posture::fail-on-severity must be critical, high, medium, low or none, got '${FAIL_ON}'"; exit 1 ;; esac
+
     - name: Install poutine
       shell: bash
       env:
@@ -86,16 +100,23 @@ runs:
       shell: bash
       env:
         SCOPE: ${{ inputs.scope }}
+        SCAN_PATH: ${{ inputs.path }}
         ORG: ${{ github.repository_owner }}
-        GH_TOKEN: ${{ inputs.token }}
+        TOKEN: ${{ inputs.token }}
       run: |
         set -euo pipefail
         OUT="${RUNNER_TEMP}/poutine.sarif"
         case "${SCOPE}" in
-          repo) "${RUNNER_TEMP}/poutine" analyze_local . --format sarif --quiet --disable-version-check > "${OUT}" ;;
+          repo)
+            # No token: analyze_local reads files only, so the org token stays away from it.
+            ( cd "${SCAN_PATH}" && "${RUNNER_TEMP}/poutine" analyze_local . --format sarif --quiet --disable-version-check ) > "${RUNNER_TEMP}/poutine-raw.sarif"
+            # The reusable workflow checks this action out under .sparkgeo-*; its files are not the caller's findings.
+            jq '.runs[].results |= map(select(.locations[0].physicalLocation.artifactLocation.uri | startswith(".sparkgeo-") | not))' \
+              "${RUNNER_TEMP}/poutine-raw.sarif" > "${OUT}" ;;
           org)
-            [ -n "${GH_TOKEN}" ] || { echo "::error title=pipeline-posture::scope org needs the token input"; exit 1; }
-            "${RUNNER_TEMP}/poutine" analyze_org "${ORG}" --format sarif --quiet --disable-version-check > "${OUT}" ;;
+            [ -n "${TOKEN}" ] || { echo "::error title=pipeline-posture::scope org needs the token input"; exit 1; }
+            # No --quiet: per-repository progress and errors (rate limits, clone failures) stay in the log.
+            GH_TOKEN="${TOKEN}" "${RUNNER_TEMP}/poutine" analyze_org "${ORG}" --format sarif --disable-version-check > "${OUT}" ;;
           *) echo "::error title=pipeline-posture::scope must be repo or org"; exit 1 ;;
         esac
         echo "sarif=${OUT}" >> "${GITHUB_OUTPUT}"
@@ -105,10 +126,15 @@ runs:
       shell: bash
       env:
         SARIF: ${{ steps.poutine.outputs.sarif }}
-      run: bash "${GITHUB_ACTION_PATH}/summary.sh" "${SARIF}" none >> "${GITHUB_OUTPUT}"
+        FAIL_ON: ${{ inputs.fail-on-severity }}
+      # Report-only here (none); the heading names the gate the last step applies.
+      run: bash "${GITHUB_ACTION_PATH}/summary.sh" "${SARIF}" none "${FAIL_ON}" >> "${GITHUB_OUTPUT}"
 
+    # Scope org writes one SARIF run per repository with the same tool name: code scanning rejects several runs
+    # of one tool and category in a file, and the locations are files in other repositories. Summary only.
     - name: Upload poutine SARIF
-      if: inputs.sarif-upload == 'true'
+      id: upload-poutine
+      if: inputs.sarif-upload == 'true' && inputs.scope == 'repo'
       uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
       with:
         sarif_file: ${{ steps.poutine.outputs.sarif }}
@@ -145,16 +171,34 @@ runs:
         if [ "${SCOPE}" = "org" ]; then TARGET=(--org "${ORG}"); else TARGET=(--repo "${REPO}"); fi
         "${TMP}/legitify" analyze "${TARGET[@]}" --failed-only --output-format sarif --output-file "${OUT}" \
           --error-file "${RUNNER_TEMP}/legitify-error.log" --permissions-file "${RUNNER_TEMP}/legitify-permissions.json"
-        echo "sarif=${OUT}" >> "${GITHUB_OUTPUT}"
-        { echo "### Legitify (${SCOPE})"; echo; jq -r '"\([.runs[].results[]] | length) failed policies"' "${OUT}"; } >> "${GITHUB_STEP_SUMMARY}"
+        # Legitify may write no file when nothing failed; the upload step then has nothing to send.
+        [ -s "${OUT}" ] && echo "sarif=${OUT}" >> "${GITHUB_OUTPUT}"
+        {
+          echo "### Legitify (${SCOPE})"; echo
+          if [ -s "${OUT}" ]; then jq -r '"\([.runs[].results[]?] | length) failed policies"' "${OUT}"; else echo "No SARIF written (no failed policies)."; fi
+          # Policies Legitify could not evaluate (missing token permissions) are in the error file.
+          # Policies skipped for missing token permissions: Legitify still exits 0, so a low count may mean little was checked.
+          if [ -s "${RUNNER_TEMP}/legitify-permissions.json" ]; then echo; echo "Skipped for missing permissions (see the log for the list): $(jq 'length' "${RUNNER_TEMP}/legitify-permissions.json" 2>/dev/null || echo unknown)"; cat "${RUNNER_TEMP}/legitify-permissions.json" >&2; fi
+          if [ -s "${RUNNER_TEMP}/legitify-error.log" ]; then echo; echo "Errors (last 20 lines):"; echo '```'; tail -n 20 "${RUNNER_TEMP}/legitify-error.log"; echo '```'; fi
+        } >> "${GITHUB_STEP_SUMMARY}"
 
     - name: Upload Legitify SARIF
-      if: inputs.run-legitify == 'true' && inputs.sarif-upload == 'true'
+      id: upload-legitify
+      # Scope org results describe other repositories: summary only, as for poutine.
+      if: inputs.run-legitify == 'true' && inputs.sarif-upload == 'true' && inputs.scope == 'repo' && steps.legitify.outputs.sarif != ''
       uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
       with:
         sarif_file: ${{ steps.legitify.outputs.sarif }}
         category: legitify
       continue-on-error: true
+
+    # continue-on-error keeps a failed upload from hiding the gate, but it must not look like a clean run.
+    - name: Report failed uploads
+      if: always() && (steps.upload-poutine.outcome == 'failure' || steps.upload-legitify.outcome == 'failure')
+      shell: bash
+      run: |
+        echo "::warning title=pipeline-posture::a SARIF upload failed, so the Security tab does not show this run; check the caller grants security-events: write and the file is within the code scanning limits"
+        echo "**SARIF upload failed**: the Security tab does not show this run." >> "${GITHUB_STEP_SUMMARY}"
 
     - name: Apply fail-on-severity
       if: inputs.fail-on-severity != 'none'

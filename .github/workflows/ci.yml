@@ -5088,6 +5088,50 @@ jobs:
       - name: Fixture repository
         run: tests/poutine/run.sh "${RUNNER_TEMP}/poutine"
 
+      # The composite on the fixture: outputs at fail-on-severity none, then the gate
+      # step at high (must fail), then the input and token guards (must fail).
+      - id: fixture
+        uses: ./.github/actions/pipeline-posture
+        with:
+          path: tests/poutine/fixtures/repo
+          sarif-upload: "false"
+
+      - id: gate
+        continue-on-error: true
+        uses: ./.github/actions/pipeline-posture
+        with:
+          path: tests/poutine/fixtures/repo
+          fail-on-severity: high
+          sarif-upload: "false"
+
+      - id: bad-input
+        continue-on-error: true
+        uses: ./.github/actions/pipeline-posture
+        with:
+          fail-on-severity: error
+          sarif-upload: "false"
+
+      - id: legitify-no-token
+        continue-on-error: true
+        uses: ./.github/actions/pipeline-posture
+        with:
+          path: tests/poutine/fixtures/repo
+          run-legitify: "true"
+          sarif-upload: "false"
+
+      - name: Assert the composite runs
+        env:
+          COUNTS: ${{ steps.fixture.outputs.error-count }}/${{ steps.fixture.outputs.warning-count }}/${{ steps.fixture.outputs.note-count }}
+          SARIF: ${{ steps.fixture.outputs.sarif }}
+          GATE: ${{ steps.gate.outcome }}
+          BAD_INPUT: ${{ steps.bad-input.outcome }}
+          NO_TOKEN: ${{ steps.legitify-no-token.outcome }}
+        run: |
+          [ "${COUNTS}" = "1/1/0" ] || { echo "::error title=pipeline-posture::expected 1/1/0 error/warning/note on the fixture, got ${COUNTS}"; exit 1; }
+          [ -s "${SARIF}" ] || { echo "::error title=pipeline-posture::sarif output '${SARIF}' is not a file"; exit 1; }
+          [ "${GATE}/${BAD_INPUT}/${NO_TOKEN}" = "failure/failure/failure" ] \
+            || { echo "::error title=pipeline-posture::expected gate, bad input and Legitify-without-token to fail, got ${GATE}/${BAD_INPUT}/${NO_TOKEN}"; exit 1; }
+
   pipeline-posture-workflow:
     name: Pipeline posture (workflow)
     uses: ./.github/workflows/pipeline-posture.yml
@@ -5114,4 +5158,5 @@ jobs:
           ERRORS: ${{ needs.pipeline-posture-workflow.outputs.error-count }}
         run: |
           # Report-only on this repository: the count varies with the workflows here, but it must be a number.
+          # The tests/poutine fixture is outside the scanned tree's .github/workflows, so it is not in this count.
           [[ "${ERRORS}" =~ ^[0-9]+$ ]] || { echo "::error title=pipeline-posture::error-count output is '${ERRORS}', expected a number"; exit 1; }

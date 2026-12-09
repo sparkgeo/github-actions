@@ -54,7 +54,7 @@ on:
         type: string
     secrets:
       POSTURE_TOKEN:
-        description: 'Read-only token with read:org and repo scope (GitHub App installation token preferred); poutine org scope and Legitify'
+        description: 'poutine scope org: GitHub App or fine-grained token, read-only metadata and contents. Legitify needs a classic token whose scopes grant write (see README)'
         required: false
     outputs:
       error-count:
