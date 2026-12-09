@@ -62,9 +62,9 @@ The same gate applies to a compensating control cited in a [security exception](
 
 ## 7. Test-case schema
 
-Every detection rule kept as code (Sigma, checked by `sigma-lint.yml`, #177) has one test case that names the technique that must fire it. Without a test case the rule is unproven and the lint fails.
+Every detection rule kept as code (Sigma, checked by `sigma-lint.yml`, #177; see [`sigma.md`](sigma.md) for the gate) has one test case that names the technique that must fire it. Without a test case the rule is unproven and the lint fails.
 
-File: `<tests-dir>/<rule-id>.yml`
+File: `<tests-dir>/<rule-id>.yml` (or `.yaml`)
 
 ```yaml
 technique: T1136.003          # ATT&CK technique id the rule detects
@@ -77,4 +77,4 @@ steps: |                      # manual sources only
   Create an IAM user with AdministratorAccess from a non-admin session.
 ```
 
-`stratus-red-team.yml` reads `stratus:` sources to build its technique list. Its run summary, not the lint, reports a rule as stale when the last run did not record the test case's `expect` outcome; the lint only checks that the test case exists and is well formed.
+`stratus-red-team.yml` reads `stratus:` sources to build its technique list. Its run summary, not the lint, reports a rule as stale when the last run did not record the test case's `expect` outcome. The lint checks that the test case exists and is well formed, and separately lists rules whose `modified` date is older than `stale-days` for review.
