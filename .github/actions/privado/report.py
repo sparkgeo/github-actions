@@ -54,30 +54,30 @@ def rel(path):
 
 def extract(data):
     """Sets that describe the map: sources, sinks per category, destinations, collection endpoints, flows."""
-    sources = {s["id"]: s.get("name", s["id"]) for s in data.get("sources", []) if s.get("id")}
+    sources = {s["id"]: s.get("name", s["id"]) for s in data.get("sources") or [] if s.get("id")}
     sinks = {c: {} for c in CATEGORIES}
     flows = set()
     for cat, entries in (data.get("dataFlow") or {}).items():
         if cat not in sinks:
             continue
-        for entry in entries:
+        for entry in entries or []:
             src = entry.get("sourceId", "")
-            for sink in entry.get("sinks", []):
+            for sink in entry.get("sinks") or []:
                 sid = sink.get("id", "")
-                dests = [u.strip('"') for u in sink.get("apiUrl", [])] or list(sink.get("domains", []))
+                dests = [u.strip('"') for u in sink.get("apiUrl") or []] or list(sink.get("domains") or [])
                 d = sinks[cat].setdefault(sid, {"name": sink.get("name", sid), "destinations": set(), "sources": set(), "files": set()})
                 d["destinations"].update(dests)
                 d["sources"].add(src)
-                for p in sink.get("paths", []):
-                    for node in p.get("path", []):
+                for p in sink.get("paths") or []:
+                    for node in p.get("path") or []:
                         if node.get("fileName"):
                             d["files"].add(f"{rel(node['fileName'])}:{node.get('lineNumber', '')}")
                 flows.add((src, cat, sid))
     destinations = {dest for d in sinks[GATED].values() for dest in d["destinations"]}
     endpoints = set()
-    for coll in data.get("collections", []):
-        for c in coll.get("collections", []):
-            for occ in c.get("occurrences", []):
+    for coll in data.get("collections") or []:
+        for c in coll.get("collections") or []:
+            for occ in c.get("occurrences") or []:
                 if occ.get("endPoint"):
                     endpoints.add(occ["endPoint"])
             if c.get("endPoint"):

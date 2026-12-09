@@ -96,6 +96,11 @@ jq '.sources += [{"name": "no id"}]' "${FIX}" > "${TMP}/noid.json"
 set +e; python3 -I "${REPORT}" --report "${TMP}/noid.json" > "${TMP}/noid.log" 2>&1; rc=$?; set -e
 [ "${rc}" -eq 0 ] || fail "source without id: $(tail -3 "${TMP}/noid.log")"
 
+echo "== explicit nulls in the report are treated as empty"
+jq '.sources += [{"name": "no id"}] | .collections = null | .dataFlow.storages = null | .dataFlow.third_parties[0].sinks[0].paths = null' "${FIX}" > "${TMP}/nulls.json"
+set +e; python3 -I "${REPORT}" --report "${TMP}/nulls.json" > "${TMP}/nulls.log" 2>&1; rc=$?; set -e
+[ "${rc}" -eq 0 ] || fail "nulls: $(tail -3 "${TMP}/nulls.log")"
+
 echo "== missing report is an error"
 set +e; python3 -I "${REPORT}" --report "${TMP}/nope.json" > "${TMP}/nope.log" 2>&1; rc=$?; set -e
 { [ "${rc}" -eq 1 ] && grep -q '^::error title=pii-dataflow::privado report .* does not exist' "${TMP}/nope.log"; } || fail "missing report"
