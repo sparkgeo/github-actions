@@ -31,7 +31,8 @@ Copy as is; it is the same as this repo's own config.
   not document what Dependabot does with a glob that matches nothing.
 - `cooldown` lets a release settle for 7 days before it is proposed. This is
   inside the [plan](https://github.com/sparkgeo/systeam-home/blob/main/docs/security/universal_secops_plan.md)'s 3 to 7 day range (Step 3 Baseline); the Renovate preset
-  (#86) is to set the matching `minimumReleaseAge: "7 days"`.
+  (#86, `default.json`) sets `minimumReleaseAge: "5 days"`, as issue #86
+  specifies; both are inside the range.
 - The group with `group-by: dependency-name` opens one PR per action update,
   covering every directory that pins it. Without `group-by`, Dependabot opens a
   separate PR for each directory. A major bump is still its own PR, because
