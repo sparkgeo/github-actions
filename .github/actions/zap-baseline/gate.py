@@ -1,13 +1,19 @@
 """Gate a ZAP baseline JSON report (issue #65).
 
-Usage: gate.py --report zap.json --fail-on high|medium|low|none [--rules rules.tsv]
+Usage: gate.py --report zap.json --fail-on-severity critical|high|medium|low|none [--rules rules.tsv]
+       gate.py --rules rules.tsv   (check the rules file only, before the scan)
 
-Annotates each alert and fails when one is at or above fail-on. The rules
-file is ZAP's own baseline config (`<plugin id>\\t<IGNORE|INFO|WARN|FAIL>\\t(name)`),
-and it overrides the risk threshold per rule:
+Annotates each alert and fails when one is at or above fail-on-severity
+(docs/gate-policy.md: ZAP High is high, Medium medium, Low low; critical
+blocks on High like high). The rules file is ZAP's own baseline config,
+parsed as zap-baseline.py parses it (docker/zap_common.py load_config): at
+least three tab-separated fields per line, `<plugin id>\\t<level>\\t<text>`.
 - IGNORE drops the alert;
-- INFO and WARN report it without blocking;
-- FAIL blocks whatever its risk.
+- PASS, INFO and WARN report it without blocking;
+- FAIL blocks whatever its risk;
+- OUTOFSCOPE drops the alert's URLs that match the regex in the third field,
+  for a comma-separated list of plugin ids or `*`; an alert with no URL left
+  is dropped. ZAP applies these to its own summary but not to the JSON report.
 Prints high-count, medium-count, low-count, info-count and blocking-count
 for GITHUB_OUTPUT; exits 1 when something blocks.
 """
@@ -15,62 +21,100 @@ for GITHUB_OUTPUT; exits 1 when something blocks.
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
 RISK = {3: "High", 2: "Medium", 1: "Low", 0: "Informational"}
-THRESHOLD = {"high": 3, "medium": 2, "low": 1, "none": 99}
+THRESHOLD = {"critical": 3, "high": 3, "medium": 2, "low": 1, "none": 99}
+LEVELS = {"PASS", "IGNORE", "INFO", "WARN", "FAIL"}
+
+
+def esc(text, prop=False):
+    """Escape workflow-command text (and, for properties, ':' and ',')."""
+    text = str(text).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    return text.replace(":", "%3A").replace(",", "%2C") if prop else text
+
+
+def cell(text):
+    """One Markdown table cell: no line breaks, no column separators."""
+    return " ".join(str(text).split()).replace("|", "\\|")
 
 
 def load_rules(path):
-    rules = {}
+    rules, scope = {}, {}
     if not path:
-        return rules
+        return rules, scope
     for n, line in enumerate(Path(path).read_text().splitlines(), 1):
-        parts = line.split("\t")
-        if not line.strip() or line.lstrip().startswith("#") or len(parts) < 2:
+        if line.startswith("#") or not line.strip():
             continue
-        if parts[1] not in {"IGNORE", "INFO", "WARN", "FAIL"}:
-            sys.exit(f"::error file={path},line={n},title=zap-baseline::rule level must be IGNORE, INFO, WARN or FAIL, got '{parts[1]}'")
-        rules[parts[0].strip()] = parts[1]
-    return rules
+        where = f"file={esc(path, True)},line={n},title=zap-baseline"
+        if line.count("\t") < 2:
+            sys.exit(f"::error {where}::each rule needs three tab-separated fields (<plugin id>, <level>, <text>); "
+                     "ZAP rejects this line")
+        key, level, text = line.rstrip().split("\t", 2)
+        if level == "OUTOFSCOPE":
+            try:
+                pattern = re.compile(text)
+            except re.error as err:
+                sys.exit(f"::error {where}::OUTOFSCOPE regex does not compile: {esc(err)}")
+            for plugin in key.split(","):
+                scope.setdefault(plugin, []).append(pattern)
+        elif level in LEVELS:
+            rules[key] = level
+        else:
+            sys.exit(f"::error {where}::rule level must be PASS, IGNORE, INFO, WARN, FAIL or OUTOFSCOPE, got '{esc(level)}'")
+    return rules, scope
+
+
+def in_scope(plugin, uri, scope):
+    return not any(p.match(uri) for p in scope.get("*", []) + scope.get(plugin, []))
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--report", required=True)
-    ap.add_argument("--fail-on", default="high", choices=sorted(THRESHOLD))
+    ap.add_argument("--report", help="ZAP JSON report; omit to only check the rules file")
+    ap.add_argument("--fail-on-severity", default="high", choices=sorted(THRESHOLD))
     ap.add_argument("--rules", default="")
     args = ap.parse_args()
 
-    rules = load_rules(args.rules)
-    threshold = THRESHOLD[args.fail_on]
+    rules, scope = load_rules(args.rules)
+    if not args.report:
+        return 0
+    threshold = THRESHOLD[args.fail_on_severity]
+    try:
+        sites = json.loads(Path(args.report).read_text()).get("site", [])
+    except (OSError, ValueError, AttributeError) as err:
+        sys.exit(f"::error title=zap-baseline::cannot read the ZAP report {esc(args.report)}: {esc(err)}")
     counts = {"high": 0, "medium": 0, "low": 0, "info": 0, "blocking": 0}
     rows = []
-    for site in json.loads(Path(args.report).read_text()).get("site", []):
+    for site in sites:
         for alert in site.get("alerts", []):
             plugin = str(alert.get("pluginid", ""))
             rule = rules.get(plugin)
             if rule == "IGNORE":
                 continue
+            instances = alert.get("instances", [])
+            uris = [i.get("uri", "") for i in instances if in_scope(plugin, i.get("uri", ""), scope)]
+            if instances and not uris:
+                continue
             risk = int(alert.get("riskcode", 0))
             counts[{3: "high", 2: "medium", 1: "low"}.get(risk, "info")] += 1
-            blocks = rule == "FAIL" or (rule not in {"INFO", "WARN"} and risk >= threshold)
+            blocks = rule == "FAIL" or (rule not in {"PASS", "INFO", "WARN"} and risk >= threshold)
             counts["blocking"] += blocks
-            uris = [i.get("uri", "") for i in alert.get("instances", [])]
             name = alert.get("name") or alert.get("alert", plugin)
             msg = (f"{name} ({RISK.get(risk, risk)}, plugin {plugin}) on {len(uris)} URL(s), "
                    f"e.g. {uris[0] if uris else site.get('@name', '')}")
             if blocks:
-                print(f"::error title=ZAP baseline::{msg}", file=sys.stderr)
+                print(f"::error title=ZAP baseline::{esc(msg)}", file=sys.stderr)
             elif risk >= 1:
-                print(f"::warning title=ZAP baseline::{msg}", file=sys.stderr)
+                print(f"::warning title=ZAP baseline::{esc(msg)}", file=sys.stderr)
             status = "blocks" if blocks else (rule or "reported")
-            rows.append((-risk, f"| {RISK.get(risk, risk)} | {name} | {plugin} | {len(uris)} | {status} |"))
+            rows.append((-risk, f"| {RISK.get(risk, risk)} | {cell(name)} | {cell(plugin)} | {len(uris)} | {status} |"))
 
     totals = (f"High {counts['high']}, Medium {counts['medium']}, Low {counts['low']}, "
               f"Informational {counts['info']}; {counts['blocking']} blocking.")
-    summary = [f"### ZAP baseline (fail-on: {args.fail_on})", "", totals, ""]
+    summary = [f"### ZAP baseline (fail-on-severity: {args.fail_on_severity})", "", totals, ""]
     if rows:
         summary += ["| Risk | Alert | Plugin | URLs | Status |", "|---|---|---|---|---|",
                     *(line for _, line in sorted(rows))]

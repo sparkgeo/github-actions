@@ -3,7 +3,7 @@ name: DAST Baseline
 # Reusable passive DAST gate (SecOps plan Step 5; issue #65): the ZAP
 # baseline scan against a running preview or staging deployment. Passive
 # rules only, no attack payloads, so it is safe on shared environments and
-# fast enough for every PR. Fails at or above fail-on; a ZAP rules file in the
+# fast enough for every PR. Fails at or above fail-on-severity; a ZAP rules file in the
 # calling repository ignores, downgrades or forces individual rules. The
 # HTML, JSON and Markdown reports are uploaded as an artefact on every run.
 #
@@ -23,12 +23,12 @@ on:
         description: 'Path to a ZAP rules TSV in the consuming repo (IGNORE/INFO/WARN/FAIL per rule)'
         default: ''
         type: string
-      fail-on:
-        description: 'Minimum ZAP risk level to fail: high|medium|low|none'
+      fail-on-severity:
+        description: 'docs/gate-policy.md level that fails the job: critical|high|medium|low|none (ZAP High = high)'
         default: 'high'
         type: string
       spider-minutes:
-        description: 'Minutes the ZAP spider runs'
+        description: 'Whole minutes the ZAP spider runs'
         default: 1
         type: number
       runs-on:
@@ -39,6 +39,14 @@ on:
         description: 'Job timeout'
         default: 20
         type: number
+      upload-report:
+        description: 'Upload the reports as an artefact (kept 14 days). They list target URLs and evidence: set false in a public repository unless the findings may be public'
+        default: true
+        type: boolean
+      report-name:
+        description: 'Artefact name for the reports; set a distinct one when a run calls this workflow more than once'
+        default: 'zap-baseline-report'
+        type: string
       actions-ref:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the
@@ -58,9 +66,9 @@ jobs:
     name: ZAP baseline
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
-    # A newer scan of the same URL from the same ref replaces a running one.
+    # A newer scan of the same URL from the same caller workflow and ref replaces a running one.
     concurrency:
-      group: dast-baseline-${{ github.repository }}-${{ github.ref }}-${{ inputs.target-url }}
+      group: dast-baseline-${{ github.repository }}-${{ github.workflow }}-${{ github.ref }}-${{ inputs.target-url }}
       cancel-in-progress: true
     outputs:
       blocking-count: ${{ steps.zap.outputs.blocking-count }}
@@ -89,17 +97,18 @@ jobs:
         with:
           target-url: ${{ inputs.target-url }}
           rules-file: ${{ inputs.rules-file }}
-          fail-on: ${{ inputs.fail-on }}
+          fail-on-severity: ${{ inputs.fail-on-severity }}
           spider-minutes: ${{ inputs.spider-minutes }}
           report-dir: ${{ runner.temp }}/zap-report
 
       - name: Upload ZAP reports
-        if: always()
+        if: always() && inputs.upload-report
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: zap-baseline-report
+          name: ${{ inputs.report-name }}
           path: ${{ runner.temp }}/zap-report/
           if-no-files-found: ignore
+          retention-days: 14
 
       - name: Outcome
         if: ${{ always() }}

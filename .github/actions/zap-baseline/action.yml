@@ -8,9 +8,14 @@ description: |
   Runs the pinned ghcr.io/zaproxy/zaproxy:stable image (ZAP 2.17.0) with
   --network host, so a target started in the same job on localhost is
   reachable. Writes zap.json, zap.html and zap.md to report-dir. gate.py
-  annotates each alert and fails at or above fail-on. The rules file is
-  ZAP's own baseline config: IGNORE drops a rule, INFO or WARN reports it
-  without blocking, and FAIL blocks it whatever its risk.
+  annotates each alert and fails at or above fail-on-severity
+  (docs/gate-policy.md). The rules file is ZAP's own baseline config:
+  IGNORE drops a rule, PASS, INFO or WARN reports it without blocking, FAIL
+  blocks it whatever its risk, and OUTOFSCOPE drops matching URLs.
+
+  The rules file comes from the checked-out repository, so on a pull request
+  it is the PR's own copy: protect it with CODEOWNERS and required
+  code-owner review, as for any gate exception file.
 
   Required permissions on the calling job: contents: read.
 inputs:
@@ -18,13 +23,13 @@ inputs:
     description: "URL of the running application, including the protocol."
     required: true
   rules-file:
-    description: "Path to a ZAP baseline rules file (<plugin id>\\t<IGNORE|INFO|WARN|FAIL>\\t(name)) in the repository."
+    description: "Path to a ZAP baseline rules file (<plugin id>\\t<PASS|IGNORE|INFO|WARN|FAIL|OUTOFSCOPE>\\t<text>) in the repository."
     default: ""
-  fail-on:
-    description: "Lowest ZAP risk that fails the job: high, medium, low, or none."
+  fail-on-severity:
+    description: "docs/gate-policy.md level that fails the job: critical, high, medium, low or none. ZAP High is high (critical blocks on High too), Medium medium, Low low."
     default: "high"
   spider-minutes:
-    description: "Minutes the spider runs (zap-baseline.py -m)."
+    description: "Whole minutes the spider runs (zap-baseline.py -m)."
     default: "1"
   report-dir:
     description: "Directory the reports are written to."
@@ -42,6 +47,9 @@ outputs:
   low-count:
     description: "Low-risk alerts."
     value: ${{ steps.gate.outputs.low-count }}
+  info-count:
+    description: "Informational alerts."
+    value: ${{ steps.gate.outputs.info-count }}
   blocking-count:
     description: "Alerts that fail the job."
     value: ${{ steps.gate.outputs.blocking-count }}
@@ -62,17 +70,25 @@ runs:
       run: |
         set -euo pipefail
         case "${TARGET}" in http://*|https://*) ;; *) echo "::error title=zap-baseline::target-url must start with http:// or https://"; exit 1 ;; esac
+        [[ "${MINUTES}" =~ ^[1-9][0-9]*$ ]] || { echo "::error title=zap-baseline::spider-minutes must be a whole number of minutes, got '${MINUTES}'"; exit 1; }
         mkdir -p "${OUT}"
-        # The image runs as the zap user, not the runner's; it must be able to write the reports.
+        # The image runs as the zap user (uid 1000), not the runner's; it must be able to write the reports.
+        # The directory holds only this run's reports.
         chmod 777 "${OUT}"
+        # These options keep zap-baseline.py on its Automation Framework path, whose report holds only
+        # alerts on the target's context (not redirect hosts). -g, -n, -p, -i, -l, -U, --hook or
+        # --autooff switch to the legacy path, whose JSON report covers every host: gate.py would then count those too.
         args=(-t "${TARGET}" -J zap.json -r zap.html -w zap.md -I -m "${MINUTES}")
         if [ -n "${RULES}" ]; then
           [ -f "${RULES}" ] || { echo "::error title=zap-baseline::rules-file not found: ${RULES}"; exit 1; }
+          # ZAP exits 3 on a malformed rules file, which reads like an unreachable target: check it first.
+          python3 -I "${GITHUB_ACTION_PATH}/gate.py" --rules "${RULES}"
           cp "${RULES}" "${OUT}/rules.tsv"
           args+=(-c rules.tsv)
         fi
         status=0
-        docker run --rm --network host -v "$(realpath "${OUT}"):/zap/wrk:rw" "${IMAGE}" zap-baseline.py "${args[@]}" \
+        # Host network so localhost targets work; no added privileges for the scanner.
+        docker run --rm --network host --cap-drop ALL --security-opt no-new-privileges -v "$(realpath "${OUT}"):/zap/wrk:rw" "${IMAGE}" zap-baseline.py "${args[@]}" \
           > "${OUT}/zap-output.txt" 2>&1 || status=$?
         # 0 pass, 1 a FAIL rule matched, 2 warnings (not with -I); anything else is a ZAP error.
         if [ "${status}" -gt 2 ] || [ ! -s "${OUT}/zap.json" ]; then
@@ -88,7 +104,7 @@ runs:
       env:
         OUT: ${{ inputs.report-dir }}
         RULES: ${{ inputs.rules-file }}
-        FAIL_ON: ${{ inputs.fail-on }}
+        FAIL_ON: ${{ inputs.fail-on-severity }}
       run: |
         set -euo pipefail
-        python3 -I "${GITHUB_ACTION_PATH}/gate.py" --report "${OUT}/zap.json" --fail-on "${FAIL_ON}" --rules "${RULES}" >> "${GITHUB_OUTPUT}"
+        python3 -I "${GITHUB_ACTION_PATH}/gate.py" --report "${OUT}/zap.json" --fail-on-severity "${FAIL_ON}" --rules "${RULES}" >> "${GITHUB_OUTPUT}"
