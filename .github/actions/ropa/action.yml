@@ -59,7 +59,14 @@ runs:
       run: |
         set -euo pipefail
         ENV="${RUNNER_TEMP}/ropa-env"
-        [ -x "${ENV}/bin/python" ] || { python3 -I -m venv "${ENV}"; "${ENV}/bin/python" -I -m pip install --quiet --disable-pip-version-check --retries 5 --timeout 30 -r "${GITHUB_ACTION_PATH}/requirements.txt"; }
+        REQ="${GITHUB_ACTION_PATH}/requirements.txt"
+        # Reuse a venv built from the same requirements (a second call in the job); rebuild otherwise.
+        if ! cmp -s "${REQ}" "${ENV}/requirements.txt"; then
+          rm -rf "${ENV:?}"
+          python3 -I -m venv "${ENV}"
+          "${ENV}/bin/python" -I -m pip install --quiet --disable-pip-version-check --retries 5 --timeout 30 --require-hashes --no-deps -r "${REQ}"
+          cp "${REQ}" "${ENV}/requirements.txt"
+        fi
         echo "python=${ENV}/bin/python" >> "${GITHUB_OUTPUT}"
 
     - id: check

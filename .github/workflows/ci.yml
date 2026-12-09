@@ -3898,8 +3898,12 @@ jobs:
           ACTIVITIES: ${{ steps.example.outputs.activity-count }}
           MISSING: ${{ steps.example.outputs.missing-count }}
           ERRORS: ${{ steps.example.outputs.error-count }}
+          REPORT: ${{ runner.temp }}/ropa-report.json
         run: |
           { [ "${ACTIVITIES}" = "2" ] && [ "${MISSING}" = "2" ] && [ "${ERRORS}" = "0" ]; } || { echo "::error title=ropa::expected 2 activities, 2 missing, 0 errors; got ${ACTIVITIES}/${MISSING}/${ERRORS}"; exit 1; }
+          # The two gaps are the sessions table and the CRM sink, not any two.
+          jq -e '[.missing[] | select(startswith("store stacks/prod:aws_dynamodb_table.sessions ") or startswith("third-party sink Sinks.ThirdParties.API.api.example-crm.com "))] | length == 2' "${REPORT}" > /dev/null \
+            || { echo "::error title=ropa::expected the sessions store and the CRM sink as the gaps; got $(jq -c .missing "${REPORT}")"; exit 1; }
 
   # Dogfood the reusable workflow on the example record and the committed
   # fixtures, advisory, without a comment; the verify job checks the output.
@@ -3926,9 +3930,12 @@ jobs:
     steps:
       - name: The workflow reported the two gaps
         env:
+          ACTIVITIES: ${{ needs.ropa-workflow.outputs.activity-count }}
           MISSING: ${{ needs.ropa-workflow.outputs.missing-count }}
+          ORPHANS: ${{ needs.ropa-workflow.outputs.orphan-count }}
+          ERRORS: ${{ needs.ropa-workflow.outputs.error-count }}
         run: |
-          [ "${MISSING}" = "2" ] || { echo "::error title=ropa::expected missing-count 2 from the workflow, got '${MISSING}'"; exit 1; }
+          [ "${ACTIVITIES}/${MISSING}/${ORPHANS}/${ERRORS}" = "2/2/0/0" ] || { echo "::error title=ropa::expected 2 activities, 2 missing, 0 orphans, 0 errors from the workflow, got '${ACTIVITIES}/${MISSING}/${ORPHANS}/${ERRORS}'"; exit 1; }
 
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate

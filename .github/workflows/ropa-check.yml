@@ -3,7 +3,8 @@ name: RoPA Check
 # Reusable PR gate (issue #119, plan Step 36): ropa.yml is the record of
 # processing activities; this validates it and checks it for completeness
 # against the asset inventory (the asset-inventory-latest release from #115)
-# and the privado data-flow report (the privado-report artefact from #99),
+# and the privado data-flow report (the privado-baseline artefact that
+# pii-dataflow.yml uploads on each default-branch push, #99),
 # with one updating PR comment listing the gaps. Baseline tier: fail-on none
 # (advisory); Standard: missing (default) or all.
 #
@@ -25,7 +26,11 @@ on:
         default: ''
         type: string
       privado-report-path:
-        description: 'privado report committed in the repository; empty downloads the newest privado-report artefact from the default branch when one exists'
+        description: 'privado report committed in the repository; empty downloads the newest privado-baseline artefact from a default-branch run in this repository when one exists'
+        default: ''
+        type: string
+      privado-name:
+        description: 'The name input given to pii-dataflow.yml, if any (its artefact is privado-baseline-<name>)'
         default: ''
         type: string
       fail-on:
@@ -33,7 +38,7 @@ on:
         default: 'missing'
         type: string
       comment:
-        description: 'Post or update the PR comment'
+        description: 'Post or update the PR comment (skipped on fork and Dependabot PRs, whose token is read-only)'
         default: true
         type: boolean
       runs-on:
@@ -53,9 +58,18 @@ on:
         default: 'main'
         type: string
     outputs:
+      activity-count:
+        description: 'Activities in ropa.yml'
+        value: ${{ jobs.ropa.outputs.activity-count }}
       missing-count:
         description: 'Stores and sinks without an activity, plus placeholders'
         value: ${{ jobs.ropa.outputs.missing-count }}
+      orphan-count:
+        description: 'Stores and sinks in ropa.yml that the inventory or report does not know'
+        value: ${{ jobs.ropa.outputs.orphan-count }}
+      error-count:
+        description: 'Errors at the chosen fail-on level (schema and input errors always count)'
+        value: ${{ jobs.ropa.outputs.error-count }}
 
 # No permissions block: a reusable workflow inherits the caller job's granted
 # permissions.
@@ -64,8 +78,16 @@ jobs:
     name: RoPA check
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
+    # A newer push cancels the older check, so an older run cannot overwrite
+    # the comment after a newer one.
+    concurrency:
+      group: ropa-check-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
     outputs:
+      activity-count: ${{ steps.check.outputs.activity-count }}
       missing-count: ${{ steps.check.outputs.missing-count }}
+      orphan-count: ${{ steps.check.outputs.orphan-count }}
+      error-count: ${{ steps.check.outputs.error-count }}
     steps:
       - name: Checkout repository under test
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -87,6 +109,10 @@ jobs:
             policies/privacy
           persist-credentials: false
 
+      # A missing release or artefact means "not set up yet" (notice). A failed
+      # API call or download is a warning with the error, never silent. The
+      # artefact must come from a default-branch run in this repository (not a
+      # fork); privado-baseline is the raw privado.json, kept 90 days.
       - name: Fetch the inventory and the privado report
         id: inputs
         env:
@@ -95,23 +121,36 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           INVENTORY: ${{ inputs.inventory-path }}
           PRIVADO: ${{ inputs.privado-report-path }}
+          PRIVADO_NAME: ${{ inputs.privado-name }}
         run: |
-          set -euo pipefail
-          if [ -z "${INVENTORY}" ] && gh release download asset-inventory-latest -R "${GH_REPO}" -p inventory.json -D "${RUNNER_TEMP}/inv" 2>/dev/null; then
-            INVENTORY="${RUNNER_TEMP}/inv/inventory.json"; echo "inventory: asset-inventory-latest release"
-          fi
-          if [ -z "${PRIVADO}" ]; then
-            # shellcheck disable=SC2016  # $b is a jq variable
-            ID="$(gh api "repos/${GH_REPO}/actions/artifacts?name=privado-report&per_page=100" 2>/dev/null \
-              | jq -r --arg b "${DEFAULT_BRANCH}" '[.artifacts[] | select(.expired == false and .workflow_run.head_branch == $b)] | sort_by(.created_at) | last | .id // empty')" || ID=""
-            if [ -n "${ID}" ]; then
-              gh api "repos/${GH_REPO}/actions/artifacts/${ID}/zip" > "${RUNNER_TEMP}/privado.zip"
-              mkdir -p "${RUNNER_TEMP}/privado" && unzip -qo "${RUNNER_TEMP}/privado.zip" -d "${RUNNER_TEMP}/privado"
-              PRIVADO="$(find "${RUNNER_TEMP}/privado" -name report.json -o -name privado.json | head -1)"; echo "privado report: artefact ${ID}"
+          set -uo pipefail
+          if [ -z "${INVENTORY}" ]; then
+            if ERR="$(gh release download asset-inventory-latest -R "${GH_REPO}" -p inventory.json -D "${RUNNER_TEMP}/inv" 2>&1)"; then
+              INVENTORY="${RUNNER_TEMP}/inv/inventory.json"; echo "inventory: asset-inventory-latest release"
+            elif grep -qi 'release not found' <<< "${ERR}"; then
+              echo "::notice title=ropa::no asset-inventory-latest release (commit inventory.json or run asset-inventory.yml); store completeness not checked"
+            else
+              echo "::warning title=ropa::could not download the asset-inventory-latest release, so store completeness is not checked: ${ERR//$'\n'/ }"
             fi
           fi
-          [ -n "${INVENTORY}" ] || echo "::notice title=ropa::no inventory (commit inventory.json or run asset-inventory.yml); store completeness not checked"
-          [ -n "${PRIVADO}" ] || echo "::notice title=ropa::no privado report (run pii-dataflow.yml on the default branch); processor completeness not checked"
+          if [ -z "${PRIVADO}" ]; then
+            NAME="privado-baseline${PRIVADO_NAME:+-${PRIVADO_NAME}}"
+            # shellcheck disable=SC2016  # $b is a jq variable
+            if LIST="$(gh api --paginate "repos/${GH_REPO}/actions/artifacts?name=${NAME}&per_page=100" --jq '.artifacts[]' 2>&1)"; then
+              ID="$(jq -rs --arg b "${DEFAULT_BRANCH}" '[.[] | select(.expired == false and .workflow_run.head_branch == $b and .workflow_run.head_repository_id == .workflow_run.repository_id)] | sort_by(.created_at) | last | .id // empty' <<< "${LIST}")"
+              if [ -z "${ID}" ]; then
+                echo "::notice title=ropa::no ${NAME} artefact from ${DEFAULT_BRANCH} (run pii-dataflow.yml on pushes to it); processor completeness not checked"
+              elif gh api "repos/${GH_REPO}/actions/artifacts/${ID}/zip" > "${RUNNER_TEMP}/privado.zip" \
+                && mkdir -p "${RUNNER_TEMP}/privado" && unzip -qo "${RUNNER_TEMP}/privado.zip" -d "${RUNNER_TEMP}/privado" \
+                && [ -s "${RUNNER_TEMP}/privado/privado.json" ]; then
+                PRIVADO="${RUNNER_TEMP}/privado/privado.json"; echo "privado report: artefact ${ID}"
+              else
+                echo "::warning title=ropa::could not download or unpack ${NAME} artefact ${ID}; processor completeness not checked"
+              fi
+            else
+              echo "::warning title=ropa::could not list ${NAME} artefacts (the caller needs actions: read), so processor completeness is not checked: ${LIST//$'\n'/ }"
+            fi
+          fi
           { echo "inventory=${INVENTORY}"; echo "privado=${PRIVADO}"; } >> "${GITHUB_OUTPUT}"
 
       - id: check
@@ -125,8 +164,10 @@ jobs:
           comment-path: ${{ runner.temp }}/ropa-comment.md
           output-path: ${{ runner.temp }}/ropa-report.json
 
+      # Fork and Dependabot PRs get a read-only token: skip, as the sibling
+      # workflows do. Only a comment by github-actions[bot] is ours to edit.
       - name: Post or update the PR comment
-        if: ${{ always() && inputs.comment && github.event_name == 'pull_request' }}
+        if: ${{ always() && inputs.comment && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -135,11 +176,16 @@ jobs:
         run: |
           set -euo pipefail
           [ -s "${BODY_FILE}" ] || exit 0
-          ID="$(gh api "repos/${GH_REPO}/issues/${PR}/comments?per_page=100" --jq '[.[] | select(.body | startswith("<!-- ropa-check -->"))] | first | .id // empty')"
+          MARKER="$(head -n 1 "${BODY_FILE}")"  # check.py writes the marker first
+          # shellcheck disable=SC2016  # $m is a jq variable
+          ID="$(gh api --paginate "repos/${GH_REPO}/issues/${PR}/comments?per_page=100" \
+            | jq -r --arg m "${MARKER}" '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith($m))) | .id' | head -n 1)"
           if [ -n "${ID}" ]; then
-            gh api -X PATCH "repos/${GH_REPO}/issues/comments/${ID}" -F body=@"${BODY_FILE}" > /dev/null
+            gh api -X PATCH "repos/${GH_REPO}/issues/comments/${ID}" -F body=@"${BODY_FILE}" > /dev/null \
+              || echo "::warning title=ropa::could not update the PR comment (needs pull-requests: write)"
           else
-            gh pr comment "${PR}" --body-file "${BODY_FILE}"
+            gh pr comment "${PR}" --body-file "${BODY_FILE}" \
+              || echo "::warning title=ropa::could not post the PR comment (needs pull-requests: write)"
           fi
 
       - name: Outcome
@@ -152,4 +198,11 @@ jobs:
           if ! [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::warning title=ropa::actions-ref ${ACTIONS_REF} is not a commit SHA, so the check code can change under this pin; set it to the SHA ropa-check.yml is pinned to"
           fi
-          [ "${OUTCOME}" != "failure" ] || { echo "::error title=ropa::${ERRORS:-?} error(s); see the summary"; exit 1; }
+          if [ "${OUTCOME}" = "failure" ]; then
+            if [ -n "${ERRORS}" ]; then
+              echo "::error title=ropa::${ERRORS} error(s) in the record of processing; see the summary"
+            else
+              echo "::error title=ropa::the check failed before it reported (bad input path or schema); see the check step log"
+            fi
+            exit 1
+          fi
