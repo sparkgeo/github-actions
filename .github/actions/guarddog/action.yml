@@ -15,7 +15,8 @@ description: |
   above fail-on (high = high_risk, medium = suspicious or high_risk) unless a
   reviewer has allowlisted every rule behind it for that exact version.
 
-  Installs GuardDog from PyPI into a venv (shell, no third-party action).
+  Installs GuardDog from PyPI into a venv from the hash-locked
+  requirements.txt (shell, no third-party action).
   Writes its own SARIF from GuardDog's JSON so allowlisted findings carry a
   suppression. Required permissions on the calling job: contents: read, plus
   security-events: write when sarif-upload is true.
@@ -38,9 +39,6 @@ inputs:
   vsix-paths:
     description: "Optional .vsix files to scan (IDE extension allowlist, Step 33), space-, comma- or newline-separated, relative to the repository root."
     default: ""
-  version:
-    description: "GuardDog version installed from PyPI."
-    default: "3.2.0"
   sarif-upload:
     description: "Upload the SARIF to the Security tab."
     default: "true"
@@ -83,16 +81,23 @@ runs:
         echo "dir=${OUT}" >> "${GITHUB_OUTPUT}"
         if [ -n "$(printf '%s' "${VSIX}" | tr -d ' ,\n')" ]; then echo "vsix=true" >> "${GITHUB_OUTPUT}"; fi
 
+    # A venv outside the checkout from the hash-locked requirements.txt; reused
+    # when an earlier step built it from the same lock.
     - name: Install GuardDog
       if: steps.list.outputs.count != '0' || steps.list.outputs.vsix == 'true'
       shell: bash
-      env:
-        VERSION: ${{ inputs.version }}
+      working-directory: ${{ runner.temp }}
       run: |
         set -euo pipefail
-        python3 -m venv "${RUNNER_TEMP}/guarddog-venv"
-        "${RUNNER_TEMP}/guarddog-venv/bin/python" -m pip install -q --disable-pip-version-check "guarddog==${VERSION}"
-        "${RUNNER_TEMP}/guarddog-venv/bin/guarddog" --version
+        ENV="${RUNNER_TEMP}/guarddog-venv"
+        REQ="${GITHUB_ACTION_PATH}/requirements.txt"
+        if ! cmp -s "${REQ}" "${ENV}/requirements.txt"; then
+          rm -rf "${ENV:?}"
+          python3 -I -m venv "${ENV}"
+          "${ENV}/bin/python" -I -m pip install --quiet --disable-pip-version-check --retries 5 --timeout 30 --require-hashes --no-deps -r "${REQ}"
+          cp "${REQ}" "${ENV}/requirements.txt"
+        fi
+        "${ENV}/bin/guarddog" --version
 
     - name: Verify packages
       if: steps.list.outputs.count != '0'

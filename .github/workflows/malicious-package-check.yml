@@ -37,19 +37,24 @@ on:
         description: 'Optional .vsix files to scan, relative to the repository root'
         default: ''
         type: string
-      guarddog-version:
-        description: 'GuardDog version installed from PyPI'
-        default: '3.2.0'
-        type: string
       sarif-upload:
         description: 'Upload the SARIF to the GitHub Security tab'
         default: true
         type: boolean
+      runs-on:
+        description: 'Runner label; use ubuntu-latest in a repo without the Blacksmith app'
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      timeout-minutes:
+        description: 'Job timeout'
+        default: 30
+        type: number
       actions-ref:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the guarddog
-          composite from. Pin this to the SAME SHA you pinned
-          malicious-package-check.yml to, so the whole workflow is immutable.
+          composite (and its GuardDog lock) from. Pin this to the SAME SHA you
+          pinned malicious-package-check.yml to. The default floats (#282), so
+          the job warns when this is not a commit SHA.
         default: 'main'
         type: string
     outputs:
@@ -67,26 +72,33 @@ on:
 jobs:
   guarddog:
     name: GuardDog
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    concurrency:
+      group: malicious-package-check-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     outputs:
       blocking-count: ${{ steps.scan.outputs.blocking-count }}
       flagged-count: ${{ steps.scan.outputs.flagged-count }}
     steps:
       - name: Checkout repository under test
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
           fetch-depth: 0  # the PR base must be reachable for the lockfile diff
+          dissociate: true  # the composite checkout below shares the Blacksmith git mirror
 
-      # Load the composite action at the caller-pinned ref into a fixed path,
-      # then invoke it locally. Keeps the action reference immutable (no mutable
-      # cross-repo @main) while honouring the repo's SHA-pin policy.
+      # Load the composite action at the caller's actions-ref into a fixed
+      # path, then invoke it locally. Immutable only when actions-ref is a
+      # commit SHA (the Outcome step warns otherwise).
       - name: Checkout guarddog composite action
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           repository: sparkgeo/github-actions
           ref: ${{ inputs.actions-ref }}
           path: .sparkgeo-github-actions
+          sparse-checkout: |
+            .github/actions/guarddog
           persist-credentials: false
 
       - id: scan
@@ -98,5 +110,13 @@ jobs:
           fail-on: ${{ inputs.fail-on }}
           allowlist-path: ${{ inputs.allowlist-path }}
           vsix-paths: ${{ inputs.vsix-paths }}
-          version: ${{ inputs.guarddog-version }}
           sarif-upload: ${{ inputs.sarif-upload }}
+
+      - name: Outcome
+        if: ${{ always() }}
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          if ! [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning title=malicious-package-check::actions-ref ${ACTIONS_REF} is not a commit SHA, so the gate code and its GuardDog lock can change under this pin; set it to the SHA malicious-package-check.yml is pinned to"
+          fi
