@@ -3943,21 +3943,52 @@ jobs:
   # from Docker Hub.
   dsar-test:
     name: DSAR Test
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411  # v2.19.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
           egress-policy: audit
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
 
       - name: Example scripts through the harness
         run: tests/dsar-test/run.sh
+
+  # Dogfood the reusable workflow on the worked example (schema, seed,
+  # export and erase scripts, example ropa.yml); the verify job checks the
+  # output. No failure issue: that only runs on a schedule.
+  dsar-test-workflow:
+    name: DSAR Test (workflow)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/dsar-test.yml
+    with:
+      migrate-command: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f docs/examples/dsar/schema.sql
+      seed-command: docs/examples/dsar/seed.sh
+      export-command: docs/examples/dsar/export.sh
+      erase-command: docs/examples/dsar/erase.sh
+      ropa-path: docs/examples/ropa.yml
+      open-issue: false
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  dsar-test-workflow-verify:
+    name: DSAR Test (workflow) verify
+    needs: dsar-test-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: The workflow passed every assertion
+        env:
+          FAILED: ${{ needs.dsar-test-workflow.outputs.failed }}
+        run: |
+          [ "${FAILED}" = "0" ] || { echo "::error title=dsar::expected 0 failed assertions from the workflow, got '${FAILED}'"; exit 1; }
 
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate

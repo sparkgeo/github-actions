@@ -19,7 +19,10 @@ trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 docker run -d --name "${NAME}" -e POSTGRES_PASSWORD=dsar -p "127.0.0.1:${PORT}:5432" "${IMAGE}" > /dev/null
-for _ in $(seq 1 90); do docker logs "${NAME}" 2>&1 | grep -q "PostgreSQL init process complete" && break; sleep 1; done
+for _ in $(seq 1 90); do
+  if grep -q "PostgreSQL init process complete" <<< "$(docker logs "${NAME}" 2>&1)"; then break; fi
+  sleep 1
+done
 export DATABASE_URL="postgresql://postgres:dsar@127.0.0.1:${PORT}/postgres"
 for _ in $(seq 1 30); do psql "${DATABASE_URL}" -c "select 1" > /dev/null 2>&1 && break; sleep 1; done
 psql "${DATABASE_URL}" -v ON_ERROR_STOP=1 -q -f "${EX}/schema.sql"

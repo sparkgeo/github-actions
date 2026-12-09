@@ -50,6 +50,14 @@ on:
         description: 'On a scheduled failure, open or update an issue labelled dsar-failure'
         default: true
         type: boolean
+      runs-on:
+        description: 'Runner label; use ubuntu-latest in a repo without the Blacksmith app (the runner needs Docker and psql)'
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      timeout-minutes:
+        description: 'Job timeout'
+        default: 20
+        type: number
       actions-ref:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the composite
@@ -67,7 +75,8 @@ on:
 jobs:
   dsar:
     name: DSAR export and erasure
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
     outputs:
       failed: ${{ steps.harness.outputs.failed }}
     services:
@@ -88,19 +97,21 @@ jobs:
       DATABASE_URL: postgresql://postgres:dsar@127.0.0.1:5432/dsar
     steps:
       - name: Checkout repository under test
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
+          dissociate: true  # the composite checkout below shares the Blacksmith git mirror
 
-      # Load the composite action at the caller-pinned ref into a fixed path,
-      # then invoke it locally. Keeps the action reference immutable (no mutable
-      # cross-repo @main) while honouring the repo's SHA-pin policy.
+      # Load the composite action at the caller's actions-ref into a fixed
+      # path, then invoke it locally. Immutable only when actions-ref is a
+      # commit SHA (the Outcome step warns otherwise).
       - name: Checkout dsar-test composite action
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           repository: sparkgeo/github-actions
           ref: ${{ inputs.actions-ref }}
           path: .sparkgeo-github-actions
+          sparse-checkout: .github/actions/dsar-test
           persist-credentials: false
 
       - name: Migrate
@@ -123,7 +134,7 @@ jobs:
       # monthly runs, with margin.
       - name: Upload evidence
         if: ${{ always() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dsar-evidence-${{ github.run_id }}
           path: ${{ runner.temp }}/dsar-evidence/
@@ -154,5 +165,12 @@ jobs:
         env:
           OUTCOME: ${{ steps.harness.outcome }}
           FAILED: ${{ steps.harness.outputs.failed }}
+          ACTIONS_REF: ${{ inputs.actions-ref }}
         run: |
-          [ "${OUTCOME}" != "failure" ] || { echo "::error title=dsar::${FAILED:-?} assertion(s) failed; see the summary and the evidence artefact"; exit 1; }
+          if ! [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning title=dsar::actions-ref ${ACTIONS_REF} is not a commit SHA, so the harness can change under this pin; set it to the SHA dsar-test.yml is pinned to"
+          fi
+          if [ "${OUTCOME}" = "failure" ]; then
+            echo "::error title=dsar::${FAILED:-?} assertion(s) failed; see the summary and the evidence artefact"
+            exit 1
+          fi

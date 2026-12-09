@@ -58,5 +58,5 @@ runs:
         set -euo pipefail
         : "${DATABASE_URL:?set DATABASE_URL on the job}"
         ARGS=(--ropa "${ROPA}" --activities "${ACTIVITIES}" --seed "${SEED}" --export "${EXPORT}" --erase "${ERASE}" --out "${OUT}")
-        [ -n "${PSQL}" ] && ARGS+=(--psql "${PSQL}")
+        if [ -n "${PSQL}" ]; then ARGS+=(--psql "${PSQL}"); fi
         python3 -I "${GITHUB_ACTION_PATH}/harness.py" "${ARGS[@]}"
