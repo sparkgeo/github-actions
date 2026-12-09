@@ -32,4 +32,4 @@ This repository runs no AI agent today. The Gemini CLI review, triage and plan-e
 1. Add the row with every column filled; `lifecycle state: proposed` until the kill switch has been drilled once.
 2. Register the credential at the Step 26 gateway or as a repository secret named in the Credential column; one key per agent.
 3. Add the configuration file; the check now passes.
-4. For reviewers, testers and pentest agents, follow the security-agent rule (issue #186; `docs/ai-security-agent-rule.md` once that PR merges).
+4. Follow the [security-agent rule](ai-security-agent-rule.md) (issue #186) for every CI-hosted agent (reviewers, triage, testers, scanners, pentest agents): copy its table into the PR with each row ticked.
