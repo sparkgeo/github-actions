@@ -53,7 +53,7 @@ postgresql_anonymizer masks each value independently; it cannot promise k-anonym
 
 Documented for the sample schema in [`tests/anonymise/fixtures/schema.sql`](../tests/anonymise/fixtures/schema.sql) (two users, one with a three-point morning trail across Vancouver; the test `tests/anonymise/run.sh` runs it in CI):
 
-1. Direct identifiers: no field in the dump equals a seed value (names, email, phone, SIN, note text), and the distinctive ones do not appear anywhere in it.
+1. Direct identifiers: no field in a user row equals that user's seed value (names, email, phone, SIN, note text), no event field equals any seed value, and the distinctive ones do not appear anywhere in the dump. Bob's seed phone is the exception: it is in the 555-01xx range the mask draws from, so it is checked by format only (step 2).
 2. Shapes: emails end in a reserved example domain, phones are in the 555-01xx range, the SIN column is null, notes are twelve words of lorem ipsum, event times are cut to the hour, and the `NOT MASKED` plan column is unchanged.
 3. Trail: every point is the centre of its raw value's geohash cell, with SRID 4326 kept. At precision 5 the three readings land on at most two cell centres (a cell edge can split them); at precision 3 they and the home share one. The kept `user_id` still links each event to its user row, so the dump shows that user's trail at cell level; the precision is what protects it.
 4. Independent check: presidio over the chunked dump reports nothing; over the raw schema it reports the emails (the control that the scan can see what it is meant to see).
