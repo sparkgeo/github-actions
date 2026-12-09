@@ -1,0 +1,8 @@
+{
+  "name": "sparkgeo-axe-action",
+  "private": true,
+  "description": "Pinned @axe-core/cli for the axe composite; installed with npm ci --ignore-scripts.",
+  "dependencies": {
+    "@axe-core/cli": "4.13.0"
+  }
+}

@@ -1,2 +1,3 @@
+# Fixture pages for the live a11y CI job.
 /index.html
-/clean.html
+/clean.html#main   # the fragment stays part of the URL; this text is a comment
