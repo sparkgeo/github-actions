@@ -17,7 +17,8 @@ per id (SecOps plan Step 3 Baseline, Step 25 reachability row):
              row down, informational
   module     the module is required, the package is not imported: informational
 
-Exit 1 when any advisory is reachable and --fail-on is reachable; 0 otherwise.
+Exit 1 when any advisory is reachable and --fail-on is reachable; exit 2 when
+the stream has no config message (the scan did not run); 0 otherwise.
 Standard library only; run with python3 -I.
 """
 
@@ -29,9 +30,22 @@ import sys
 LEVELS = {"module": 0, "imported": 1, "reachable": 2}
 
 
+def esc(text, prop=False):
+    """Escape a workflow-command value (advisory text and paths are not ours)."""
+    text = str(text).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    return text.replace(":", "%3A").replace(",", "%2C") if prop else text
+
+
+def name(frame):
+    """pkg.Func, or pkg.Recv.Func for a method (govulncheck's own notation)."""
+    recv = (frame.get("receiver") or "").lstrip("*")
+    return ".".join(x for x in (frame.get("package", ""), recv, frame.get("function", "")) if x)
+
+
 def stream(path):
     dec = json.JSONDecoder()
-    raw = open(path).read()
+    with open(path) as f:
+        raw = f.read()
     i = 0
     while i < len(raw):
         while i < len(raw) and raw[i].isspace():
@@ -50,9 +64,11 @@ def main():
     ap.add_argument("--output")
     args = ap.parse_args()
 
-    advisories, findings = {}, {}
+    advisories, findings, config = {}, {}, None
     for obj in stream(args.input):
-        if "osv" in obj:
+        if "config" in obj:
+            config = obj["config"]
+        elif "osv" in obj:
             v = obj["osv"]
             advisories[v["id"]] = {"aliases": v.get("aliases") or [], "summary": v.get("summary") or "",
                                    "url": f'https://pkg.go.dev/vuln/{v["id"]}'}
@@ -65,21 +81,31 @@ def main():
                 level = "imported"
             else:
                 level = "module"
-            cur = findings.setdefault(f["osv"], {"level": "module", "module": trace[0].get("module") if trace else None,
-                                                  "package": None, "fixed_version": f.get("fixed_version"), "calls": []})
-            if LEVELS[level] >= LEVELS[cur["level"]]:
-                cur["level"] = level
+            cur = findings.setdefault(f["osv"], {"level": None, "module": None, "package": None,
+                                                  "fixed_version": None, "calls": []})
+            if cur["level"] is None or LEVELS[level] > LEVELS[cur["level"]]:
+                # module and fixed version come from the deepest finding
+                cur.update(level=level, module=trace[0].get("module") if trace else None,
+                           fixed_version=f.get("fixed_version"))
             for t in trace:
                 if t.get("package") and not cur["package"]:
                     cur["package"] = t["package"]
             if level == "reachable":
                 vuln = trace[0]
-                caller = next((t for t in trace[1:] if t.get("position")), None)
+                # Point at the scanned module's own call: the trace runs from the
+                # vulnerable symbol (first) to the entry point in the main module (last),
+                # and intermediate frames can sit in other dependencies.
+                main_mod = trace[-1].get("module")
+                framed = [t for t in trace[1:] if t.get("position")]
+                caller = next((t for t in framed if t.get("module") == main_mod), framed[0] if framed else None)
                 pos = (caller or {}).get("position") or {}
                 cur["calls"].append({
-                    "vulnerable": f'{vuln.get("package", "")}.{vuln.get("function", "")}',
-                    "caller": f'{(caller or {}).get("package", "")}.{(caller or {}).get("function", "")}',
+                    "vulnerable": name(vuln), "caller": name(caller or {}),
                     "file": pos.get("filename"), "line": pos.get("line"), "column": pos.get("column")})
+
+    if config is None:
+        print("::error title=govulncheck::no govulncheck output (no config message): the scan did not run, so nothing was checked")
+        return 2
 
     rows = []
     for osv_id, f in sorted(findings.items(), key=lambda kv: (-LEVELS[kv[1]["level"]], kv[0])):
@@ -94,20 +120,33 @@ def main():
             loc = ""
             if c.get("file"):
                 path = os.path.normpath(os.path.join(args.working_directory, c["file"]))
-                loc = f"file={path},line={c.get('line') or 1},col={c.get('column') or 1},"
-            print(f'::error {loc}title=govulncheck {r["id"]}::{r["summary"]} ({", ".join(r["aliases"]) or "no CVE"}); '
-                  f'{c.get("caller", "")} calls {c.get("vulnerable", "")}; fixed in {r["module"]}@{r["fixed_version"]}')
+                loc = f"file={esc(path, True)},line={c.get('line') or 1},col={c.get('column') or 1},"
+            msg = (f'{r["summary"]} ({", ".join(r["aliases"]) or "no CVE"}); '
+                   f'{c.get("caller", "")} calls {c.get("vulnerable", "")}; fixed in {r["module"]}@{r["fixed_version"]}')
+            print(f'::error {loc}title={esc("govulncheck " + r["id"], True)}::{esc(msg)}')
     for r in rows:
         if r["level"] == "imported":
-            print(f'::notice title=govulncheck {r["id"]} (imported, not called)::{r["summary"]}; {r["package"]} is imported but no vulnerable '
-                  f'function is called; one SLA row down; fixed in {r["module"]}@{r["fixed_version"]}')
+            msg = (f'{r["summary"]}; {r["package"]} is imported but no vulnerable function is called; one SLA row down; '
+                   f'fixed in {r["module"]}@{r["fixed_version"]}')
+            print(f'::notice title={esc("govulncheck " + r["id"] + " (imported but not called)", True)}::{esc(msg)}')
 
     summary = [f'## govulncheck: {counts["reachable"]} reachable, {counts["imported"]} imported but not called, {counts["module"]} module-only', ""]
-    if rows:
-        summary += ["| Advisory | Level | Module | Package | Fixed in | Called from |", "|---|---|---|---|---|---|"]
-        for r in rows:
-            called = "; ".join(f'{c["caller"]} ({c["file"]}:{c["line"]})' if c.get("file") else c["caller"] for c in r["calls"]) or "-"
-            summary.append(f'| [{r["id"]}]({r["url"]}) {", ".join(r["aliases"])} | **{r["level"]}** | {r["module"]} | {r["package"] or "-"} | {r["fixed_version"] or "-"} | {called} |')
+    head = ["| Advisory | Level | Module | Package | Fixed in | Called from |", "|---|---|---|---|---|---|"]
+
+    def row(r):
+        called = "; ".join(f'{c["caller"]} ({c["file"]}:{c["line"]})' if c.get("file") else c["caller"] for c in r["calls"]) or "-"
+        return (f'| [{r["id"]}]({r["url"]}) {", ".join(r["aliases"])} | **{r["level"]}** | {r["module"]} | '
+                f'{r["package"] or "-"} | {r["fixed_version"] or "-"} | {called} |')
+    shown = [r for r in rows if r["level"] != "module"]
+    if shown:
+        summary += head + [row(r) for r in shown]
+    if counts["module"]:
+        # Module-only advisories can run to dozens (stdlib) and need no action here.
+        summary += ["", f'<details><summary>{counts["module"]} module-only advisories</summary>', ""] + head + \
+                   [row(r) for r in rows if r["level"] == "module"] + ["", "</details>"]
+    stdlib = (config or {}).get("go_version")
+    if stdlib:
+        summary += ["", f"Standard library checked as `{stdlib}`."]
     summary += ["", "Reachable advisories block when `fail-on` is `reachable`. Imported and module-only advisories are informational "
                 "and sit one SLA row lower (SecOps plan Step 25, reachability). govulncheck carries no CVSS; the CVSS-based gate "
                 "for `go.sum` is `dep-scan-app.yml`."]

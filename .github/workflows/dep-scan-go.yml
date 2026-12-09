@@ -30,13 +30,21 @@ on:
         default: 'reachable'
         type: string
       packages:
-        description: 'Package pattern passed to govulncheck'
+        description: 'Package patterns passed to govulncheck, split on whitespace'
         default: './...'
         type: string
       sarif-upload:
         description: 'Upload govulncheck SARIF to the GitHub Security tab'
         default: true
         type: boolean
+      stdlib-version:
+        description: 'Go release to check standard-library advisories against (e.g. go1.25.4); empty: the toolchain line of go.mod, else its go line'
+        default: ''
+        type: string
+      sarif-category:
+        description: 'Code-scanning category; empty: govulncheck, plus the working directory when it is not the root (one category per module, so uploads do not replace each other)'
+        default: ''
+        type: string
       govulncheck-version:
         description: 'golang.org/x/vuln version to install'
         default: 'v1.9.0'
@@ -63,6 +71,9 @@ on:
       imported-count:
         description: 'Advisories in imported packages with no vulnerable call'
         value: ${{ jobs.govulncheck.outputs.imported-count }}
+      module-count:
+        description: 'Advisories in required modules whose vulnerable package is not imported'
+        value: ${{ jobs.govulncheck.outputs.module-count }}
 
 # No permissions block: a reusable workflow inherits the caller job's granted
 # permissions. The caller grants `contents: read` (always) and adds
@@ -76,6 +87,7 @@ jobs:
     outputs:
       reachable-count: ${{ steps.scan.outputs.reachable-count }}
       imported-count: ${{ steps.scan.outputs.imported-count }}
+      module-count: ${{ steps.scan.outputs.module-count }}
     steps:
       - name: Checkout repository under test
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -104,4 +116,6 @@ jobs:
           fail-on: ${{ inputs.fail-on }}
           packages: ${{ inputs.packages }}
           sarif-upload: ${{ inputs.sarif-upload }}
+          sarif-category: ${{ inputs.sarif-category || (inputs.working-directory != '.' && format('govulncheck-{0}', inputs.working-directory) || 'govulncheck') }}
+          stdlib-version: ${{ inputs.stdlib-version }}
           version: ${{ inputs.govulncheck-version }}

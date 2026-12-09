@@ -202,9 +202,10 @@ Each scan gate listed below maps its findings to one row of the SLA table (from 
 | `sast-scan.yml` (PR #145) | CodeQL | Code vulnerability | Rule `security-severity` score to the matching row; unscored rules are reported and never block. |
 | `zizmor` composite | zizmor | Workflow security (injection, credential exposure, dangerous triggers) | zizmor severity: `high` **High**, `medium` **Medium**, `low`/`informational` **Low**. Reported to the Security tab; the pre-commit hook fails on findings. |
 | Validation runs: `stratus-red-team.yml` (issue #178, not built yet), manual Atomic Red Team sessions, control decomposition | Stratus Red Team, Atomic Red Team | A technique recorded as *missed* by the deployed controls | Always **High**; the issue carries `validation:miss`. A High-tier trigger (unknown internet-facing asset, KEV hit on an inventoried product, release on a high-value asset) is validated within 72 hours, a Medium-tier one within 7 days: [`docs/validation.md`](docs/validation.md). |
+| `dep-scan-go.yml` | govulncheck | Reachable vulnerable function in a Go dependency or the standard library | govulncheck has no severity: a **reachable** advisory takes the row of the same advisory's CVSS in `dep-scan-app.yml` (osv-scanner), **High** when it has no score. Imported-but-not-called and module-only advisories sit one row lower (plan Step 25, reachability) and never block. |
 | `lint-*.yml`, `test-*.yml`, `github-actionlint`, `kubeconform` | various | Correctness, style, coverage | Not security findings. Must pass to merge; no SLA row. |
 
-Workflows marked with a PR number are in review and not on `main` yet. A scan gate added later (for example govulncheck, GuardDog, DAST, serverless) adds its row here when it merges; until then its findings take the row that matches the tool's own severity (critical, high, medium, low).
+Workflows marked with a PR number are in review and not on `main` yet. A scan gate added later (for example GuardDog, DAST, serverless) adds its row here when it merges; until then its findings take the row that matches the tool's own severity (critical, high, medium, low).
 
 ### Decision outcomes
 

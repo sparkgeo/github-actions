@@ -32,6 +32,10 @@ on:
         description: 'Comma-separated purls exempt from the licence check (CI-only tools, approved exceptions)'
         default: ''
         type: string
+      allow-ghsas:
+        description: 'Comma-separated GHSA ids the vulnerability check skips (dependencies vulnerable on purpose, such as test fixtures); say why next to each in the calling workflow'
+        default: ''
+        type: string
       fail-on-severity:
         description: 'Lowest vulnerability severity that fails: critical, high, medium, low, or none (none turns the vulnerability check off; docs/gate-policy.md)'
         default: 'high'
@@ -80,6 +84,7 @@ jobs:
           allow-licenses: ${{ inputs.allow-licenses }}
           allow-with-notice: ${{ inputs.allow-with-notice }}
           allow-dependencies-licenses: ${{ inputs.allow-dependencies-licenses }}
+          allow-ghsas: ${{ inputs.allow-ghsas }}
           fail-on-severity: ${{ inputs.fail-on-severity }}
           comment-summary-in-pr: ${{ inputs.comment-summary-in-pr }}
           base-ref: ${{ github.event_name == 'push' && github.event.before || '' }}
