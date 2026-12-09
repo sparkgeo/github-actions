@@ -10,6 +10,9 @@ description: |
 
   Required permissions on the calling job: contents: read.
 inputs:
+  root:
+    description: "Directory to check, relative to the workspace; patterns and inventory-path are relative to it."
+    default: "."
   inventory-path:
     description: "Inventory file, relative to the repository root."
     default: "docs/ai-agents.md"
@@ -20,8 +23,8 @@ inputs:
     description: "Additional globs, comma-separated."
     default: ""
   exclude:
-    description: "Comma-separated directories never matched."
-    default: ".git,node_modules,.sparkgeo-github-actions,.sparkgeo-policies"
+    description: "Comma-separated directories never matched; the .sparkgeo-* checkouts are always excluded."
+    default: ".git,node_modules"
 outputs:
   file-count:
     description: "Configuration files matched."
@@ -38,6 +41,7 @@ runs:
     - id: check
       shell: bash
       env:
+        ROOT: ${{ inputs.root }}
         INVENTORY: ${{ inputs.inventory-path }}
         PATTERNS: ${{ inputs.patterns-file }}
         BUNDLED: ${{ github.action_path }}/../../../policies/ai/agent-config-patterns.txt
@@ -45,6 +49,6 @@ runs:
         EXCLUDE: ${{ inputs.exclude }}
       run: |
         set -euo pipefail
-        python3 -I "${GITHUB_ACTION_PATH}/check.py" --root . --inventory "${INVENTORY}" \
+        python3 -I "${GITHUB_ACTION_PATH}/check.py" --root "${ROOT}" --inventory "${INVENTORY}" \
           --patterns "${PATTERNS:-${BUNDLED}}" --extra-patterns "${EXTRA}" --exclude "${EXCLUDE}" \
           --output "${RUNNER_TEMP}/ai-inventory.json"

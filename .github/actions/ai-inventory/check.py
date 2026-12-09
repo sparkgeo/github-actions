@@ -13,12 +13,16 @@ risk tier, lifecycle state and kill switch. A row in lifecycle state
 python3 -I.
 
 Inventory format: the first Markdown table in the file whose header row
-(the line above a |---| separator) has a "Config path" column. Cells may hold several globs separated by "<br>", ";"
-or ", ". Backticks are ignored.
+(the line above a |---| separator) has a "Config path" column. Cells are
+split on unescaped "|"; "\\|" is a literal pipe. Config path cells may hold
+several globs separated by "<br>", ";" or ", ". Backticks are ignored in
+every cell. Globs: "*" and "?" stay within one path segment, "**" crosses
+segments; every other character, "[" included, is literal. Files are found
+by walking --root (symlinks not followed), so hidden files count. A missing
+--patterns file or inventory is an error (exit 2 for the patterns file).
 """
 
 import argparse
-import glob
 import json
 import os
 import re
@@ -35,10 +39,14 @@ ENUMS = {
     "write access to production": {"yes", "no"},
     "human approval required": {"yes", "no"},
 }
-ROW_TEMPLATE = ("| <name> | `<config path>` | <provider> | on-behalf-of \\| autonomous \\| orchestrator \\| guardian | "
-                "low \\| medium \\| high | proposed \\| active \\| suspended \\| retired | <GitHub App / OIDC / API key: SECRET_NAME> | "
-                "<tools; data classes> | yes \\| no | yes \\| no | <team-x or user@sparkgeo.com> | "
-                "<which key to revoke, which account to disable, who may; last drilled YYYY-MM-DD> | yes \\| no \\| n/a |")
+# Where the reusable workflows check out this repo's composites and policies;
+# never part of the repository under test, so always excluded.
+ALWAYS_EXCLUDED = [".sparkgeo-github-actions", ".sparkgeo-policies"]
+# One choice per enum cell; "/" separates the choices so the row parses as is.
+ROW_TEMPLATE = ("| <name> | `<config path>` | <provider> | on-behalf-of / autonomous / orchestrator / guardian | "
+                "low / medium / high | proposed / active / suspended / retired | <GitHub App / OIDC / API key: SECRET_NAME> | "
+                "<tools; data classes> | yes / no | yes / no | <team-x or user@sparkgeo.com> | "
+                "<which key to revoke, which account to disable, who may; last drilled YYYY-MM-DD> | yes / no / n/a |")
 
 
 def glob_to_regex(pattern):
@@ -61,7 +69,7 @@ def glob_to_regex(pattern):
 
 def load_patterns(path, extra):
     pats = []
-    if path and os.path.exists(path):
+    if path:
         for line in open(path):
             line = line.split("#", 1)[0].strip()
             if line:
@@ -70,18 +78,42 @@ def load_patterns(path, extra):
     return pats
 
 
+def excluded(rel, excludes):
+    return any(rel == e or rel.startswith(e.rstrip("/") + "/") or f"/{e}/" in f"/{rel}/" for e in excludes)
+
+
 def matched_files(root, patterns, excludes):
-    found = set()
-    for p in patterns:
-        for hit in glob.glob(p, root_dir=root, recursive=True, include_hidden=True):
-            full = os.path.join(root, hit)
-            if not os.path.isfile(full):
-                continue
-            rel = hit.replace(os.sep, "/")
-            if any(rel == e or rel.startswith(e.rstrip("/") + "/") or f"/{e}/" in f"/{rel}/" for e in excludes):
-                continue
-            found.add(rel)
+    # Same glob dialect as the inventory's Config path cells, so a file the
+    # check finds is always one a row can cover. os.walk does not follow
+    # symlinked directories, so a link loop cannot hang the job.
+    regexes = [glob_to_regex(p) for p in patterns]
+    found = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        reldir = os.path.relpath(dirpath, root).replace(os.sep, "/")
+        reldir = "" if reldir == "." else reldir + "/"
+        dirnames[:] = sorted(d for d in dirnames if not excluded(reldir + d, excludes))
+        for name in filenames:
+            rel = reldir + name
+            if not excluded(rel, excludes) and any(rx.match(rel) for rx in regexes):
+                found.append(rel)
     return sorted(found)
+
+
+def split_row(line):
+    """Cells of a Markdown table row; "\\|" is a literal pipe, not a cell border."""
+    row = line.strip()
+    row = row[1:] if row.startswith("|") else row
+    row = row[:-1] if row.endswith("|") and not row.endswith("\\|") else row
+    return [c.replace("\\|", "|").strip() for c in re.split(r"(?<!\\)\|", row)]
+
+
+def cell(r, col):
+    return (r.get(col) or "").replace("`", "").strip()
+
+
+def esc(text, prop=False):
+    text = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    return text.replace(":", "%3A").replace(",", "%2C") if prop else text
 
 
 def parse_inventory(path):
@@ -93,7 +125,7 @@ def parse_inventory(path):
         is_header = (line.strip().startswith("|") and "config path" in line.lower()
                      and i + 1 < len(lines) and re.match(r"^\s*\|?\s*:?-{3,}", lines[i + 1]))
         if is_header:
-            headers = [h.strip().strip("*").strip().lower() for h in line.strip().strip("|").split("|")]
+            headers = [h.strip("*").strip().lower() for h in split_row(line)]
             missing = [c for c in REQUIRED_COLUMNS if c not in headers]
             if missing:
                 return [], [f"inventory table is missing the column(s): {', '.join(missing)}"]
@@ -102,7 +134,7 @@ def parse_inventory(path):
                 row = lines[j].strip()
                 if not row.startswith("|"):
                     break
-                cells = [c.strip() for c in row.strip("|").split("|")]
+                cells = split_row(row)
                 if len(cells) < len(headers):
                     cells += [""] * (len(headers) - len(cells))
                 rows.append({"_line": j + 1, **dict(zip(headers, cells))})
@@ -113,7 +145,7 @@ def parse_inventory(path):
 def cell_globs(cell):
     cell = cell.replace("`", "")
     parts = re.split(r"<br\s*/?>|;|,\s", cell)
-    return [p.strip() for p in parts if p.strip()]
+    return [re.sub(r"^\.?/", "", p.strip()) for p in parts if p.strip()]
 
 
 def main():
@@ -122,28 +154,38 @@ def main():
     ap.add_argument("--inventory", default="docs/ai-agents.md")
     ap.add_argument("--patterns", required=True)
     ap.add_argument("--extra-patterns", default="")
-    ap.add_argument("--exclude", default=".git,node_modules,.sparkgeo-github-actions,.sparkgeo-policies")
+    ap.add_argument("--exclude", default=".git,node_modules")
     ap.add_argument("--output")
     args = ap.parse_args()
+    if not os.path.isfile(args.patterns):
+        print(f"::error title=ai-inventory::{esc(f'pattern list {args.patterns} does not exist')}")
+        return 2
 
     inv_path = os.path.join(args.root, args.inventory)
     rows, errors = parse_inventory(inv_path)
     warnings = []
     patterns = load_patterns(args.patterns, args.extra_patterns)
-    excludes = [e.strip() for e in args.exclude.split(",") if e.strip()]
+    if not patterns:
+        print(f"::error title=ai-inventory::{esc(f'pattern list {args.patterns} holds no pattern')}")
+        return 2
+    excludes = [e.strip() for e in args.exclude.split(",") if e.strip()] + ALWAYS_EXCLUDED
     files = matched_files(args.root, patterns, excludes)
 
     compiled = []
     for r in rows:
         name = r.get("name") or f"row at line {r['_line']}"
         for col in MUST_BE_SET:
-            if not r.get(col) or r[col].lower() in ("", "-", "tbd", "?"):
+            v = cell(r, col).lower()
+            if v in ("", "-", "\u2014", "tbd", "?", "n/a", "none") or (v.startswith("<") and v.endswith(">")):
                 errors.append(f"{args.inventory}:{r['_line']}: {name}: \"{col}\" is empty")
         for col, allowed in ENUMS.items():
-            val = (r.get(col) or "").strip().lower()
+            val = cell(r, col).lower()
             if val and val not in allowed:
                 errors.append(f"{args.inventory}:{r['_line']}: {name}: \"{col}\" is \"{r[col]}\", expected one of {', '.join(sorted(allowed))}")
         r["_globs"] = [(g, glob_to_regex(g)) for g in cell_globs(r.get("config path", ""))]
+        broad = [g for g, rx in r["_globs"] if rx.match("a/b/c.x") and rx.match("x")]
+        if broad:
+            errors.append(f"{args.inventory}:{r['_line']}: {name}: \"config path\" {', '.join(broad)} covers every file; list the agent's own files")
         if not r["_globs"]:
             errors.append(f"{args.inventory}:{r['_line']}: {name}: \"config path\" is empty")
         compiled.append(r)
@@ -151,15 +193,15 @@ def main():
     coverage = {}
     for f in files:
         owners = [r for r in compiled if any(rx.match(f) for _, rx in r["_globs"])]
-        active = [r for r in owners if (r.get("lifecycle state") or "").lower() != "retired"]
-        retired = [r for r in owners if (r.get("lifecycle state") or "").lower() == "retired"]
-        if retired and not active:
-            errors.append(f"{f}: covered only by a retired row ({', '.join(r.get('name', '') for r in retired)}); remove the file or re-activate the row")
-        elif not active:
+        active = [r for r in owners if cell(r, "lifecycle state").lower() != "retired"]
+        retired = [r for r in owners if cell(r, "lifecycle state").lower() == "retired"]
+        if retired:
+            errors.append(f"{f}: matched by a retired row ({', '.join(r.get('name', '') for r in retired)}); a retired row must match no file: remove the file, narrow the row or re-activate it")
+        if not active and not retired:
             errors.append(f"{f}: no inventory row covers it; add a row to {args.inventory}")
         coverage[f] = [r.get("name", "") for r in active]
     for r in compiled:
-        if (r.get("lifecycle state") or "").lower() == "retired":
+        if cell(r, "lifecycle state").lower() == "retired":
             continue
         if not any(rx.match(f) for f in files for _, rx in r["_globs"]):
             warnings.append(f"{args.inventory}:{r['_line']}: {r.get('name', '')}: config path matches no file (stale row?)")
@@ -168,10 +210,10 @@ def main():
         loc = ""
         m = re.match(r"^([^:]+):(\d+): ", e)
         if m:
-            loc = f"file={m.group(1)},line={m.group(2)},"
-        print(f"::error {loc}title=ai-inventory::{e}")
+            loc = f"file={esc(m.group(1), True)},line={m.group(2)},"
+        print(f"::error {loc}title=ai-inventory::{esc(e)}")
     for w in warnings:
-        print(f"::warning title=ai-inventory::{w}")
+        print(f"::warning title=ai-inventory::{esc(w)}")
 
     summary = [f"## AI agent inventory: {len(files)} configuration file(s), {len(compiled)} row(s), {len(errors)} error(s), {len(warnings)} warning(s)", ""]
     if files:

@@ -7,7 +7,7 @@ The agent registry for this repository (SecOps plan Step 26, issue #102). Every 
 | Column | Values |
 |---|---|
 | Name | Short name used in issues and the kill-switch drill |
-| Config path | Glob(s) the row covers, relative to the repository root; several separated by `<br>` |
+| Config path | Glob(s) the row covers, relative to the repository root; several separated by `<br>`. `*` and `?` stay within one path segment, `**` crosses segments, anything else is literal. Write a literal pipe as `\|` |
 | Provider | Anthropic, Google, OpenAI, GitHub, self-hosted (model and gateway) |
 | Class | `on-behalf-of` (acts as the user who invoked it), `autonomous`, `orchestrator` (runs sub-agents, list them in Permitted tools), `guardian` (reviews, tests, scans; never changes production) |
 | Risk tier | `low` (read-only, public or internal data), `medium` (writes to the repository or reads confidential data), `high` (reaches production, secrets, or restricted data) |
@@ -32,4 +32,4 @@ This repository runs no AI agent today. The Gemini CLI review, triage and plan-e
 1. Add the row with every column filled; `lifecycle state: proposed` until the kill switch has been drilled once.
 2. Register the credential at the Step 26 gateway or as a repository secret named in the Credential column; one key per agent.
 3. Add the configuration file; the check now passes.
-4. Follow the security-agent rule (`docs/ai-security-agent-rule.md`, issue #186) for reviewers, testers and pentest agents.
+4. For reviewers, testers and pentest agents, follow the security-agent rule (issue #186; `docs/ai-security-agent-rule.md` once that PR merges).

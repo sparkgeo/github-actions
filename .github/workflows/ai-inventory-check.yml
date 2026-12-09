@@ -21,7 +21,7 @@ on:
         default: ''
         type: string
       exclude:
-        description: 'Comma-separated directories never matched; the composite checkout is always excluded'
+        description: 'Comma-separated directories never matched; the .sparkgeo-* checkouts are always excluded'
         default: '.git,node_modules'
         type: string
       actions-ref:
@@ -43,6 +43,12 @@ on:
       file-count:
         description: 'Configuration files matched'
         value: ${{ jobs.inventory.outputs.file-count }}
+      row-count:
+        description: 'Inventory rows parsed'
+        value: ${{ jobs.inventory.outputs.row-count }}
+      error-count:
+        description: 'Errors found'
+        value: ${{ jobs.inventory.outputs.error-count }}
 
 # No permissions block: a reusable workflow inherits the caller job's granted
 # permissions. The caller grants `contents: read`.
@@ -53,6 +59,8 @@ jobs:
     timeout-minutes: ${{ inputs.timeout-minutes }}
     outputs:
       file-count: ${{ steps.check.outputs.file-count }}
+      row-count: ${{ steps.check.outputs.row-count }}
+      error-count: ${{ steps.check.outputs.error-count }}
     steps:
       - name: Checkout repository under test
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -79,4 +87,4 @@ jobs:
         with:
           inventory-path: ${{ inputs.inventory-path }}
           extra-patterns: ${{ inputs.extra-patterns }}
-          exclude: ${{ format('{0},.sparkgeo-github-actions', inputs.exclude) }}
+          exclude: ${{ inputs.exclude }}

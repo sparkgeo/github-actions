@@ -2965,6 +2965,14 @@ jobs:
       - name: Fixture repository
         run: tests/ai-inventory/run.sh
 
+      # The fixture repository through the composite with the bundled pattern
+      # list: proves the bundled path resolves and a failing check fails the step.
+      - id: fixture
+        continue-on-error: true
+        uses: ./.github/actions/ai-inventory
+        with:
+          root: tests/ai-inventory/fixtures/repo
+
       - id: self
         uses: ./.github/actions/ai-inventory
         with:
@@ -2974,7 +2982,9 @@ jobs:
         env:
           FILES: ${{ steps.self.outputs.file-count }}
           ERRORS: ${{ steps.self.outputs.error-count }}
+          FX: ${{ steps.fixture.outcome }}|${{ steps.fixture.outputs.file-count }}|${{ steps.fixture.outputs.error-count }}
         run: |
+          [ "${FX}" = "failure|7|5" ] || { echo "::error title=ai-inventory::fixture through the composite gave '${FX}' (want 'failure|7|5')"; exit 1; }
           [ "${FILES}" = "0" ] || { echo "::error title=ai-inventory::this repository now carries ${FILES} agent configuration file(s); add rows to docs/ai-agents.md"; exit 1; }
           [ "${ERRORS}" = "0" ] || exit 1
 
@@ -3003,9 +3013,11 @@ jobs:
       - name: Check the workflow outputs
         env:
           FILES: ${{ needs.ai-inventory-workflow.outputs.file-count }}
+          ROWS: ${{ needs.ai-inventory-workflow.outputs.row-count }}
+          ERRORS: ${{ needs.ai-inventory-workflow.outputs.error-count }}
         run: |
-          if [ "${FILES}" != "0" ]; then
-            echo "::error title=ai-inventory::workflow file-count '${FILES}' (want 0)"; exit 1
+          if [ "${FILES}|${ROWS}|${ERRORS}" != "0|0|0" ]; then
+            echo "::error title=ai-inventory::workflow outputs '${FILES}|${ROWS}|${ERRORS}' (want '0|0|0')"; exit 1
           fi
 
   # Dogfood the app lint gate by calling the reusable workflow directly.

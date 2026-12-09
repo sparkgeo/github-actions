@@ -1,7 +1,8 @@
 # Files that configure an AI agent, assistant or MCP server (issue #102, plan
 # Step 26 Baseline: "the inventory is the registry; nothing gets a credential
 # until it is on the list"). One glob per line, relative to the repository
-# root, ** allowed; text after # is a comment. Every file matching a pattern
+# root; * and ? stay within one path segment, ** crosses segments, every
+# other character ([ included) is literal; text after # is a comment. Every file matching a pattern
 # needs a row in docs/ai-agents.md whose config path covers it.
 .claude/settings.json              # Claude Code: hooks, permissions, MCP servers
 .claude/settings.local.json
@@ -17,13 +18,25 @@ mcp.json
 .cursorrules
 .windsurfrules                     # Windsurf
 .github/copilot-instructions.md    # GitHub Copilot
+.github/instructions/**            # Copilot path-specific instructions
+.github/prompts/**                 # Copilot prompt files
+.vscode/mcp.json                   # VS Code / Copilot MCP servers
+.gemini/**                         # Gemini CLI settings and MCP servers
+GEMINI.md                          # Gemini CLI project instructions
+**/GEMINI.md
 .github/workflows/*gemini*.yml     # Gemini CLI agents
+.github/workflows/*gemini*.yaml
 .github/commands/*.toml
 .github/workflows/*claude*.yml     # Claude Code Action, claude-code-security-review
+.github/workflows/*claude*.yaml
 .github/workflows/*copilot*.yml
+.github/workflows/*copilot*.yaml
 .github/workflows/*ai-review*.yml
+.github/workflows/*ai-review*.yaml
 .github/workflows/*llm*.yml
+.github/workflows/*llm*.yaml
 .coderabbit.yaml                   # CodeRabbit
 AGENTS.md                          # Codex, OpenCode and others
+**/AGENTS.md
 opencode.json
 .aider.conf.yml                    # aider

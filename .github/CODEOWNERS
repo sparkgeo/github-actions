@@ -1,3 +1,6 @@
 # Changes to workflow and action files require security team review.
 .github/workflows/  @sparkgeo/security-team
 .github/actions/    @sparkgeo/security-team
+# Gate inputs every consumer loads at actions-ref, and this repo's agent registry.
+/policies/          @sparkgeo/security-team
+/docs/ai-agents.md  @sparkgeo/security-team
