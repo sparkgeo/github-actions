@@ -4115,6 +4115,65 @@ jobs:
         run: |
           [ "${STORES}/${FINDINGS}/${ERRORS}" = "5/0/0" ] || { echo "::error title=retention::expected 5 stores, 0 findings, 0 errors from the workflow, got '${STORES}/${FINDINGS}/${ERRORS}'"; exit 1; }
 
+  # Privacy review gate (#121): gate.py against fixture PRs, reviews, team
+  # members, changed-file lists and privado reports (no API calls).
+  privacy-review-gate:
+    name: Privacy Review Gate
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (block egress)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Fixtures
+        run: tests/privacy-review-gate/run.sh
+
+  # Dogfood the reusable workflow on this PR with a path list that matches
+  # nothing and no privado signal: it must report "not triggered" and post
+  # nothing. Push and schedule runs skip it (the gate needs a PR).
+  privacy-review-gate-workflow:
+    name: Privacy Review Gate (workflow)
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/privacy-review-gate.yml
+    with:
+      privacy-paths: 'no/such/path/**'
+      use-privado-signal: false
+      comment: false
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  privacy-review-gate-workflow-verify:
+    name: Privacy Review Gate (workflow) verify
+    if: github.event_name == 'pull_request'
+    needs: privacy-review-gate-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      # A filled-in "## Privacy impact" section in this PR's body would
+      # trigger the gate and fail this job: leave it out of PRs here.
+      - name: The workflow ran, was not triggered and passed
+        env:
+          TRIGGERED: ${{ needs.privacy-review-gate-workflow.outputs.triggered }}
+          COMPLETE: ${{ needs.privacy-review-gate-workflow.outputs.complete }}
+        run: |
+          if [ "${TRIGGERED}" != "false" ] || [ "${COMPLETE}" != "true" ]; then
+            echo "::error title=privacy-review::expected triggered=false complete=true from the workflow, got '${TRIGGERED}' '${COMPLETE}'"
+            exit 1
+          fi
+
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
   # is its exit code, which needs continue-on-error + if:always; those are
