@@ -47,6 +47,17 @@ on:
         description: 'PGDG apt package adding PostGIS to the anonymizer image (match its PostgreSQL major)'
         default: 'postgresql-18-postgis-3'
         type: string
+      runs-on:
+        description: >-
+          Runner label. Defaults to a GitHub-hosted runner, not Blacksmith,
+          because the job handles a production dump; choose a third-party
+          runner only if your data agreement allows it.
+        default: 'ubuntu-latest'
+        type: string
+      timeout-minutes:
+        description: 'Job timeout in minutes'
+        default: 60
+        type: number
       actions-ref:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the composites
@@ -60,7 +71,8 @@ on:
 jobs:
   anonymise:
     name: Anonymise fixtures
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
     environment: ${{ inputs.environment }}
     steps:
       - name: Checkout repository under test

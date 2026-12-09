@@ -21,7 +21,7 @@ trap cleanup EXIT
 docker run -d --name "${NAME}" -e POSTGRES_HOST_AUTH_METHOD=trust "${IMAGE}" > /dev/null
 # The image's entrypoint runs a temporary server for initialisation (where
 # anon is created) and then the real one; wait for the second, not the first.
-for _ in $(seq 1 90); do docker logs "${NAME}" 2>&1 | grep -q "PostgreSQL init process complete" && break; sleep 1; done
+for _ in $(seq 1 90); do grep -q "PostgreSQL init process complete" <<<"$(docker logs "${NAME}" 2>&1)" && break; sleep 1; done
 for _ in $(seq 1 30); do docker exec "${NAME}" pg_isready -U postgres -q 2>/dev/null && break; sleep 1; done
 docker exec "${NAME}" pg_isready -U postgres -q || { docker logs "${NAME}" 2>&1 | tail -20; echo "::error title=anonymise::database did not start"; exit 1; }
 # The anonymizer image carries anon but not PostGIS; PGDG apt is already configured in it.
@@ -32,7 +32,7 @@ psql -c "CREATE DATABASE \"${DB}\""
 psql -d "${DB}" -c "CREATE EXTENSION IF NOT EXISTS postgis; CREATE EXTENSION IF NOT EXISTS anon;"
 
 docker cp "${DUMP}" "${NAME}:/tmp/source.dump"
-if head -c 5 "${DUMP}" | grep -q "PGDMP"; then
+if [ "$(head -c 5 "${DUMP}")" = "PGDMP" ]; then
   docker exec "${NAME}" pg_restore -U postgres -d "${DB}" --no-owner --no-privileges /tmp/source.dump
 else
   psql -d "${DB}" -f /tmp/source.dump > /dev/null
