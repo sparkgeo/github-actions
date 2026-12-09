@@ -15,12 +15,14 @@ description: |
   Only alerts on URLs under target-url count: zap-api-scan.py writes the whole
   ZAP session to its JSON report, which can include a remote definition's
   host. auth-header ("Header-Name: value") reaches ZAP through environment
-  variables, never the command line, and is sent only to the target's host.
+  variables, never the command line. ZAP adds it to every request whose host
+  name contains target-url's host name, on any port, so keep spec-url on the
+  target or on a host whose name does not contain it.
 
   Required permissions on the calling job: contents: read.
 inputs:
   target-url:
-    description: "Base URL of the running API (overrides the server in an OpenAPI or SOAP definition; the endpoint for GraphQL)."
+    description: "Base URL of the running API: overrides the servers in an OpenAPI definition and is the GraphQL endpoint. A SOAP definition is scanned at the endpoint its WSDL names, which must be at this URL's origin, or the gate fails."
     required: true
   spec-url:
     description: "OpenAPI or SOAP definition (URL, or a path in the repository); for GraphQL, an optional schema URL or path."
@@ -32,7 +34,7 @@ inputs:
     description: "docs/gate-policy.md level that fails the job: critical, high, medium, low or none. ZAP High is high (critical blocks on High too), Medium medium, Low low."
     default: "high"
   rules-file:
-    description: "Path to a ZAP rules file (<plugin id>\\t<PASS|IGNORE|INFO|WARN|FAIL|OUTOFSCOPE>\\t<text>) in the repository."
+    description: "Path to a ZAP rules file (<plugin id>\\t<PASS|IGNORE|INFO|WARN|FAIL|OUTOFSCOPE>\\t<text>) in the repository. Any rules file makes zap-api-scan.py run every active rule (Default Policy) instead of its API-Minimal policy."
     default: ""
   auth-header:
     description: "Optional 'Header-Name: value' sent with every request to the target; pass a secret, never a literal."
@@ -40,6 +42,9 @@ inputs:
   safe-mode:
     description: "true runs passive rules only (zap-api-scan.py -S)."
     default: "false"
+  max-scan-minutes:
+    description: "Minutes after which ZAP stops the active scan and reports what it found (0 = no limit). Keep it below the job's timeout-minutes so the gate still runs."
+    default: "20"
   report-dir:
     description: "Directory the reports are written to."
     default: "zap-api-report"
@@ -77,34 +82,46 @@ runs:
         RULES: ${{ inputs.rules-file }}
         AUTH: ${{ inputs.auth-header }}
         SAFE: ${{ inputs.safe-mode }}
+        FAIL_ON: ${{ inputs.fail-on-severity }}
+        MAX_MINUTES: ${{ inputs.max-scan-minutes }}
         OUT: ${{ inputs.report-dir }}
         IMAGE: ${{ inputs.image }}
       run: |
         set -euo pipefail
         case "${TARGET}" in http://*|https://*) ;; *) echo "::error title=zap-api::target-url must start with http:// or https://"; exit 1 ;; esac
+        # Checked before the scan, not after it.
+        case "${FAIL_ON}" in critical|high|medium|low|none) ;; *) echo "::error title=zap-api::fail-on-severity must be critical, high, medium, low or none, not ${FAIL_ON}"; exit 1 ;; esac
         mkdir -p "${OUT}"
         # The image runs as the zap user (uid 1000), not the runner's; it must be able to write the reports.
         # The directory holds only this run's reports.
         chmod 777 "${OUT}"
-        # A repository path is copied into the mounted directory; a URL is passed through.
-        spec_ref() {
-          case "$1" in
-            http://*|https://*) echo "$1" ;;
-            *) [ -f "$1" ] || { echo "::error title=zap-api::spec-url is neither a URL nor a file: $1" >&2; return 1; }
-               cp "$1" "${OUT}/$(basename "$1")"; echo "/zap/wrk/$(basename "$1")" ;;
+        # A URL is passed through. A repository path is read from its own directory, mounted
+        # read-only at /zap/spec, so relative $refs to sibling files resolve and nothing collides
+        # with the reports.
+        spec=()
+        if [ -n "${SPEC}" ]; then
+          case "${SPEC}" in
+            http://*|https://*) ref="${SPEC}" ;;
+            *) [ -f "${SPEC}" ] || { echo "::error title=zap-api::spec-url is neither a URL nor a file: ${SPEC}"; exit 1; }
+               ref="/zap/spec/$(basename "${SPEC}")"
+               spec=(-v "$(dirname "$(realpath "${SPEC}")"):/zap/spec:ro") ;;
           esac
-        }
+        fi
         case "${FORMAT}" in
           openapi|soap)
             [ -n "${SPEC}" ] || { echo "::error title=zap-api::spec-url is required for ${FORMAT}"; exit 1; }
-            ref="$(spec_ref "${SPEC}")"
+            # -O only rewrites OpenAPI servers: SOAP is scanned at the WSDL's endpoints, so they
+            # must already be at target-url's origin.
+            [ "${FORMAT}" != soap ] || python3 -I "${GITHUB_ACTION_PATH}/soap_check.py" "${TARGET}" "${SPEC}"
             args=(-t "${ref}" -f "${FORMAT}" -O "${TARGET}") ;;
           graphql)
             args=(-t "${TARGET}" -f graphql)
-            if [ -n "${SPEC}" ]; then ref="$(spec_ref "${SPEC}")"; args+=(--schema "${ref}"); fi ;;
+            [ -z "${SPEC}" ] || args+=(--schema "${ref}") ;;
           *) echo "::error title=zap-api::spec-format must be openapi, soap or graphql"; exit 1 ;;
         esac
-        args+=(-J zap.json -r zap.html -w zap.md -I)
+        # The active scan stops itself after max-scan-minutes, so ZAP still writes its reports for the gate.
+        case "${MAX_MINUTES}" in ''|*[!0-9]*) echo "::error title=zap-api::max-scan-minutes must be a whole number"; exit 1 ;; esac
+        args+=(-J zap.json -r zap.html -w zap.md -I -z "-config scanner.maxScanDurationInMins=${MAX_MINUTES}")
         [ "${SAFE}" != "true" ] || args+=(-S)
         if [ -n "${RULES}" ]; then
           [ -f "${RULES}" ] || { echo "::error title=zap-api::rules-file not found: ${RULES}"; exit 1; }
@@ -114,22 +131,29 @@ runs:
         fi
         envs=()
         if [ -n "${AUTH}" ]; then
-          case "${AUTH}" in *:*) ;; *) echo "::error title=zap-api::auth-header must look like 'Header-Name: value'"; exit 1 ;; esac
           # Passed by name (-e VAR), so the value never appears in the process list.
-          ZAP_AUTH_HEADER="${AUTH%%:*}"
+          ZAP_AUTH_HEADER="${AUTH%%:*}"; ZAP_AUTH_HEADER="${ZAP_AUTH_HEADER//[[:space:]]/}"
+          case "${AUTH}" in
+            *:*) [[ "${ZAP_AUTH_HEADER}" =~ ^[A-Za-z0-9!#$%\&\'*+.^_\`|~-]+$ ]] ;;
+            *) false ;;
+          esac || { echo "::error title=zap-api::auth-header must look like 'Header-Name: value'"; exit 1; }
           ZAP_AUTH_HEADER_VALUE="${AUTH#*:}"; ZAP_AUTH_HEADER_VALUE="${ZAP_AUTH_HEADER_VALUE#"${ZAP_AUTH_HEADER_VALUE%%[! ]*}"}"
-          ZAP_AUTH_HEADER_SITE="$(echo "${TARGET}" | sed -E 's#^https?://([^/:]+).*#\1#')"
-          export ZAP_AUTH_HEADER ZAP_AUTH_HEADER_VALUE ZAP_AUTH_HEADER_SITE
           echo "::add-mask::${ZAP_AUTH_HEADER_VALUE}"
+          # ZAP sends the header to every host whose name contains this one (10.0.0.1 also matches 10.0.0.12).
+          ZAP_AUTH_HEADER_SITE="$(python3 -I -c 'import sys, urllib.parse; print(urllib.parse.urlsplit(sys.argv[1]).hostname or "")' "${TARGET}")"
+          [ -n "${ZAP_AUTH_HEADER_SITE}" ] || { echo "::error title=zap-api::target-url has no host"; exit 1; }
+          export ZAP_AUTH_HEADER ZAP_AUTH_HEADER_VALUE ZAP_AUTH_HEADER_SITE
           envs=(-e ZAP_AUTH_HEADER -e ZAP_AUTH_HEADER_VALUE -e ZAP_AUTH_HEADER_SITE)
         fi
         status=0
         # Host network so localhost targets work; no added privileges for the scanner.
-        docker run --rm --network host --cap-drop ALL --security-opt no-new-privileges "${envs[@]}" -v "$(realpath "${OUT}"):/zap/wrk:rw" "${IMAGE}" zap-api-scan.py "${args[@]}" \
+        docker run --rm --network host --cap-drop ALL --security-opt no-new-privileges "${envs[@]}" "${spec[@]}" -v "$(realpath "${OUT}"):/zap/wrk:rw" "${IMAGE}" zap-api-scan.py "${args[@]}" \
           > "${OUT}/zap-output.txt" 2>&1 || status=$?
         # 0 pass, 1 a FAIL rule matched, 2 warnings (not with -I); anything else is a ZAP error.
         if [ "${status}" -gt 2 ] || [ ! -s "${OUT}/zap.json" ]; then
-          cat "${OUT}/zap-output.txt"
+          echo "::group::ZAP output (last 50 lines; the whole log is zap-output.txt in the reports)"
+          tail -n 50 "${OUT}/zap-output.txt"
+          echo "::endgroup::"
           echo "::error title=zap-api::ZAP did not complete (exit ${status}); are ${TARGET} and the definition reachable from the runner?"
           exit 1
         fi

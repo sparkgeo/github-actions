@@ -5415,6 +5415,27 @@ jobs:
           for _ in $(seq 30); do curl -sf http://127.0.0.1:8082/openapi.json > /dev/null && exit 0; sleep 1; done
           echo "::error title=dast-api::fixture API did not start"; exit 1
 
+      - name: SOAP endpoints must be at target-url
+        run: |
+          python3 -I .github/actions/zap-api/soap_check.py http://127.0.0.1:8082 tests/dast-api/fixtures/service.wsdl
+          if python3 -I .github/actions/zap-api/soap_check.py http://127.0.0.1:8083 tests/dast-api/fixtures/service.wsdl; then
+            echo "::error title=dast-api::a WSDL naming another endpoint was accepted"; exit 1
+          fi
+
+      - name: The SQL injection needs the header
+        run: |
+          code="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8082/api/items?name=%27")"
+          [ "${code}" = "401" ] || { echo "::error title=dast-api::the fixture answered ${code} without the header, expected 401"; exit 1; }
+
+      - id: badheader
+        uses: ./.github/actions/zap-api
+        continue-on-error: true
+        with:
+          target-url: http://127.0.0.1:8082
+          spec-url: tests/dast-api/fixtures/openapi.json
+          auth-header: "Bad Header value"
+          report-dir: ${{ runner.temp }}/zap-api-bad
+
       - id: live
         uses: ./.github/actions/zap-api
         continue-on-error: true
@@ -5427,9 +5448,15 @@ jobs:
       - name: Assert the live scan
         env:
           OUTCOME: ${{ steps.live.outcome }}
+          BAD: ${{ steps.badheader.outcome }}
+          HIGH: ${{ steps.live.outputs.high-count }}
+          BLOCKING: ${{ steps.live.outputs.blocking-count }}
           OUT: ${{ runner.temp }}/zap-api-report
         run: |
           set -euo pipefail
+          [ "${BAD}" = "failure" ] || { echo "::error title=dast-api::a malformed auth-header was accepted (${BAD})"; exit 1; }
           [ "${OUTCOME}" = "failure" ] || { echo "::error title=dast-api::the SQL injection did not fail the gate (${OUTCOME})"; exit 1; }
+          [ "${HIGH:-0}" -ge 1 ] && [ "${BLOCKING:-0}" -ge 1 ] \
+            || { echo "::error title=dast-api::the gate counted high=${HIGH:-none}, blocking=${BLOCKING:-none}; expected the SQL injection"; exit 1; }
           jq -e '[.site[].alerts[] | select(.pluginid == "40018" and .riskcode == "3")] | length > 0' "${OUT}/zap.json" > /dev/null \
             || { echo "::error title=dast-api::SQL Injection not reported; was the auth header sent?"; exit 1; }

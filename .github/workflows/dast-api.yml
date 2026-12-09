@@ -22,8 +22,8 @@ on:
         required: true
         type: string
       spec-url:
-        description: 'URL or repo path of the OpenAPI/SOAP definition, or of the GraphQL schema'
-        required: true
+        description: 'URL or repo path of the OpenAPI/SOAP definition (required for those), or of the GraphQL schema (optional)'
+        default: ''
         type: string
       spec-format:
         description: 'openapi|soap|graphql'
@@ -48,6 +48,10 @@ on:
       timeout-minutes:
         description: 'Job timeout'
         default: 30
+        type: number
+      max-scan-minutes:
+        description: 'Minutes after which ZAP stops the active scan and reports what it found (0 = no limit); keep it below timeout-minutes'
+        default: 20
         type: number
       upload-report:
         description: 'Upload the reports as an artefact (kept 14 days). They list target URLs and evidence: set false in a public repository unless the findings may be public'
@@ -80,10 +84,12 @@ jobs:
     name: ZAP API scan
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
-    # A newer scan of the same API from the same caller workflow and ref replaces a running one.
+    # Scans of the same API and definition from the same caller workflow and ref queue (two
+    # definitions or report names in one run do not share a group): cancelling an active
+    # scan part-way through its attack payloads can leave the target in a half-written state.
     concurrency:
-      group: dast-api-${{ github.repository }}-${{ github.workflow }}-${{ github.ref }}-${{ inputs.target-url }}
-      cancel-in-progress: true
+      group: dast-api-${{ github.repository }}-${{ github.workflow }}-${{ github.ref }}-${{ inputs.target-url }}-${{ inputs.spec-url }}-${{ inputs.report-name }}
+      cancel-in-progress: false
     outputs:
       blocking-count: ${{ steps.zap.outputs.blocking-count }}
     steps:
@@ -118,6 +124,7 @@ jobs:
           rules-file: ${{ inputs.rules-file }}
           auth-header: ${{ secrets.AUTH_HEADER }}
           safe-mode: ${{ inputs.safe-mode }}
+          max-scan-minutes: ${{ inputs.max-scan-minutes }}
           report-dir: ${{ runner.temp }}/zap-api-report
 
       - name: Upload ZAP reports
