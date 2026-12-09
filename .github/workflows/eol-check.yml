@@ -34,11 +34,20 @@ on:
         description: 'Open or update one issue per end-of-life finding'
         default: true
         type: boolean
+      runs-on:
+        description: 'Runner label; use ubuntu-latest in a repo without the Blacksmith app'
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      timeout-minutes:
+        description: 'Job timeout'
+        default: 15
+        type: number
       actions-ref:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the eol-check
           composite from. Pin this to the SAME SHA you pinned eol-check.yml
-          to, so the whole workflow is immutable.
+          to. The default floats (#282), so the job warns when this is not a
+          commit SHA.
         default: 'main'
         type: string
     outputs:
@@ -56,25 +65,32 @@ on:
 jobs:
   eol:
     name: End-of-life check
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    concurrency:
+      group: eol-check-${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: false  # an interrupted run could leave an issue half-updated
     outputs:
       eol-count: ${{ steps.check.outputs.eol-count }}
       warn-count: ${{ steps.check.outputs.warn-count }}
     steps:
       - name: Checkout repository under test
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
+          dissociate: true  # the composite checkout below shares the Blacksmith git mirror
 
-      # Load the composite action at the caller-pinned ref into a fixed path,
-      # then invoke it locally. Keeps the action reference immutable (no mutable
-      # cross-repo @main) while honouring the repo's SHA-pin policy.
+      # Load the composite action at the caller's actions-ref into a fixed
+      # path, then invoke it locally. Immutable only when actions-ref is a
+      # commit SHA (the Outcome step warns otherwise).
       - name: Checkout eol-check composite action
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           repository: sparkgeo/github-actions
           ref: ${{ inputs.actions-ref }}
           path: .sparkgeo-github-actions
+          sparse-checkout: |
+            .github/actions/eol-check
           persist-credentials: false
 
       - id: check
@@ -85,3 +101,12 @@ jobs:
           warn-days: ${{ inputs.warn-days }}
           production: ${{ inputs.production }}
           open-issues: ${{ inputs.open-issues }}
+
+      - name: Outcome
+        if: ${{ always() }}
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          if ! [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning title=eol-check::actions-ref ${ACTIONS_REF} is not a commit SHA, so the check code can change under this pin; set it to the SHA eol-check.yml is pinned to"
+          fi

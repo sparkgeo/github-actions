@@ -5022,3 +5022,35 @@ jobs:
           EOL: ${{ steps.live.outputs.eol-count }}
         run: |
           [ "${EOL}" = "0" ] || { echo "::error title=eol-check::python 3.12 reported past end of life (${EOL})"; exit 1; }
+
+  eol-check-workflow:
+    name: End-of-life check (workflow)
+    uses: ./.github/workflows/eol-check.yml
+    permissions:
+      contents: read
+    with:
+      working-directory: .github
+      products: python:3.12
+      open-issues: false
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  eol-check-workflow-verify:
+    name: End-of-life check (workflow outputs)
+    needs: eol-check-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Workflow outputs match the smoke run
+        env:
+          EOL: ${{ needs.eol-check-workflow.outputs.eol-count }}
+          WARN: ${{ needs.eol-check-workflow.outputs.warn-count }}
+        run: |
+          # python 3.12 reaches end of life in 2028-10; the outputs must be set, not empty.
+          [ "${EOL}" = "0" ] || { echo "::error title=eol-check::expected eol-count 0, got '${EOL}'"; exit 1; }
+          [ -n "${WARN}" ] || { echo "::error title=eol-check::warn-count output is empty"; exit 1; }
