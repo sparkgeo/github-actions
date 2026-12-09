@@ -12,8 +12,11 @@ import sys
 text = open(sys.argv[1], encoding="utf-8").read()
 P = int(sys.argv[2])
 B32 = "0123456789bcdefghjkmnpqrstuvwxyz"
+# Bob's seed phone (+1 604 555 0199) is left out: it sits in the 555-01## range the mask
+# draws from, so a masked row matches it 1 time in 100 (a flaky failure, not a leak).
+# Jane's phone, outside that range, still proves the column is replaced.
 SEED_FIELDS = {"Jane", "Doe", "Bob", "Example", "jane.doe@acme-client.com", "bob@example.org",
-               "+1 604 731 2222", "+1 604 555 0199", "130 529 475",
+               "+1 604 731 2222", "130 529 475",
                "Called about billing; lives near Kits Beach", "VIP, prefers email"}
 RAW_HOME = [(-123.1565, 49.2733), (-123.1207, 49.2827)]
 RAW_EVENTS = [(-123.1565, 49.2733), (-123.1610, 49.2710), (-123.1402, 49.2820)]
