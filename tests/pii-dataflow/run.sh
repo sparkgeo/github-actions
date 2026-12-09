@@ -35,7 +35,7 @@ run plain
 grep -q '^## PII data flow: 3 data element(s), 2 sink(s), 1 third-party destination(s), ' "${TMP}/plain.summary" || fail "summary heading: $(head -1 "${TMP}/plain.summary")"
 grep -q '^| Email Address | - | Leakages.Log.Info\|^| Email Address | - | Log Info' "${TMP}/plain.summary" || fail "email row: $(grep 'Email Address' "${TMP}/plain.summary" | head -1)"
 grep -q '^No baseline' "${TMP}/plain.summary" || fail "no-baseline note"
-head -1 "${TMP}/plain.md" | grep -q '^<!-- pii-dataflow -->$' || fail "comment marker"
+[ "$(head -1 "${TMP}/plain.md")" = '<!-- pii-dataflow -->' ] || fail "comment marker"
 [ "$(grep '^source-count=' "${TMP}/plain.out" | cut -d= -f2)" = "3" ] || fail "source-count output"
 
 echo "== baseline without the phone element and without the CRM call: the diff lists them; the gate fails"

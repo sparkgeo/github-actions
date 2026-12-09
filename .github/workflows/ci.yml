@@ -3792,16 +3792,17 @@ jobs:
   # public.ecr.aws through CloudFront.
   pii-dataflow:
     name: PII Data Flow
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411  # v2.19.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
           egress-policy: audit
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
 
@@ -3825,6 +3826,34 @@ jobs:
           [ "${SINKS}" -ge 2 ] || { echo "::error title=pii-dataflow::expected at least 2 sinks, got ${SINKS}"; exit 1; }
           [ "${NEW}" = "0" ] || { echo "::error title=pii-dataflow::the recorded baseline should match the live scan, got ${NEW} new third-party item(s)"; exit 1; }
           jq -e '.destinations == ["https://api.example-crm.com/v1/contacts"]' tests/pii-dataflow/fixtures/app/.privado/report.json > /dev/null
+
+  # The reusable workflow itself, at this commit: the sparse composite
+  # checkout, the baseline fetch (none on a PR until main has one) and the
+  # report upload. No comment: this job grants no pull-requests: write.
+  pii-dataflow-workflow:
+    name: PII Data Flow (workflow)
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/pii-dataflow.yml
+    with:
+      working-directory: tests/pii-dataflow/fixtures/app
+      comment: false
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  pii-dataflow-workflow-verify:
+    name: PII Data Flow (workflow) verify
+    needs: pii-dataflow-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: The workflow reported a count
+        env:
+          NEW: ${{ needs.pii-dataflow-workflow.outputs.new-third-party-count }}
+        run: |
+          [[ "${NEW}" =~ ^[0-9]+$ ]] || { echo "::error title=pii-dataflow::no new-third-party-count output (got '${NEW}')"; exit 1; }
+          echo "new third-party items against the baseline: ${NEW}"
 
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
