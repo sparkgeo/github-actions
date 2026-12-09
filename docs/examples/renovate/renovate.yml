@@ -1,18 +1,28 @@
-name: Renovate
-
-# Central self-hosted Renovate runner (issue #86, plan Steps 3 and 7). Owns
-# every ecosystem except github-actions (Dependabot, #87). Repositories opt in
-# with a renovate.json extending github>sparkgeo/github-actions (default.json
-# in this repository: 5-day release cooldown, security fixes exempt, docker
-# digests pinned, grouped minor/patch, weekly lock-file maintenance). Global
-# runner settings are in .github/renovate-global.json: autodiscover over the
-# org, no onboarding PRs, a repository without renovate.json is skipped.
+# Central self-hosted Renovate runner (issue #86, plan Steps 3 and 7). Copy
+# this file to .github/workflows/renovate.yml and renovate-global.json (next
+# to it here) to .github/renovate-global.json in a PRIVATE repository, such as
+# the org's platform or security repo. Autodiscovery covers every repository
+# the App is installed on, private ones included, and Renovate's log names
+# each repository and its outdated dependencies; a public repository's run
+# logs are readable by anyone. That is why this runner is an example here
+# and not a workflow of sparkgeo/github-actions (public).
 #
-# Needs the sparkgeo-renovate GitHub App installed on the org's repositories
-# (Contents R/W, Pull requests R/W, Issues R/W, Workflows R/W, Metadata R) with
-# RENOVATE_APP_ID as an org variable and RENOVATE_APP_PRIVATE_KEY as an org
-# secret, and renovatebot/* on the org actions allowlist
-# (docs/approved-actions.md).
+# Owns every ecosystem except github-actions (Dependabot, #87). Repositories
+# opt in with a renovate.json extending github>sparkgeo/github-actions (the
+# shared preset, default.json at the root of sparkgeo/github-actions: 5-day
+# release cooldown, security fixes exempt, docker digests pinned, grouped
+# minor/patch, weekly lock-file maintenance). Global runner settings are in
+# renovate-global.json: autodiscover over the org, no onboarding PRs, a
+# repository without renovate.json is skipped.
+#
+# Needs, in that private repository or the org: the sparkgeo-renovate GitHub
+# App installed on the org's repositories (Contents R/W, Pull requests R/W,
+# Issues R/W, Workflows R/W, Metadata R), RENOVATE_APP_ID as a variable and
+# RENOVATE_APP_PRIVATE_KEY as a secret, and renovatebot/* on the org actions
+# allowlist (docs/approved-actions.md). docs/dependency-management.md has the
+# setup.
+
+name: Renovate
 
 on:
   schedule:
@@ -50,14 +60,15 @@ concurrency:
 jobs:
   renovate:
     name: Renovate
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404  # ubuntu-latest without Blacksmith
+    timeout-minutes: 120
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411  # v2.19.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
           egress-policy: audit
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
 

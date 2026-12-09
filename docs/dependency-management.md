@@ -22,7 +22,7 @@ Add `renovate.json` at the root:
 }
 ```
 
-That is all. The central runner ([`renovate.yml`](../.github/workflows/renovate.yml) in this repository, every four hours) finds the repository, reads the preset ([`default.json`](../default.json)) and opens PRs. A repository without `renovate.json` is skipped (`requireConfig: required`, no onboarding PR). The `sparkgeo-renovate` GitHub App must be installed on the repository (org-wide install covers new repositories).
+That is all. The central runner (every four hours, from a private repository: see below) finds the repository, reads the preset ([`default.json`](../default.json)) and opens PRs. A repository without `renovate.json` is skipped (`requireConfig: required`, no onboarding PR). The `sparkgeo-renovate` GitHub App must be installed on the repository (org-wide install covers new repositories).
 
 What the preset sets:
 
@@ -59,6 +59,8 @@ Each has an exclusion list for a security fix that must land early (`minimumRele
 
 ## Running the central runner
 
+The runner lives in a private repository, not here: autodiscovery covers every repository the App is installed on, private ones included, and Renovate's log names each repository and its outdated dependencies, while this repository's run logs are public. Copy [`examples/renovate/renovate.yml`](examples/renovate/renovate.yml) to `.github/workflows/renovate.yml` and [`examples/renovate/renovate-global.json`](examples/renovate/renovate-global.json) to `.github/renovate-global.json` in that private repository.
+
 - Scheduled every four hours; `workflow_dispatch` takes `dry-run` (`extract`, `lookup` or `full`: nothing is written), `repositories` (run on named repositories instead of autodiscovery) and `log-level`.
-- Setup once per org (admin): create the `sparkgeo-renovate` GitHub App with Contents, Pull requests, Issues and Workflows read and write and Metadata read; install it on all repositories; store the App id as the org variable `RENOVATE_APP_ID` and the private key as the org secret `RENOVATE_APP_PRIVATE_KEY`; add `renovatebot/*` to the org actions allowlist ([`approved-actions.md`](approved-actions.md)).
-- The preset and the global config are validated in CI with `renovate-config-validator` on every change.
+- Setup once per org (admin): create the `sparkgeo-renovate` GitHub App with Contents, Pull requests, Issues and Workflows read and write and Metadata read; install it on all repositories; store the App id as the variable `RENOVATE_APP_ID` and the private key as the secret `RENOVATE_APP_PRIVATE_KEY`, scoped to the private runner repository; add `renovatebot/*` to the org actions allowlist ([`approved-actions.md`](approved-actions.md)).
+- This repository's CI validates the preset and the example global config with `renovate-config-validator` from the renovate image the runner pins (by digest) on every change, and checks that an unknown option fails.

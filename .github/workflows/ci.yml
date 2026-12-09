@@ -3586,30 +3586,38 @@ jobs:
             echo "::error title=fuzz::want 'success 1 <target> 0' (result, crash-count, crashing-targets, error-count) for the planted crashes; got python '${PY}', go '${GO}'"; exit 1
           fi
 
-  # Renovate config (#86): validate the shared preset and the runner's global
-  # config with renovate-config-validator at the pinned renovate version.
+  # Renovate config (#86): validate the shared preset (repo config) and the
+  # example runner's global config with renovate-config-validator from the
+  # renovate image the example runner pins, by digest, and check that a bad
+  # option fails.
   renovate-config:
     name: Renovate Config
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
     permissions:
       contents: read
+    env:
+      IMAGE: ghcr.io/renovatebot/renovate:44.161.1@sha256:a57b12d2415446e8e6695c7506881651134f6bbc3572b26882194da2069def00
     steps:
-      - name: Harden the runner (block egress)
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411  # v2.19.4
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
-          egress-policy: block
-          allowed-endpoints: >
-            github.com:443
-            registry.npmjs.org:443
+          egress-policy: audit
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
 
-      - name: Validate default.json and renovate-global.json
+      - name: Validate default.json and the example renovate-global.json
         run: |
-          npx --yes --package renovate@44.161.1 renovate-config-validator --strict default.json
-          npx --yes --package renovate@44.161.1 renovate-config-validator --strict .github/renovate-global.json
+          set -euo pipefail
+          validate() { docker run --rm --entrypoint renovate-config-validator -v "${PWD}:/w:ro" -w /w "${IMAGE}" --strict "$@"; }
+          validate --no-global default.json
+          validate docs/examples/renovate/renovate-global.json
+          printf '{"extends": ["config:recommended"], "bogusOption": true}\n' > bad-renovate.json
+          if validate --no-global bad-renovate.json; then
+            echo "::error title=renovate-config::the validator accepted an unknown option"; exit 1
+          fi
 
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
