@@ -1,11 +1,7 @@
 # Hash-locked install set for the modelscan composite, installed into a venv
 # with `pip install --require-hashes --no-deps` (the lock is complete).
 # Regenerate (uv; Python 3.12 = ubuntu-24.04's python3):
-#   printf 'modelscan[h5py]==X.Y.Z
-model-signing==A.B.C
-certifi
-pyopenssl
-' > req.in
+#   printf 'modelscan[h5py]==X.Y.Z\nmodel-signing==A.B.C\ncertifi\npyopenssl\n' > req.in
 #   uv pip compile req.in --generate-hashes --python-version 3.12 \
 #     --python-platform x86_64-manylinux_2_28 --no-header -o requirements.txt
 # (requirements-tensorflow.txt: the same with modelscan[h5py,tensorflow]),
