@@ -1,0 +1,9 @@
+# This repository's own gitleaks config. CI merges policies/pii/gitleaks-pii.toml
+# on top of it (ci.yml gitleaks job, extra-config), so keep it on useDefault:
+# an [extend] path here would push the default rules past gitleaks' extend depth.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Synthetic PII fixtures of the anonymisation test (#123); the values are made up"
+paths = ['''^tests/anonymise/''']
