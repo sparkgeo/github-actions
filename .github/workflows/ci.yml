@@ -4778,7 +4778,9 @@ jobs:
           # @axe-core/webdriverjs and axe-core are MPL-2.0: a CI tool install
           # with the same reasoning. The presidio composite's hash-locked
           # requirements.txt brings tqdm (MPL-2.0 AND MIT, via spaCy) into the
-          # CI venv the same way.
+          # CI venv the same way. The guarddog composite's hash-locked
+          # requirements.txt brings pygit2 (GPL-2.0 with the linking
+          # exception), a CI tool install with the same reasoning.
           allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:pypi/tqdm,pkg:pypi/pygit2,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6
 
   # Unit and drift checks for the licence gate scripts (#69): the allowlist
