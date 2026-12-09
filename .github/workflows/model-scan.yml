@@ -28,9 +28,9 @@ on:
         default: true
         type: boolean
       verify-signature:
-        description: 'Verify Sigstore model-signing signatures next to each model (keyless, see signature-identity)'
-        default: false
-        type: boolean
+        description: 'Verify model-signing signatures next to each model: none|sigstore (keyless, needs signature-identity)|key (needs public-key)'
+        default: 'none'
+        type: string
       require-signature:
         description: 'Fail on a model without a signature'
         default: false
@@ -43,12 +43,16 @@ on:
         description: 'Expected OIDC issuer'
         default: 'https://token.actions.githubusercontent.com'
         type: string
-      extras:
-        description: 'modelscan extras; add tensorflow for SavedModel directories'
-        default: 'h5py'
+      public-key:
+        description: 'PEM public key path in the repository, for verify-signature: key'
+        default: ''
         type: string
+      tensorflow:
+        description: 'Install the tensorflow extra (hash-locked) to scan SavedModel directories; large'
+        default: false
+        type: boolean
       artifact-name:
-        description: 'Artefact name for the ML-BOM'
+        description: 'Artefact name for the ML-BOM; set a distinct name when calling this workflow more than once in a run'
         default: 'mlbom'
         type: string
       actions-ref:
@@ -104,6 +108,7 @@ jobs:
           dissociate: true
           sparse-checkout: |
             .github/actions/modelscan
+            .github/actions/ai-inventory
 
       - id: scan
         uses: ./.sparkgeo-github-actions/.github/actions/modelscan
@@ -111,11 +116,12 @@ jobs:
           paths: ${{ inputs.paths }}
           fail-on-severity: ${{ inputs.fail-on-severity }}
           mlbom: ${{ inputs.mlbom }}
-          verify-signature: ${{ inputs.verify-signature && 'sigstore' || 'none' }}
+          verify-signature: ${{ inputs.verify-signature }}
           require-signature: ${{ inputs.require-signature }}
           signature-identity: ${{ inputs.signature-identity }}
           signature-identity-provider: ${{ inputs.signature-identity-provider }}
-          extras: ${{ inputs.extras }}
+          public-key: ${{ inputs.public-key }}
+          tensorflow: ${{ inputs.tensorflow }}
 
       - name: Upload ML-BOM artefact
         if: ${{ always() && inputs.mlbom }}

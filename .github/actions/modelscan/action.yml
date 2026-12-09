@@ -38,7 +38,7 @@ inputs:
     description: "Expected OIDC issuer for sigstore verification."
     default: "https://token.actions.githubusercontent.com"
   public-key:
-    description: "PEM public key for key verification."
+    description: "PEM public key text for key verification (from a variable or secret, never a file in the repository under test: a pull request could replace it)."
     default: ""
   signature-suffix:
     description: "Signature file suffix next to each model."
@@ -49,15 +49,9 @@ inputs:
   lock-file:
     description: "MCP lockfile (issue #103) listed in the ML-BOM."
     default: ".mcp-scan.lock"
-  extras:
-    description: "modelscan extras to install, comma-separated; add tensorflow for SavedModel directories (large)."
-    default: "h5py"
-  version:
-    description: "modelscan version (PyPI)."
-    default: "0.8.8"
-  model-signing-version:
-    description: "model-signing version (PyPI)."
-    default: "1.1.1"
+  tensorflow:
+    description: "Install modelscan with the tensorflow extra (requirements-tensorflow.txt), needed to scan SavedModel directories; large."
+    default: "false"
 outputs:
   model-count:
     description: "Model files and SavedModel directories found."
@@ -71,30 +65,69 @@ outputs:
 runs:
   using: "composite"
   steps:
-    # pipx is preinstalled on GitHub-hosted runners (Python 3.12; modelscan
-    # 0.8.8 needs <3.13). Exit codes: 0 clean, 1 issues, 3 no supported files,
-    # 2 scan error (report.py turns the errors array into annotations).
+    # modelscan and model-signing come from a hash-locked set (--no-deps:
+    # the lock is complete) in a venv. The lock is built for Python 3.12,
+    # ubuntu-24.04's python3; modelscan 0.8.8 needs <3.13.
+    - id: install
+      shell: bash
+      env:
+        TENSORFLOW: ${{ inputs.tensorflow }}
+      run: |
+        set -euo pipefail
+        if ! python3 -c 'import sys; sys.exit(sys.version_info[:2] != (3, 12))'; then
+          echo "::error title=model-scan::the hash lock is built for Python 3.12; python3 is $(python3 -V)"; exit 1
+        fi
+        LOCK="${GITHUB_ACTION_PATH}/requirements.txt"
+        if [ "${TENSORFLOW}" = "true" ]; then
+          LOCK="${GITHUB_ACTION_PATH}/requirements-tensorflow.txt"
+        fi
+        VENV="${RUNNER_TEMP}/modelscan-venv"
+        python3 -m venv "${VENV}"
+        "${VENV}/bin/pip" install --quiet --disable-pip-version-check --require-hashes --no-deps -r "${LOCK}"
+        echo "bin=${VENV}/bin" >> "${GITHUB_OUTPUT}"
+
+    # Exit codes: 0 clean, 1 issues, 3 no supported files, 2 scan error
+    # (report.py turns the errors array into annotations). A 0-2 exit with
+    # no report means modelscan itself broke: fail with its output.
     - id: scan
       shell: bash
       env:
         PATHS: ${{ inputs.paths }}
-        EXTRAS: ${{ inputs.extras }}
-        VERSION: ${{ inputs.version }}
+        BIN: ${{ steps.install.outputs.bin }}
       run: |
         set -euo pipefail
         OUT="${RUNNER_TEMP}/modelscan"
         mkdir -p "${OUT}"
         echo "dir=${OUT}" >> "${GITHUB_OUTPUT}"
+        # modelscan reads ./modelscan-settings.toml, which the repository under
+        # test controls (it can turn every scanner off), so it runs from an
+        # empty directory on absolute paths and always uses its defaults.
+        ROOT="$(pwd)"
+        mkdir -p "${OUT}/cwd"
         IFS=',' read -r -a TARGETS <<< "${PATHS:-.}"
         REPORTS=()
         for i in "${!TARGETS[@]}"; do
+          T="$(echo "${TARGETS[$i]}" | xargs)"
+          [ -n "${T}" ] || continue
+          case "/${T}/" in
+            //*|*/../*) echo "::error title=model-scan::paths entry ${T} is outside the repository"; exit 2 ;;
+          esac
           set +e
-          pipx run --spec "modelscan[${EXTRAS}]==${VERSION}" modelscan -p "${TARGETS[$i]}" -r json -o "${OUT}/scan-${i}.json" --show-skipped > "${OUT}/scan-${i}.txt" 2>&1
+          (cd "${OUT}/cwd" && "${BIN}/modelscan" -p "${ROOT}/${T}" -r json -o "${OUT}/scan-${i}.json" --show-skipped) > "${OUT}/scan-${i}.txt" 2>&1
           rc=$?
           set -e
           case "${rc}" in
-            0|1|2) REPORTS+=("${OUT}/scan-${i}.json") ;;
-            3) echo "modelscan: no supported model files under ${TARGETS[$i]}" ;;
+            0|1|2)
+              if [ ! -s "${OUT}/scan-${i}.json" ]; then
+                cat "${OUT}/scan-${i}.txt"
+                echo "::error title=model-scan::modelscan exited ${rc} on ${T} without a report"; exit 1
+              fi
+              REPORTS+=("${OUT}/scan-${i}.json") ;;
+            3)  # nothing scannable; a report can still carry errors (a missing extra)
+              echo "modelscan: no supported model files under ${T}"
+              if [ -s "${OUT}/scan-${i}.json" ]; then
+                REPORTS+=("${OUT}/scan-${i}.json")
+              fi ;;
             *) cat "${OUT}/scan-${i}.txt"; exit "${rc}" ;;
           esac
         done
@@ -118,14 +151,21 @@ runs:
         SUFFIX: ${{ inputs.signature-suffix }}
         INVENTORY: ${{ inputs.inventory-path }}
         LOCK: ${{ inputs.lock-file }}
-        MS_VERSION: ${{ inputs.model-signing-version }}
+        BIN: ${{ steps.install.outputs.bin }}
       run: |
         set -euo pipefail
+        KEY=""
+        if [ -n "${PUBLIC_KEY}" ]; then
+          KEY="${RUNNER_TEMP}/model-signing.pub"
+          printf '%s\n' "${PUBLIC_KEY}" > "${KEY}"
+        fi
         ARGS=(--root . --scan "${REPORTS}" --paths "${PATHS}" --fail-on-severity "${FAIL_ON}" --manifest "${MANIFEST}" \
-              --verify "${VERIFY}" --identity "${IDENTITY}" --identity-provider "${ISSUER}" --public-key "${PUBLIC_KEY}" \
+              --verify "${VERIFY}" --identity "${IDENTITY}" --identity-provider "${ISSUER}" --public-key "${KEY}" \
               --signature-suffix "${SUFFIX}" --inventory "${INVENTORY}" --lock "${LOCK}" --output "${OUT}/report.json" \
-              --model-signing-cmd "pipx run --spec model-signing==${MS_VERSION} model_signing")
-        [ "${REQUIRE}" = "true" ] && ARGS+=(--require-signature)
+              --model-signing-cmd "${BIN}/model_signing")
+        if [ "${REQUIRE}" = "true" ]; then
+          ARGS+=(--require-signature)
+        fi
         if [ "${MLBOM}" = "true" ]; then
           ARGS+=(--mlbom "${MLBOM_PATH}")
           echo "mlbom-path=${MLBOM_PATH}" >> "${GITHUB_OUTPUT}"

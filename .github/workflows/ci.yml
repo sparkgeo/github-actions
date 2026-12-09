@@ -3171,6 +3171,43 @@ jobs:
           [ "$(jq -r '.components | length' sbom/mlbom.cdx.json)" = "0" ] || { echo "::error title=model-scan::this repository's ML-BOM should be empty"; exit 1; }
           echo "models=${MODELS}"
 
+      # A pull request can add ./modelscan-settings.toml; the composite must
+      # scan with its own settings, so the malicious pickle still fails.
+      - name: Repository settings file that disables every scanner
+        run: |
+          mkdir modelscan-bypass
+          cp tests/modelscan/fixtures/repo/models/evil.pkl modelscan-bypass/
+          # modelscan 0.8.8's create-settings-file fails ("Keys must be
+          # strings"): write its defaults with every scanner off directly.
+          "${RUNNER_TEMP}/modelscan-venv/bin/python" -I - <<'PY'
+          import copy, tomlkit
+          from modelscan.settings import DEFAULT_SETTINGS
+          def strk(o):
+              if isinstance(o, dict):
+                  return {str(k): strk(v) for k, v in o.items()}
+              return [strk(v) for v in o] if isinstance(o, list) else o
+          s = strk(copy.deepcopy(DEFAULT_SETTINGS))
+          for v in s["scanners"].values():
+              v["enabled"] = False
+          open("modelscan-settings.toml", "w").write(tomlkit.dumps(s))
+          PY
+
+      - id: bypass
+        continue-on-error: true
+        uses: ./.github/actions/modelscan
+        with:
+          paths: modelscan-bypass
+          mlbom: "false"
+
+      - name: Settings file outcome
+        env:
+          OUTCOME: ${{ steps.bypass.outcome }}
+          ERRORS: ${{ steps.bypass.outputs.error-count }}
+        run: |
+          if [ "${OUTCOME}" != "failure" ] || ! jq -e '[.errors[] | select(test("evil.pkl: CRITICAL"))] | length == 1' "${RUNNER_TEMP}/modelscan/report.json" > /dev/null; then
+            echo "::error title=model-scan::a repository modelscan-settings.toml hid the malicious pickle (${OUTCOME}, ${ERRORS} errors)"; exit 1
+          fi
+
   # Dogfood model-scan.yml at the PR head on this repository (no models
   # outside tests/).
   model-scan-workflow:

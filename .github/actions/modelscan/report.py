@@ -38,6 +38,7 @@ import glob
 import hashlib
 import json
 import os
+import posixpath
 import subprocess
 import sys
 import uuid
@@ -51,6 +52,32 @@ EXTENSIONS = (".pkl", ".pickle", ".pt", ".pth", ".h5", ".hdf5", ".keras", ".bin"
 SEVERITIES = ["low", "medium", "high", "critical"]
 # formats that run code on load through pickle; safetensors holds tensors only
 PICKLE = (".pkl", ".pickle", ".pt", ".pth", ".bin", ".ckpt", ".joblib")
+# formats that can run code on load; one modelscan did not scan is an error
+RUNS_CODE = PICKLE + (".h5", ".hdf5", ".keras")
+EXCLUDE = (".git", "node_modules", ".sparkgeo-github-actions", ".sparkgeo-policies")
+
+
+def model_key(rel, models):
+    """The discovered model a modelscan source belongs to: an archive member
+    (x.pt:archive/data.pkl) maps to the archive, a file inside a SavedModel
+    directory to the directory; None when no discovered model holds it."""
+    if rel in models:
+        return rel
+    head = rel.split(":", 1)[0]
+    if head in models:
+        return head
+    for key in models:
+        if head.startswith(key + "/"):
+            return key
+    return None
+
+
+def repo_rel(path):
+    """Repository-relative POSIX path, or None when it is absolute or leaves the root."""
+    rel = posixpath.normpath(path.replace(os.sep, "/"))
+    if rel.startswith("/") or rel == ".." or rel.startswith("../"):
+        return None
+    return rel
 
 
 def model_format(rel):
@@ -81,7 +108,11 @@ def dataset_components(m, owner_ref):
         comps.append(c)
         refs.append({"ref": ref})
     return comps, refs
-EXCLUDE = (".git", "node_modules", ".sparkgeo-github-actions", ".sparkgeo-policies")
+
+
+def esc(text):
+    """Workflow-command encoding: file names and pickle strings must not start a new command."""
+    return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 
 def sha256_file(path):
@@ -160,7 +191,29 @@ def main():
     args = ap.parse_args()
 
     errors, warnings, notices = [], [], []
-    models = {rel: {"sha256": h, "severity": None, "issues": [], "signed": False, "verified": None} for rel, h in discover(args.root, [p.strip() for p in args.paths.split(",") if p.strip()]).items()}
+    paths = []
+    for p in (p.strip() for p in args.paths.split(",")):
+        if not p:
+            continue
+        if repo_rel(p) is None:
+            errors.append(f"paths: {p} is outside the repository")
+        else:
+            paths.append(repo_rel(p))
+    if args.verify == "sigstore" and not (args.identity and args.identity_provider):
+        errors.append("verify-signature sigstore needs signature-identity and signature-identity-provider")
+    if args.verify == "key" and not args.public_key:
+        errors.append("verify-signature key needs public-key")
+    if args.verify == "key" and args.public_key:
+        key_abs = os.path.realpath(os.path.join(args.root, args.public_key))
+        if key_abs == os.path.realpath(args.root) or key_abs.startswith(os.path.realpath(args.root) + os.sep):
+            errors.append("public-key is inside the repository under test, so a pull request could replace it; pass the PEM key from a variable or secret")
+    if args.require_signature and args.verify == "none":
+        errors.append("require-signature needs verify-signature sigstore or key: an unverified .sig file proves nothing")
+    if errors:  # a bad input is not a scan result: stop before reporting a partial gate
+        for e in errors:
+            print(f"::error title=model-scan::{e}")
+        return 2
+    models = {rel: {"sha256": h, "severity": None, "issues": [], "signed": False, "verified": None} for rel, h in discover(args.root, paths).items()}
 
     # modelscan reports
     threshold = SEVERITIES.index(args.fail_on_severity)
@@ -169,6 +222,16 @@ def main():
             rep = json.load(fh)
         base = os.path.relpath(rep["summary"]["absolute_path"], os.path.abspath(args.root)).replace(os.sep, "/")
         base = "" if base == "." else base + "/"
+        summary_ = rep.get("summary", {})
+        for src in summary_.get("scanned", {}).get("scanned_files", []):
+            key = model_key(src if src.startswith(base) and base else f"{base}{src}", models)
+            if key:
+                models[key]["scanned"] = True
+        for sk in summary_.get("skipped", {}).get("skipped_files", []):
+            src = sk.get("source") or ""
+            key = model_key(src if src.startswith(base) and base else f"{base}{src}", models)
+            if key:
+                models[key].setdefault("skipped", sk.get("category") or "skipped")
         for issue in rep.get("issues", []):
             src = issue.get("source") or ""
             rel = src if src.startswith(base) and base else f"{base}{src}"
@@ -176,16 +239,46 @@ def main():
                 pass
             elif base and os.path.isfile(os.path.join(args.root, base.rstrip("/"))):
                 rel = base.rstrip("/")  # -p pointed at a single file
-            sev = issue.get("severity", "").lower()
-            entry = models.setdefault(rel, {"sha256": None, "severity": None, "issues": [], "signed": False, "verified": None})
-            entry["issues"].append(f"{sev.upper()}: {issue.get('description')}")
-            if entry["severity"] is None or SEVERITIES.index(sev) > SEVERITIES.index(entry["severity"]):
-                entry["severity"] = sev
+            sev = (issue.get("severity") or "").lower()
+            scanner = (issue.get("scanner") or "").rsplit(".", 1)[-1]
+            if sev not in SEVERITIES:  # fail closed on a severity this gate cannot rank
+                errors.append(f"{rel}: modelscan severity {sev.upper() or '(none)'} is not one of {', '.join(SEVERITIES)}: {issue.get('description')} ({scanner})")
+                continue
+            key = model_key(rel, models)
+            if key is None and os.path.isfile(os.path.join(args.root, rel)):
+                key = rel
+                models[rel] = {"sha256": sha256_file(os.path.join(args.root, rel)), "severity": None, "issues": [], "signed": False, "verified": None}
+            entry = models.get(key) if key else None
+            if entry is not None:
+                entry["scanned"] = True  # an issue in a file the walk did not list is still gated, not added as a model
+                entry["issues"].append(f"{sev.upper()}: {issue.get('description')}")
+                if entry["severity"] is None or SEVERITIES.index(sev) > SEVERITIES.index(entry["severity"]):
+                    entry["severity"] = sev
             if SEVERITIES.index(sev) >= threshold:
-                errors.append(f"{rel}: {sev.upper()}: {issue.get('description')} ({issue.get('scanner', '').rsplit('.', 1)[-1]})")
+                errors.append(f"{rel}: {sev.upper()}: {issue.get('description')} ({scanner})")
         for err in rep.get("errors", []):
             src = err.get("source") or ""
-            errors.append(f"{base}{src}: modelscan {err.get('category', 'ERROR').lower()}: {err.get('description')}")
+            msg = f"{base}{src}: modelscan {(err.get('category') or 'ERROR').lower()}: {err.get('description')}"
+            # an unreadable file this gate does not list as a model (a .dat
+            # data file, vendored node_modules) is reported, not gated
+            (errors if model_key(f"{base}{src}", models) else warnings).append(msg)
+
+    # a .bin modelscan rejected by magic number is not a pickle or zip: a data file, not a model
+    for rel in [r for r, e in models.items() if r.lower().endswith(".bin") and not e.get("scanned") and e.get("skipped") == "MAGIC_NUMBER"]:
+        del models[rel]
+
+    # discovered models modelscan did not open are not clean
+    scanning = bool([p for p in args.scan.split(",") if p.strip()])
+    for rel, entry in sorted(models.items()):
+        if entry.get("scanned") or not scanning:
+            continue
+        why = entry.get("skipped", "not in any modelscan report")
+        if not (rel.lower().endswith(RUNS_CODE) or model_format(rel) == "savedmodel"):
+            continue  # data-only format (safetensors, onnx, gguf, npz): labelled not-scanned below
+        if why == "MAGIC_NUMBER":  # not a pickle or zip, so no loader runs it as one
+            warnings.append(f"{rel}: modelscan did not scan it ({why})")
+        else:
+            errors.append(f"{rel}: modelscan did not scan it ({why}) and the format can run code on load")
 
     # manifest: runtime models pinned by hash
     manifest_path = os.path.join(args.root, args.manifest)
@@ -200,12 +293,18 @@ def main():
         if not m.get("source"):
             errors.append(f"{label}: no source")
         if m.get("path"):
-            rel = m["path"].strip("/")
-            if rel not in models:
+            rel = repo_rel(m["path"])
+            if rel is None:
+                errors.append(f"{label}: path {m['path']} is outside the repository")
+            elif rel not in models and not os.path.exists(os.path.join(args.root, rel)):
                 errors.append(f"{label}: path {rel} is not in the repository")
             else:
+                if rel not in models:  # pinned outside the scanned paths: hash it, it is not scanned
+                    full = os.path.join(args.root, rel)
+                    models[rel] = {"sha256": sha256_dir(full) if os.path.isdir(full) else sha256_file(full),
+                                   "severity": None, "issues": [], "signed": False, "verified": None}
                 models[rel]["manifest"] = m
-                if m.get("sha256") and m["sha256"].removeprefix("sha256:") != models[rel]["sha256"]:
+                if m.get("sha256") and m["sha256"].removeprefix("sha256:").lower() != models[rel]["sha256"]:
                     errors.append(f"{label}: sha256 {m['sha256']} does not match the file ({models[rel]['sha256']})")
 
     # signatures
@@ -220,6 +319,8 @@ def main():
                     errors.append(f"{rel}: signature {sig} did not verify: {msg}")
         elif args.require_signature:
             errors.append(f"{rel}: unsigned (no {sig}); require-signature is on")
+        elif args.verify != "none" and entry.get("manifest"):  # deleting a pinned model's .sig must not downgrade to a warning
+            errors.append(f"{rel}: unsigned (no {sig}); it is in {args.manifest} and verify-signature is on")
         else:
             warnings.append(f"{rel}: unsigned (no {sig})")
 
@@ -236,7 +337,7 @@ def main():
              "version": str(m.get("version") or entry["sha256"] or "unknown")[:64],
              "properties": [{"name": "sparkgeo:path", "value": rel},
                             {"name": "sparkgeo:signed", "value": str(entry["signed"]).lower()},
-                            {"name": "sparkgeo:modelscan", "value": entry["severity"] or "clean"}]}
+                            {"name": "sparkgeo:modelscan", "value": entry["severity"] or ("clean" if entry.get("scanned") else "not-scanned")}]}
         if entry["sha256"]:
             c["hashes"] = [{"alg": "SHA-256", "content": entry["sha256"]}]
         if m.get("source"):
@@ -274,7 +375,9 @@ def main():
         with open(lock_path) as fh:
             lock = json.load(fh)
     for key, h in sorted(lock.get("servers", {}).items()):
-        cfg, name = key.split("::", 1)
+        cfg, sep, name = key.partition("::")  # lock keys are <config path>::<server name>
+        if not sep:
+            cfg, name = "", key
         components.append({"type": "application", "bom-ref": f"mcp:{key}", "name": name, "version": h.removeprefix("sha256:")[:12],
                            "hashes": [{"alg": "SHA-256", "content": h.removeprefix("sha256:")}],
                            "properties": [{"name": "sparkgeo:mcp-config", "value": cfg}, {"name": "sparkgeo:kind", "value": "mcp-server"}]})
@@ -304,28 +407,30 @@ def main():
             fh.write("\n")
 
     for e in errors:
-        print(f"::error title=model-scan::{e}")
+        print(f"::error title=model-scan::{esc(e)}")
     for w in warnings:
-        print(f"::warning title=model-scan::{w}")
+        print(f"::warning title=model-scan::{esc(w)}")
     for n in notices:
-        print(f"::notice title=model-scan::{n}")
+        print(f"::notice title=model-scan::{esc(n)}")
     n_models = sum(1 for e in models.values() if e["sha256"])
     summary = [f"## Model scan: {n_models} model(s), {len(manifest)} manifest entr{'y' if len(manifest) == 1 else 'ies'}, {len(components)} ML-BOM component(s), {len(errors)} error(s), {len(warnings)} warning(s)", ""]
     if models:
         summary += ["| Model | SHA-256 | modelscan | Signature |", "|---|---|---|---|"]
         for rel, e in sorted(models.items()):
             sig = "verified" if e["verified"] else "failed" if e["verified"] is False else "signed" if e["signed"] else "unsigned"
-            summary.append(f"| `{rel}` | `{(e['sha256'] or '')[:12]}` | {(e['severity'] or 'clean').upper()} | {sig} |")
+            summary.append(f"| `{rel}` | `{(e['sha256'] or '')[:12]}` | {(e['severity'] or ('clean' if e.get('scanned') else 'not-scanned')).upper()} | {sig} |")
     if errors:
         summary += ["", "### Errors", ""] + [f"- {e}" for e in errors]
     if warnings:
         summary += ["", "### Warnings", ""] + [f"- {w}" for w in warnings]
-    text = "\n".join(summary) + "\n"
+    # one line per entry: a newline in a file name must not split a row or, on stdout, start a command
+    text = "\n".join(line.replace("\r", "\\r").replace("\n", "\\n") for line in summary) + "\n"
     step = os.environ.get("GITHUB_STEP_SUMMARY")
     if step:
         with open(step, "a") as fh:
             fh.write(text)
-    print(text)
+    else:
+        print(text)
     gh_out = os.environ.get("GITHUB_OUTPUT")
     if gh_out:
         with open(gh_out, "a") as fh:
