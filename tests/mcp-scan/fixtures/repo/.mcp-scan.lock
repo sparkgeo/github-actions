@@ -1,0 +1,10 @@
+{
+  "servers": {
+    ".mcp.json::fixture-remote": "sha256:35c62fd256db28498991717720d4dd0e97dca97a1162958943e368ebcaeda5a2",
+    ".mcp.json::fixture-stdio": "sha256:35c62fd256db28498991717720d4dd0e97dca97a1162958943e368ebcaeda5a2"
+  },
+  "skills": {
+    ".claude/skills/deploy": "sha256:956c7defdb427a65274f41f9d4b48c3374f811edbc2f161461ea5b15aeaf7068"
+  },
+  "version": 1
+}
