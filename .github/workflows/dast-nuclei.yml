@@ -27,7 +27,7 @@ on:
         default: ''
         type: string
       fail-on-severity:
-        description: 'Minimum severity to fail: info|low|medium|high|critical|none'
+        description: 'docs/gate-policy.md level that fails the job: critical|high|medium|low|none (nuclei info never blocks)'
         default: 'high'
         type: string
       rate-limit:
@@ -38,6 +38,14 @@ on:
         description: 'Upload SARIF to the GitHub Security tab'
         default: true
         type: boolean
+      runs-on:
+        description: 'Runner label; use ubuntu-latest in a repo without the Blacksmith app'
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      timeout-minutes:
+        description: 'Job timeout'
+        default: 30
+        type: number
       actions-ref:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the nuclei
@@ -60,20 +68,28 @@ on:
 jobs:
   nuclei:
     name: Nuclei
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    # A newer scan of the same URL from the same caller workflow and ref replaces a running one.
+    concurrency:
+      group: dast-nuclei-${{ github.repository }}-${{ github.workflow }}-${{ github.ref }}-${{ inputs.target-url }}
+      cancel-in-progress: true
     outputs:
       blocking-count: ${{ steps.nuclei.outputs.blocking-count }}
     steps:
-      # Load the composite action at the caller-pinned ref into a fixed path,
-      # then invoke it locally. Keeps the action reference immutable (no mutable
-      # cross-repo @main) while honouring the repo's SHA-pin policy.
+      # Load the composite action at the caller's actions-ref into a fixed
+      # path, then invoke it locally. Immutable only when actions-ref is a
+      # commit SHA (the Outcome step warns otherwise).
       - name: Checkout nuclei composite action
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           repository: sparkgeo/github-actions
           ref: ${{ inputs.actions-ref }}
           path: .sparkgeo-github-actions
+          sparse-checkout: |
+            .github/actions/nuclei
           persist-credentials: false
+          dissociate: true
 
       - id: nuclei
         uses: ./.sparkgeo-github-actions/.github/actions/nuclei
@@ -85,3 +101,12 @@ jobs:
           rate-limit: ${{ inputs.rate-limit }}
           headers: ${{ secrets.SCAN_HEADERS }}
           sarif-upload: ${{ inputs.sarif-upload }}
+
+      - name: Outcome
+        if: ${{ always() }}
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          if ! [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning title=dast-nuclei::actions-ref ${ACTIONS_REF} is not a commit SHA, so the scan code can change under this pin; set it to the SHA dast-nuclei.yml is pinned to"
+          fi

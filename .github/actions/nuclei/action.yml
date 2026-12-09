@@ -30,7 +30,7 @@ inputs:
     description: "Optional comma-separated tags (cve, exposure, misconfig); they narrow the selected templates to those carrying a tag."
     default: ""
   fail-on-severity:
-    description: "Lowest severity that fails the job: info, low, medium, high, critical, or none."
+    description: "docs/gate-policy.md level that fails the job: critical, high, medium, low or none. nuclei's own levels map one to one; info and unknown never block."
     default: "high"
   rate-limit:
     description: "Maximum requests per second (nuclei -rl)."
@@ -77,7 +77,9 @@ runs:
         set -euo pipefail
         TMP="$(mktemp -d)"
         BASE="https://github.com/projectdiscovery/nuclei/releases/download/v${VERSION}"
-        ZIP="nuclei_${VERSION}_linux_amd64.zip"
+        # RUNNER_ARCH is set by the runner (X64, ARM64).
+        case "${RUNNER_ARCH}" in X64) ARCH=amd64 ;; ARM64) ARCH=arm64 ;; *) echo "::error title=nuclei::unsupported runner architecture ${RUNNER_ARCH}"; exit 1 ;; esac
+        ZIP="nuclei_${VERSION}_linux_${ARCH}.zip"
         curl -sSfL -o "${TMP}/${ZIP}" "${BASE}/${ZIP}"
         curl -sSfL -o "${TMP}/checksums.txt" "${BASE}/nuclei_${VERSION}_checksums.txt"
         ( cd "${TMP}" && grep " ${ZIP}\$" checksums.txt | sha256sum -c - )
@@ -147,7 +149,7 @@ runs:
 
     - name: Upload SARIF
       if: inputs.sarif-upload == 'true' && steps.scan.outputs.sarif != ''
-      uses: github/codeql-action/upload-sarif@9e0d7b8d25671d64c341c19c0152d693099fb5ba  # v4.35.5
+      uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
       with:
         sarif_file: ${{ steps.scan.outputs.sarif }}
         category: nuclei
@@ -159,4 +161,4 @@ runs:
       env:
         RESULTS: ${{ steps.scan.outputs.results }}
         FAIL_ON: ${{ inputs.fail-on-severity }}
-      run: python3 -I "${GITHUB_ACTION_PATH}/gate.py" --results "${RESULTS}" --fail-on "${FAIL_ON}" >> "${GITHUB_OUTPUT}"
+      run: python3 -I "${GITHUB_ACTION_PATH}/gate.py" --results "${RESULTS}" --fail-on-severity "${FAIL_ON}" >> "${GITHUB_OUTPUT}"

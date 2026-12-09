@@ -1,9 +1,10 @@
 """Gate nuclei JSON export results on severity (issue #66).
 
-Usage: gate.py --results nuclei.json --fail-on info|low|medium|high|critical|none
+Usage: gate.py --results nuclei.json --fail-on-severity critical|high|medium|low|none
 
-One annotation per finding: an error when it is at or above fail-on, a
-warning otherwise. Prints critical-count, high-count, medium-count,
+One annotation per finding: an error when it is at or above fail-on-severity
+(docs/gate-policy.md; nuclei's critical, high, medium and low map one to one,
+info and unknown never block), a warning otherwise. Prints critical-count, high-count, medium-count,
 low-count, info-count and blocking-count for GITHUB_OUTPUT; exits 1 when a
 finding blocks. A missing or empty export means no findings.
 """
@@ -20,13 +21,13 @@ RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--results", required=True)
-    ap.add_argument("--fail-on", default="high", choices=[*RANK, "none"])
+    ap.add_argument("--fail-on-severity", default="high", choices=["critical", "high", "medium", "low", "none"])
     args = ap.parse_args()
 
     path = Path(args.results)
     text = path.read_text().strip() if path.is_file() else ""
     findings = json.loads(text) if text else []
-    threshold = RANK.get(args.fail_on, 99)
+    threshold = RANK.get(args.fail_on_severity, 99)
     counts = dict.fromkeys(RANK, 0)
     blocking = 0
     rows = []
@@ -35,7 +36,7 @@ def main():
         sev = str(info.get("severity", "info")).lower()
         rank = RANK.get(sev, 0)
         counts[sev if sev in counts else "info"] += 1
-        blocks = rank >= threshold
+        blocks = rank >= max(threshold, 1)  # info never blocks
         blocking += blocks
         name = info.get("name", f.get("template-id", ""))
         where = f.get("matched-at") or f.get("host", "")
@@ -43,7 +44,7 @@ def main():
         print(f"::{level} title=nuclei {sev} {f.get('template-id', '')}::{name} at {where}", file=sys.stderr)
         rows.append((-rank, f"| {sev} | `{f.get('template-id', '')}` | {name} | {where} | {'blocks' if blocks else 'reported'} |"))
 
-    summary = [f"### Nuclei (fail-on: {args.fail_on})", "",
+    summary = [f"### Nuclei (fail-on-severity: {args.fail_on_severity})", "",
                ", ".join(f"{k} {v}" for k, v in counts.items()) + f"; {blocking} blocking.", ""]
     if rows:
         summary += ["| Severity | Template | Finding | Matched at | Status |", "|---|---|---|---|---|",
