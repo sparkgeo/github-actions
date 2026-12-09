@@ -13,6 +13,8 @@ LIST="${HERE}/../../.github/actions/guarddog/packages.py"
 WORK="$(mktemp -d)"
 trap 'find "${WORK}" -delete' EXIT
 cp -R "${HERE}/fixtures/lockfiles" "${WORK}/repo"
+# Stored as *.fixture so the repo's own dependency scanners do not read them.
+find "${WORK}/repo" -name '*.fixture' -exec sh -c 'mv "$1" "${1%.fixture}"' _ {} \;
 git -C "${WORK}/repo" init -q
 git -C "${WORK}/repo" add -A
 git -C "${WORK}/repo" -c user.name=t -c user.email=t@example.com commit -qm base
@@ -24,7 +26,7 @@ keys() { python3 -I -c 'import json,sys; print(" ".join(sorted(json.load(open(sy
 
 out="$(list)"
 check "registry pins listed, alias resolved to the real package" "$(keys)" \
-  "go:github.com/example/errors-fork@v0.0.1 npm:evil-pkg@2.0.1 npm:left-pad@1.3.0 npm:ms@2.1.3 pypi:requests@2.32.5 pypi:six@1.16.0 pypi:six@1.17.0"
+  "go:github.com/example/errors-fork@v0.0.1 npm:fixture-real-name@2.0.1 npm:left-pad@1.3.0 npm:ms@2.1.3 pypi:requests@2.32.5 pypi:six@1.16.0 pypi:six@1.17.0"
 check "workspace, git, tarball, private-index and local replace entries skipped" "$(printf '%s\n' "${out}" | grep '^skipped=')" "skipped=5"
 check "unpinned requirement reported" "$(grep -c 'pin no exact version.*flask>=3' "${WORK}/stderr")" "1"
 check "second PyPI version in its own input" "$(cat "${WORK}/out/requirements.txt" "${WORK}/out/pypi-1/requirements.txt" | tr '\n' ' ')" \
