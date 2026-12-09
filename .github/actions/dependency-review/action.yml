@@ -13,6 +13,9 @@ inputs:
   allow-dependencies-licenses:
     description: "Comma-separated purls exempt from the license check (e.g. pkg:githubactions/owner/repo). Use for tools run in CI but not redistributed, where a copyleft licence does not apply."
     default: ""
+  allow-ghsas:
+    description: "Comma-separated GHSA ids to allow, for dependencies that are vulnerable on purpose (test fixtures). Each entry needs a comment in the calling workflow saying why."
+    default: ""
   comment-summary-in-pr:
     description: "Post a summary comment on the PR: always|on-failure|never"
     default: "on-failure"
@@ -57,6 +60,7 @@ runs:
         vulnerability-check: ${{ steps.sev.outputs.vulnerability-check }}
         allow-licenses: ${{ steps.licenses.outputs.list }}
         allow-dependencies-licenses: ${{ inputs.allow-dependencies-licenses }}
+        allow-ghsas: ${{ inputs.allow-ghsas }}
         comment-summary-in-pr: ${{ inputs.comment-summary-in-pr }}
     - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec  # v5.0.1
       id: review-refs
@@ -68,6 +72,7 @@ runs:
         vulnerability-check: ${{ steps.sev.outputs.vulnerability-check }}
         allow-licenses: ${{ steps.licenses.outputs.list }}
         allow-dependencies-licenses: ${{ inputs.allow-dependencies-licenses }}
+        allow-ghsas: ${{ inputs.allow-ghsas }}
         comment-summary-in-pr: ${{ inputs.comment-summary-in-pr }}
     # Runs after a licence or vulnerability failure too, so one run lists
     # every problem.

@@ -68,9 +68,10 @@ jobs:
         with:
           require-tags: "false"
 
-  # Scan dependency lockfiles with osv-scanner. This repo has no lockfiles, so
-  # this is a smoke test that the composite installs the binary for each
-  # architecture and runs (exits 0); the fixtures test the gate.
+  # Scan dependency lockfiles with osv-scanner. The only lockfiles here are
+  # test fixtures, so this is a smoke test that the composite installs the
+  # binary for each architecture and runs; the fixtures test the gate. A
+  # fixture that is vulnerable on purpose carries an osv-scanner.toml.
   osv-scanner:
     name: OSV-Scanner (${{ matrix.arch }})
     strategy:
@@ -2837,6 +2838,111 @@ jobs:
           OUT="${P95}|${ERRORS}|${REQUESTS}|${THRESHOLDS}"
           [ "${OUT}" = "0.0|100.0|1|0/1" ] || { echo "::error title=k6::outputs '${OUT}' (want '0.0|100.0|1|0/1')"; exit 1; }
 
+  # govulncheck composite (issue #180): report.py against recorded output, then
+  # a real run on the fixture module (one reachable advisory, one imported but
+  # not called) in advisory mode, asserting the counts. Audit egress: the Go
+  # toolchain, module proxy and vulnerability database hosts are documented in
+  # dep-scan-go.yml.
+  govulncheck:
+    name: govulncheck
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Report fixtures
+        run: tests/govulncheck/run.sh
+
+      # Default fail-on (reachable): the composite itself must fail the step.
+      - id: fixture
+        continue-on-error: true
+        uses: ./.github/actions/govulncheck
+        with:
+          working-directory: tests/govulncheck/fixtures/module
+          sarif-upload: "false"
+
+      # Two patterns in one input must scan both, not turn into one bad pattern.
+      - id: patterns
+        uses: ./.github/actions/govulncheck
+        with:
+          working-directory: tests/govulncheck/fixtures/module
+          packages: ./... .
+          fail-on: none
+          sarif-upload: "false"
+
+      - name: Composite, unbuildable package pattern (must fail, not pass empty)
+        id: broken
+        continue-on-error: true
+        uses: ./.github/actions/govulncheck
+        with:
+          working-directory: tests/govulncheck/fixtures/module
+          packages: ./does-not-exist/...
+          fail-on: none
+          sarif-upload: "false"
+
+      # The live database grows (stdlib advisories for the go.mod version
+      # too), so check the known advisories by level rather than exact counts.
+      - name: Assert the fixture results
+        env:
+          OUTCOME: ${{ steps.fixture.outcome }}
+          REPORT: ${{ steps.fixture.outputs.report-file }}
+          PATTERNS: ${{ steps.patterns.outputs.reachable-count }}
+          BROKEN: ${{ steps.broken.outcome }}
+        run: |
+          set -euo pipefail
+          [ "${OUTCOME}" = "failure" ] || { echo "::error title=govulncheck::fail-on reachable did not fail the step (outcome ${OUTCOME})"; exit 1; }
+          [ "${BROKEN}" = "failure" ] || { echo "::error title=govulncheck::a failed scan did not fail the step (outcome ${BROKEN})"; exit 1; }
+          level() { jq -r --arg id "$1" '.findings[] | select(.id == $id) | .level' "${REPORT}"; }
+          [ "$(level GO-2021-0113)" = "reachable" ] || { echo "::error title=govulncheck::GO-2021-0113 is '$(level GO-2021-0113)', want reachable"; exit 1; }
+          [ "$(level GO-2022-1059)" = "imported" ] || { echo "::error title=govulncheck::GO-2022-1059 is '$(level GO-2022-1059)', want imported"; exit 1; }
+          [ "${PATTERNS}" -ge 1 ] || { echo "::error title=govulncheck::two package patterns found ${PATTERNS} reachable"; exit 1; }
+          jq -e '.findings[] | select(.id == "GO-2021-0113") | .calls[0].file == "main.go"' "${REPORT}" > /dev/null || { echo "::error title=govulncheck::call site"; exit 1; }
+
+  # Dogfood dep-scan-go.yml, loading the composite from this PR's own commit,
+  # on the same fixture module in advisory mode.
+  govulncheck-workflow:
+    name: Dependency Scan (Go) (workflow)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/dep-scan-go.yml
+    with:
+      working-directory: tests/govulncheck/fixtures/module
+      fail-on: none
+      sarif-upload: false
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  govulncheck-workflow-verify:
+    name: Dependency Scan (Go) (workflow outputs)
+    needs: govulncheck-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Check the workflow outputs
+        env:
+          REACHABLE: ${{ needs.govulncheck-workflow.outputs.reachable-count }}
+          IMPORTED: ${{ needs.govulncheck-workflow.outputs.imported-count }}
+          MODULE: ${{ needs.govulncheck-workflow.outputs.module-count }}
+        run: |
+          # At least the fixture's own advisories; the live database adds more.
+          if [ "${REACHABLE:-0}" -lt 1 ] || [ "${IMPORTED:-0}" -lt 1 ] || [ -z "${MODULE}" ]; then
+            echo "::error title=govulncheck::workflow outputs '${REACHABLE}|${IMPORTED}|${MODULE}' (want >=1, >=1, set)"; exit 1
+          fi
+
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
   # is its exit code, which needs continue-on-error + if:always; those are
@@ -3359,6 +3465,19 @@ jobs:
         with:
           base-ref: ${{ github.event_name == 'push' && github.event.before || '' }}
           head-ref: ${{ github.event_name == 'push' && github.sha || '' }}
+          # tests/govulncheck/fixtures/module pins golang.org/x/text v0.3.6 on
+          # purpose: GO-2021-0113 (GHSA-ppp9-7jff-5vj2) is the reachable
+          # advisory and GO-2022-1059 (GHSA-69ch-w2m2-3vjp) the imported one
+          # that the govulncheck job asserts on. Nothing in this repo builds or
+          # ships it. allow-ghsas cannot be scoped to a path: remove these if a
+          # real module ever needs golang.org/x/text. The fixture's two other
+          # advisories (GO-2026-5970, GO-2026-6629) have no GHSA id. The same
+          # module carries the Go patent licence tag (BSD-3-Clause AND
+          # LicenseRef-scancode-google-patent-license-golang) that every
+          # golang.org/x module has: the licence exemption below is pinned to
+          # the fixture's version. osv-scanner skips it through
+          # tests/govulncheck/fixtures/module/osv-scanner.toml.
+          allow-ghsas: GHSA-ppp9-7jff-5vj2, GHSA-69ch-w2m2-3vjp
           # MPL-2.0 tool run in CI, never redistributed (also used by the
           # terramate-opentofu-setup composite). typing-extensions is
           # Python-2.0.1 (PSF, permissive) and only installs for the CDK
@@ -3369,7 +3488,7 @@ jobs:
           # protobuf come from the semgrep composite's hash-locked
           # requirements.txt: a CI tool install, never redistributed. Revisit
           # when regenerating that lock: new packages may need adding.
-          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf
+          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:golang/golang.org/x/text@v0.3.6
 
   # Unit and drift checks for the licence gate scripts (#69): the allowlist
   # resolution, the no-licence denial, and the doc and hook lists.
@@ -3405,7 +3524,8 @@ jobs:
       actions-ref: ${{ github.event.pull_request.head.sha }}
       comment-summary-in-pr: never
       # Same exemptions as the dependency-review job above.
-      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf
+      allow-ghsas: GHSA-ppp9-7jff-5vj2, GHSA-69ch-w2m2-3vjp
+      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:golang/golang.org/x/text@v0.3.6
 
   # Verify Terramate and OpenTofu are installed correctly.
   # Terramate stack steps are no-ops in this repo (no stacks defined).
