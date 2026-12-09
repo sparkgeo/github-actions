@@ -18,11 +18,13 @@ recognizers:
       - name: "sin compact"
         regex: '\b[1-79]\d{8}\b'
         score: 0.4
+    # Single words: presidio's context matcher compares one token at a time,
+    # so "social insurance" as one term never boosts.
     context:
       - sin
-      - social insurance
+      - insurance
       - nas
-      - assurance sociale
+      - sociale
 
   - name: "Canadian postal code next to a name or address"
     supported_entity: "CA_POSTAL_CODE"

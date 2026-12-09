@@ -81,6 +81,10 @@ class Recognizers(unittest.TestCase):
         sin = body + str((10 - total % 10) % 10)
         self.assertIn(("CA_SIN", sin), self.entities(f"Applicant SIN: {sin}", threshold=0.7))
         self.assertNotIn(("CA_SIN", sin), self.entities(f"order {sin}", threshold=0.7))
+        self.assertIn(("CA_SIN", sin), self.entities(f"social insurance number {sin}", threshold=0.7))
+
+    def test_postal_code_with_context_reaches_default_threshold(self):
+        self.assertIn(("CA_POSTAL_CODE", "V6B 1A1"), self.entities("Postal code: V6B 1A1", threshold=0.7))
 
     def test_allowlist_missing_file_is_empty(self):
         self.assertEqual(([], [], []), load_allowlist("/nonexistent/.pii-allowlist.yml"))

@@ -93,9 +93,9 @@ jobs:
           persist-credentials: false
           fetch-depth: 0  # the PR base must be reachable for the changed-files diff
 
-      # Load the composite action at the caller-pinned ref into a fixed path,
-      # then invoke it locally. Keeps the action reference immutable (no mutable
-      # cross-repo @main) while honouring the repo's SHA-pin policy.
+      # Load the composite action at the caller's actions-ref into a fixed path,
+      # then invoke it locally. Immutable only when actions-ref is a commit SHA
+      # (the Outcome step warns otherwise).
       - name: Checkout presidio composite action
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
