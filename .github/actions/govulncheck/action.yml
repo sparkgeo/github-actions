@@ -1,0 +1,146 @@
+name: "govulncheck"
+description: |
+  Runs govulncheck (golang.org/x/vuln) on a Go module and gates on
+  reachability: only advisories whose vulnerable function the code actually
+  calls fail the job (SecOps plan Step 3 Baseline, Step 25 reachability row;
+  issue #180). Advisories in imported packages that are never called, and in
+  required modules whose package is not imported, are reported as
+  informational one SLA row down. govulncheck carries no CVSS; the CVSS gate
+  for go.sum stays with dep-scan-app.yml.
+
+  Installs the latest stable Go toolchain with actions/setup-go (govulncheck
+  v1.9.0 needs Go 1.26 or newer to build) and govulncheck at a pinned version
+  with `go install`, reads the vulnerability database at https://vuln.go.dev,
+  and uploads govulncheck's own SARIF to the Security tab (symbol-level
+  findings are errors, package-level warnings, module-level notes).
+
+  Standard-library advisories are matched against the Go version the module
+  builds with, not the toolchain that runs the scan: the `toolchain` line of
+  go.mod, else its `go` line (GOVERSION for govulncheck). Set stdlib-version
+  to the exact release you ship (e.g. go1.25.4) when that differs.
+
+  Required permissions on the calling job: contents: read, plus
+  security-events: write when sarif-upload is true.
+inputs:
+  working-directory:
+    description: "Directory holding go.mod."
+    default: "."
+  go-version:
+    description: "Toolchain for actions/setup-go: stable, oldstable, or an exact version. govulncheck v1.9.0 needs Go 1.26 or newer, so reading go.mod of an older module would fail the install."
+    default: "stable"
+  stdlib-version:
+    description: "Go release to check standard-library advisories against (e.g. go1.25.4). Empty: the toolchain line of go.mod, else its go line."
+    default: ""
+  # shortcut: Dependabot does not read this pin (go install, no go.mod); bump it
+  # by hand with the release notes, or move it to a tools go.mod if bumps lag.
+  version:
+    description: "golang.org/x/vuln version to install (with the leading v)."
+    default: "v1.9.0"
+  fail-on:
+    description: "reachable fails the job on any advisory with a called vulnerable function; none reports only."
+    default: "reachable"
+  packages:
+    description: "Package patterns passed to govulncheck, split on whitespace (e.g. ./cmd/... ./internal/...)."
+    default: "./..."
+  sarif-upload:
+    description: "Upload govulncheck's SARIF to the Security tab."
+    default: "true"
+  sarif-category:
+    description: "Code-scanning category for the SARIF upload."
+    default: "govulncheck"
+outputs:
+  reachable-count:
+    description: "Advisories whose vulnerable function is called."
+    value: ${{ steps.report.outputs.reachable-count }}
+  imported-count:
+    description: "Advisories in imported packages with no vulnerable call."
+    value: ${{ steps.report.outputs.imported-count }}
+  module-count:
+    description: "Advisories in required modules whose vulnerable package is not imported."
+    value: ${{ steps.report.outputs.module-count }}
+  report-file:
+    description: "JSON report: counts and every advisory with its level, aliases, fixed version and call sites."
+    value: ${{ steps.scan.outputs.dir }}/report.json
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Go
+      uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+      with:
+        go-version: ${{ inputs.go-version }}
+        # A module with no dependencies has no go.sum; setup-go errors on a missing file (as in go-test).
+        cache-dependency-path: ${{ hashFiles(format('{0}/go.sum', inputs.working-directory)) != '' && format('{0}/go.sum', inputs.working-directory) || format('{0}/go.mod', inputs.working-directory) }}
+
+    - name: Install govulncheck
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        # Installed to RUNNER_TEMP and invoked by absolute path; avoids GITHUB_PATH.
+        GOBIN="${RUNNER_TEMP}/gobin" go install "golang.org/x/vuln/cmd/govulncheck@${VERSION}"
+        "${RUNNER_TEMP}/gobin/govulncheck" -version
+
+    - name: Run govulncheck
+      id: scan
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        PACKAGES: ${{ inputs.packages }}
+        SARIF: ${{ inputs.sarif-upload }}
+        STDLIB: ${{ inputs.stdlib-version }}
+      run: |
+        set -euo pipefail
+        GV="${RUNNER_TEMP}/gobin/govulncheck"
+        OUT="${RUNNER_TEMP}/govulncheck"; mkdir -p "${OUT}"
+        echo "dir=${OUT}" >> "${GITHUB_OUTPUT}"
+        read -ra pkgs <<< "${PACKAGES}"
+        if [ -z "${STDLIB}" ]; then
+          STDLIB="$(go mod edit -json | python3 -Ic 'import json,sys; m=json.load(sys.stdin); print(m.get("Toolchain") or ("go" + m["Go"] if m.get("Go") else ""))')"
+        fi
+        if [ -n "${STDLIB}" ]; then
+          export GOVERSION="${STDLIB}"
+          echo "standard library checked as ${STDLIB}"
+        else
+          echo "::warning title=govulncheck::go.mod has no go line; standard library checked as the scanning toolchain ($(go env GOVERSION))"
+        fi
+        # In -format json and -format sarif, govulncheck exits 0 whether or not it
+        # finds anything (report.py gates); any other exit is a failed scan
+        # (module does not build, database unreachable, bad pattern) and fails
+        # here rather than reading as a clean result.
+        rc=0; "${GV}" -format json "${pkgs[@]}" > "${OUT}/govulncheck.json" || rc=$?
+        if [ "${rc}" -ne 0 ]; then
+          echo "::error title=govulncheck::scan failed (exit ${rc}); see the log above"; exit "${rc}"
+        fi
+        if [ "${SARIF}" = "true" ]; then
+          rc=0; "${GV}" -format sarif "${pkgs[@]}" > "${OUT}/govulncheck.sarif" || rc=$?
+          if [ "${rc}" -ne 0 ]; then
+            echo "::error title=govulncheck::SARIF scan failed (exit ${rc})"; exit "${rc}"
+          fi
+        fi
+
+    - name: Upload SARIF
+      id: upload
+      if: inputs.sarif-upload == 'true'
+      uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
+      with:
+        sarif_file: ${{ steps.scan.outputs.dir }}/govulncheck.sarif
+        category: ${{ inputs.sarif-category }}
+      continue-on-error: true
+
+    - name: Warn when the SARIF upload failed
+      if: steps.upload.outcome == 'failure'
+      shell: bash
+      run: echo "::warning title=govulncheck::SARIF upload failed; the gate still ran. Grant security-events write, or set sarif-upload false."
+
+    - name: Classify by reachability and gate
+      id: report
+      shell: bash
+      env:
+        DIR: ${{ steps.scan.outputs.dir }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        WORKDIR: ${{ inputs.working-directory }}
+      run: |
+        set -euo pipefail
+        python3 -I "${GITHUB_ACTION_PATH}/report.py" --input "${DIR}/govulncheck.json" --fail-on "${FAIL_ON}" \
+          --working-directory "${WORKDIR}" --output "${DIR}/report.json"

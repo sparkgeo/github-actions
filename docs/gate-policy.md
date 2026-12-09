@@ -42,6 +42,22 @@ and `medium` means "fail on warnings too". Lint levels top out at `error`, so
 reported and the job passes, but a tflint run that fails to start (bad
 `.tflint.hcl`, HCL parse error) still fails.
 
+## Reachability gate (govulncheck)
+
+`dep-scan-go.yml` takes `fail-on` instead of `fail-on-severity`: govulncheck
+carries no CVSS, so the five values cannot apply. It gates on reachability:
+
+| `fail-on` | Fails when… |
+|---|---|
+| `reachable` (default) | any advisory's vulnerable function is called from the scanned module |
+| `none` | never; every advisory is reported (advisory rollout) |
+
+Imported-but-not-called and module-only advisories never block. The CVSS gate
+for `go.sum` stays with `dep-scan-app.yml` (osv-scanner) at
+`fail-on-severity`, so a Go repo calls both. A failed scan (the module does
+not build, the database is unreachable, no package matched) or a result with
+no govulncheck config message always fails.
+
 ## Secrets are not configurable
 
 A secret finding is always blocking, in every environment, at every tier
@@ -101,6 +117,7 @@ which use checkov's own severity mapping (see the `checkov` composite).
 | `dependency-review` | `fail-on-severity` + `vulnerability-check` | `medium` → `moderate`; `none` → `vulnerability-check: false`, which turns vulnerability reporting off (upstream has no report-only mode that keeps the licence gate blocking); the licence check still runs |
 | `k8s-scan.yml` / `k8s-scan` | no (trivy's `--severity` filters by label only and is not used) | image CVEs: `severity-gate`, format `trivy-json`, as for `trivy-image`. Misconfigurations (no CVSS score) map trivy's label 1:1 in `gate.sh`: CRITICAL → `critical`, HIGH → `high`, MEDIUM → `medium`, LOW and UNKNOWN → `low`. A secret blocks unless the threshold is `none`. Fails closed: a render failure, a failed trivy run, an image that cannot be pulled, or a result file that is not trivy JSON always fails; nothing to scan fails unless `none` |
 | `k8s-policy.yml` / `k8s-policy` | no (conftest `deny` / `warn` levels) | mapped in `gate.sh`: `deny` → `high`, `warn` → `medium`; `critical` blocks on denies the same as `high`. A render failure or no targets always fails |
+| `dep-scan-go.yml` / `govulncheck` | n/a (no CVSS) | `fail-on: reachable` or `none`, see [Reachability gate](#reachability-gate-govulncheck) |
 | `secrets-precommit.yml`, `secrets-scan.yml` | n/a | not configurable, see above |
 | `lint-app.yml` (MegaLinter), `lint-helm.yml` (kubeconform) | n/a | any error blocks; these are correctness checks, not severity-ranked findings |
 | `infracost` / `gate.py` (cost gate) | n/a | USD and percent thresholds, not severities: see [`cost-gate.md`](cost-gate.md). Unreadable or non-numeric Infracost output always fails |
