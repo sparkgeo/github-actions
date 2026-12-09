@@ -1,0 +1,187 @@
+name: "nuclei"
+description: |
+  Template-driven DAST with nuclei (SecOps plan Step 5; issue #66): known
+  CVEs, misconfigurations, exposed files and panels on a running target.
+  It complements the ZAP baseline (#65), which finds classes of weakness;
+  nuclei finds specific known issues.
+
+  Installs a pinned nuclei release binary and a pinned nuclei-templates
+  release, each checked against its release's SHA-256 list. The templates
+  archive is cached by version and checked again on every run, so a scan never
+  loads unpinned or unchecked templates. Results go to
+  SARIF (code scanning, category nuclei) and to JSON, which gate.py
+  annotates and gates on fail-on-severity.
+
+  Scans are polite by default, so they do not overload shared staging:
+  - rate-limit is 50 requests per second;
+  - concurrency is 10 templates in parallel;
+  - interactsh (out-of-band callbacks to a public ProjectDiscovery server)
+    is off unless enabled, which also skips the templates that need it.
+
+  Required permissions on the calling job: contents: read, plus
+  security-events: write when sarif-upload is true.
+inputs:
+  target-url:
+    description: "URL of the running application, including the protocol."
+    required: true
+  templates:
+    description: "Comma-separated template directories or files in the templates release; a bare name is looked up under http/ (cves = http/cves)."
+    default: "cves,misconfiguration,exposures"
+  tags:
+    description: "Optional comma-separated tags (cve, exposure, misconfig); they narrow the selected templates to those carrying a tag."
+    default: ""
+  fail-on-severity:
+    description: "docs/gate-policy.md level that fails the job: critical, high, medium, low or none. nuclei's own levels map one to one; info and unknown never block."
+    default: "high"
+  rate-limit:
+    description: "Maximum requests per second (nuclei -rl)."
+    default: "50"
+  concurrency:
+    description: "Templates run in parallel (nuclei -c)."
+    default: "10"
+  interactsh:
+    description: "Allow out-of-band interactsh callbacks (sends data to a public ProjectDiscovery server)."
+    default: "false"
+  headers:
+    description: "Optional newline-separated 'Name: value' headers for an authenticated scan; pass a secret, never a literal."
+    default: ""
+  version:
+    description: "nuclei release (no leading v)."
+    default: "3.11.1"
+  templates-version:
+    description: "nuclei-templates release (no leading v)."
+    default: "10.5.4"
+  sarif-upload:
+    description: "Upload SARIF to the Security tab."
+    default: "true"
+outputs:
+  blocking-count:
+    description: "Findings at or above fail-on-severity."
+    value: ${{ steps.gate.outputs.blocking-count }}
+  high-count:
+    description: "High-severity findings."
+    value: ${{ steps.gate.outputs.high-count }}
+  critical-count:
+    description: "Critical-severity findings."
+    value: ${{ steps.gate.outputs.critical-count }}
+  results:
+    description: "Path of the JSON export."
+    value: ${{ steps.scan.outputs.results }}
+runs:
+  using: "composite"
+  steps:
+    - name: Install nuclei
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        TMP="$(mktemp -d)"
+        BASE="https://github.com/projectdiscovery/nuclei/releases/download/v${VERSION}"
+        # RUNNER_ARCH is set by the runner (X64, ARM64).
+        case "${RUNNER_ARCH}" in X64) ARCH=amd64 ;; ARM64) ARCH=arm64 ;; *) echo "::error title=nuclei::unsupported runner architecture ${RUNNER_ARCH}"; exit 1 ;; esac
+        ZIP="nuclei_${VERSION}_linux_${ARCH}.zip"
+        curl -sSfL -o "${TMP}/${ZIP}" "${BASE}/${ZIP}"
+        curl -sSfL -o "${TMP}/checksums.txt" "${BASE}/nuclei_${VERSION}_checksums.txt"
+        ( cd "${TMP}" && grep " ${ZIP}\$" checksums.txt | sha256sum -c - )
+        unzip -q -o "${TMP}/${ZIP}" nuclei -d "${TMP}"
+        # Installed to RUNNER_TEMP and invoked by absolute path; avoids GITHUB_PATH.
+        install "${TMP}/nuclei" "${RUNNER_TEMP}/nuclei"
+
+    # The cache holds the release archive, not the extracted tree: every run
+    # checks it against the release's checksum list before extracting it.
+    - name: Restore cached templates archive
+      id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: ${{ runner.temp }}/nuclei-templates-archive
+        key: nuclei-templates-archive-${{ inputs.templates-version }}
+
+    - name: Fetch and verify templates
+      shell: bash
+      env:
+        TVERSION: ${{ inputs.templates-version }}
+      run: |
+        set -euo pipefail
+        DL="${RUNNER_TEMP}/nuclei-templates-archive"; mkdir -p "${DL}"
+        TAR="nuclei-templates-${TVERSION}.tar.gz"
+        # The release's checksum list covers GitHub's source archive of the tag.
+        [ -s "${DL}/${TAR}" ] || curl -sSfL -o "${DL}/${TAR}" "https://github.com/projectdiscovery/nuclei-templates/archive/refs/tags/v${TVERSION}.tar.gz"
+        curl -sSfL -o "${DL}/checksums.txt" \
+          "https://github.com/projectdiscovery/nuclei-templates/releases/download/v${TVERSION}/nuclei-templates-${TVERSION}_checksums.txt"
+        ( cd "${DL}" && grep " ${TAR}\$" checksums.txt | sha256sum -c - )
+        rm -rf "${RUNNER_TEMP}/nuclei-templates"; mkdir -p "${RUNNER_TEMP}/nuclei-templates"
+        tar -xzf "${DL}/${TAR}" -C "${RUNNER_TEMP}/nuclei-templates" --strip-components=1
+
+    # Saved before the scan, so a run whose gate blocks still fills the cache.
+    - name: Save templates archive
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: ${{ runner.temp }}/nuclei-templates-archive
+        key: nuclei-templates-archive-${{ inputs.templates-version }}
+
+    - name: Scan
+      id: scan
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target-url }}
+        TEMPLATES: ${{ inputs.templates }}
+        TAGS: ${{ inputs.tags }}
+        RATE: ${{ inputs.rate-limit }}
+        CONCURRENCY: ${{ inputs.concurrency }}
+        INTERACTSH: ${{ inputs.interactsh }}
+        HEADERS: ${{ inputs.headers }}
+      run: |
+        set -euo pipefail
+        case "${TARGET}" in http://*|https://*) ;; *) echo "::error title=nuclei::target-url must start with http:// or https://"; exit 1 ;; esac
+        # nuclei skips a host that does not answer and still exits 0 with no findings: check that the target answers at all (any HTTP status).
+        curl -sS -k -o /dev/null --max-time 30 "${TARGET}" \
+          || { echo "::error title=nuclei::target-url does not answer from the runner; nothing was scanned"; exit 1; }
+        ROOT="${RUNNER_TEMP}/nuclei-templates"
+        OUT="${RUNNER_TEMP}/nuclei-out"; mkdir -p "${OUT}"
+        args=(-u "${TARGET}" -duc -nc -rl "${RATE}" -c "${CONCURRENCY}" -se "${OUT}/nuclei.sarif" -je "${OUT}/nuclei.json" -or)
+        [ "${INTERACTSH}" = "true" ] || args+=(-ni)
+        paths=()
+        IFS=',' read -r -a entries <<< "${TEMPLATES}"
+        for e in "${entries[@]}"; do
+          e="${e#"${e%%[![:space:]]*}"}"; e="${e%"${e##*[![:space:]]}"}"; [ -n "${e}" ] || continue
+          case "${e}" in /*|*..*) echo "::error title=nuclei::template entry '${e}' must be relative to the templates release"; exit 1 ;; esac
+          if [ -e "${ROOT}/${e}" ]; then paths+=("${ROOT}/${e}")
+          elif [ -e "${ROOT}/http/${e}" ]; then paths+=("${ROOT}/http/${e}")
+          else echo "::error title=nuclei::no template directory or file '${e}' in nuclei-templates; use the tags input for tags"; exit 1; fi
+        done
+        [ "${#paths[@]}" -gt 0 ] || { echo "::error title=nuclei::templates selects nothing"; exit 1; }
+        args+=(-t "$(IFS=,; echo "${paths[*]}")")
+        [ -z "${TAGS}" ] || args+=(-tags "${TAGS}")
+        while IFS= read -r h; do
+          h="${h%$'\r'}"; [ -n "${h}" ] || continue
+          # Mask each header value on its own line, whatever the secret's layout.
+          v="${h#*:}"; v="${v#"${v%%[![:space:]]*}"}"; [ -z "${v}" ] || echo "::add-mask::${v}"
+          args+=(-H "${h}")
+        done <<< "${HEADERS}"
+        # -or keeps request/response pairs (and so any SCAN_HEADERS value) out of the exports.
+        # Output streams to the log, so a job that times out still shows how far the scan got.
+        "${RUNNER_TEMP}/nuclei" "${args[@]}" 2>&1 | tee "${OUT}/nuclei.txt"
+        # After 30 errors (-mhe) nuclei drops the host, skips the remaining templates and still exits 0.
+        if grep -q 'from target list as found unresponsive' "${OUT}/nuclei.txt"; then
+          echo "::error title=nuclei::the target stopped answering during the scan, so templates were skipped; lower rate-limit or check the target"; exit 1
+        fi
+        echo "results=${OUT}/nuclei.json" >> "${GITHUB_OUTPUT}"
+        [ -s "${OUT}/nuclei.sarif" ] && echo "sarif=${OUT}/nuclei.sarif" >> "${GITHUB_OUTPUT}" || true
+
+    - name: Upload SARIF
+      if: inputs.sarif-upload == 'true' && steps.scan.outputs.sarif != ''
+      uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
+      with:
+        sarif_file: ${{ steps.scan.outputs.sarif }}
+        category: nuclei
+      continue-on-error: true
+
+    - name: Annotate and gate
+      id: gate
+      shell: bash
+      env:
+        RESULTS: ${{ steps.scan.outputs.results }}
+        FAIL_ON: ${{ inputs.fail-on-severity }}
+      run: python3 -I "${GITHUB_ACTION_PATH}/gate.py" --results "${RESULTS}" --fail-on-severity "${FAIL_ON}" >> "${GITHUB_OUTPUT}"

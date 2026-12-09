@@ -1,0 +1,127 @@
+name: DAST Nuclei
+
+# Reusable template-driven DAST gate (SecOps plan Step 5; issue #66): nuclei
+# with pinned templates against a running preview or staging deployment.
+# Finds specific known issues (CVEs, exposed files and panels,
+# misconfigurations) where the ZAP baseline (#65) finds classes of weakness.
+# SARIF to the Security tab; fails at or above fail-on-severity.
+#
+# Deliberately does NOT use step-security/harden-runner: this workflow runs in
+# the caller's context and may be consumed by private repos where third-party
+# CI telemetry is not acceptable. The hosts it reaches: github.com (nuclei and
+# templates releases) and target-url; interactsh hosts only when enabled.
+
+on:
+  workflow_call:
+    inputs:
+      target-url:
+        description: 'URL of the running application to scan'
+        required: true
+        type: string
+      templates:
+        description: 'Comma-separated template directories or files (default: cves,misconfiguration,exposures under http/)'
+        default: 'cves,misconfiguration,exposures'
+        type: string
+      tags:
+        description: 'Optional comma-separated tags that narrow the selected templates'
+        default: ''
+        type: string
+      fail-on-severity:
+        description: 'docs/gate-policy.md level that fails the job: critical|high|medium|low|none (nuclei info never blocks)'
+        default: 'high'
+        type: string
+      rate-limit:
+        description: 'Maximum requests per second'
+        default: 50
+        type: number
+      concurrency:
+        description: 'Templates run in parallel'
+        default: 10
+        type: number
+      version:
+        description: 'nuclei release (no leading v); bump with the pinned-tool review'
+        default: '3.11.1'
+        type: string
+      templates-version:
+        description: 'nuclei-templates release (no leading v); bump with the pinned-tool review'
+        default: '10.5.4'
+        type: string
+      sarif-upload:
+        description: 'Upload SARIF to the GitHub Security tab'
+        default: true
+        type: boolean
+      runs-on:
+        description: 'Runner label; use ubuntu-latest in a repo without the Blacksmith app'
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      timeout-minutes:
+        description: 'Job timeout'
+        default: 30
+        type: number
+      actions-ref:
+        description: >-
+          Ref or commit SHA of sparkgeo/github-actions to load the nuclei
+          composite from. Pin this to the SAME SHA you pinned dast-nuclei.yml
+          to, so the whole workflow is immutable.
+        default: 'main'
+        type: string
+    secrets:
+      SCAN_HEADERS:
+        description: 'Optional newline-separated "Name: value" headers for an authenticated scan'
+        required: false
+    outputs:
+      blocking-count:
+        description: 'Findings at or above fail-on-severity'
+        value: ${{ jobs.nuclei.outputs.blocking-count }}
+
+# No permissions block: a reusable workflow inherits the caller job's granted
+# permissions. The caller grants `contents: read` (always) and adds
+# `security-events: write` only when it wants SARIF upload. See README.
+jobs:
+  nuclei:
+    name: Nuclei
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    # A newer scan of the same URL and templates from the same caller workflow and ref replaces a running one.
+    concurrency:
+      group: dast-nuclei-${{ github.repository }}-${{ github.workflow }}-${{ github.ref }}-${{ inputs.target-url }}-${{ inputs.templates }}-${{ inputs.tags }}
+      cancel-in-progress: true
+    outputs:
+      blocking-count: ${{ steps.nuclei.outputs.blocking-count }}
+    steps:
+      # Load the composite action at the caller's actions-ref into a fixed
+      # path, then invoke it locally. Immutable only when actions-ref is a
+      # commit SHA (the Outcome step warns otherwise).
+      - name: Checkout nuclei composite action
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: |
+            .github/actions/nuclei
+          persist-credentials: false
+          dissociate: true
+
+      - id: nuclei
+        uses: ./.sparkgeo-github-actions/.github/actions/nuclei
+        with:
+          target-url: ${{ inputs.target-url }}
+          templates: ${{ inputs.templates }}
+          tags: ${{ inputs.tags }}
+          fail-on-severity: ${{ inputs.fail-on-severity }}
+          rate-limit: ${{ inputs.rate-limit }}
+          concurrency: ${{ inputs.concurrency }}
+          version: ${{ inputs.version }}
+          templates-version: ${{ inputs.templates-version }}
+          headers: ${{ secrets.SCAN_HEADERS }}
+          sarif-upload: ${{ inputs.sarif-upload }}
+
+      - name: Outcome
+        if: ${{ always() }}
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          if ! [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning title=dast-nuclei::actions-ref ${ACTIONS_REF} is not a commit SHA, so the scan code can change under this pin; set it to the SHA dast-nuclei.yml is pinned to"
+          fi
