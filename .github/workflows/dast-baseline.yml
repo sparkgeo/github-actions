@@ -1,0 +1,120 @@
+name: DAST Baseline
+
+# Reusable passive DAST gate (SecOps plan Step 5; issue #65): the ZAP
+# baseline scan against a running preview or staging deployment. Passive
+# rules only, no attack payloads, so it is safe on shared environments and
+# fast enough for every PR. Fails at or above fail-on-severity; a ZAP rules file in the
+# calling repository ignores, downgrades or forces individual rules. The
+# HTML, JSON and Markdown reports are uploaded as an artefact on every run.
+#
+# Deliberately does NOT use step-security/harden-runner: this workflow runs in
+# the caller's context and may be consumed by private repos where third-party
+# CI telemetry is not acceptable. The hosts it reaches: ghcr.io (the ZAP
+# image), target-url and the Blacksmith git mirror.
+
+on:
+  workflow_call:
+    inputs:
+      target-url:
+        description: 'URL of the running application to scan, including the protocol'
+        required: true
+        type: string
+      rules-file:
+        description: 'Path to a ZAP rules TSV in the consuming repo (IGNORE/INFO/WARN/FAIL per rule)'
+        default: ''
+        type: string
+      fail-on-severity:
+        description: 'docs/gate-policy.md level that fails the job: critical|high|medium|low|none (ZAP High = high)'
+        default: 'high'
+        type: string
+      spider-minutes:
+        description: 'Whole minutes the ZAP spider runs'
+        default: 1
+        type: number
+      runs-on:
+        description: 'Runner label; use ubuntu-latest in a repo without the Blacksmith app'
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      timeout-minutes:
+        description: 'Job timeout'
+        default: 20
+        type: number
+      upload-report:
+        description: 'Upload the reports as an artefact (kept 14 days). They list target URLs and evidence: set false in a public repository unless the findings may be public'
+        default: true
+        type: boolean
+      report-name:
+        description: 'Artefact name for the reports; set a distinct one when a run calls this workflow more than once'
+        default: 'zap-baseline-report'
+        type: string
+      actions-ref:
+        description: >-
+          Ref or commit SHA of sparkgeo/github-actions to load the
+          zap-baseline composite from. Pin this to the SAME SHA you pinned
+          dast-baseline.yml to, so the whole workflow is immutable.
+        default: 'main'
+        type: string
+    outputs:
+      blocking-count:
+        description: 'Alerts that failed the job'
+        value: ${{ jobs.zap.outputs.blocking-count }}
+
+# No permissions block: a reusable workflow inherits the caller job's granted
+# permissions. The caller grants `contents: read`.
+jobs:
+  zap:
+    name: ZAP baseline
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    # A newer scan of the same URL from the same caller workflow and ref replaces a running one.
+    concurrency:
+      group: dast-baseline-${{ github.repository }}-${{ github.workflow }}-${{ github.ref }}-${{ inputs.target-url }}
+      cancel-in-progress: true
+    outputs:
+      blocking-count: ${{ steps.zap.outputs.blocking-count }}
+    steps:
+      - name: Checkout repository under test (for the rules file)
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+          dissociate: true  # the composite checkout below shares the Blacksmith git mirror
+
+      # Load the composite action at the caller's actions-ref into a fixed
+      # path, then invoke it locally. Immutable only when actions-ref is a
+      # commit SHA (the Outcome step warns otherwise).
+      - name: Checkout zap-baseline composite action
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: |
+            .github/actions/zap-baseline
+          persist-credentials: false
+
+      - id: zap
+        uses: ./.sparkgeo-github-actions/.github/actions/zap-baseline
+        with:
+          target-url: ${{ inputs.target-url }}
+          rules-file: ${{ inputs.rules-file }}
+          fail-on-severity: ${{ inputs.fail-on-severity }}
+          spider-minutes: ${{ inputs.spider-minutes }}
+          report-dir: ${{ runner.temp }}/zap-report
+
+      - name: Upload ZAP reports
+        if: always() && inputs.upload-report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ${{ inputs.report-name }}
+          path: ${{ runner.temp }}/zap-report/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Outcome
+        if: ${{ always() }}
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          if ! [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning title=dast-baseline::actions-ref ${ACTIONS_REF} is not a commit SHA, so the scan code can change under this pin; set it to the SHA dast-baseline.yml is pinned to"
+          fi

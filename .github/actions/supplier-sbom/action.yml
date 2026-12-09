@@ -1,0 +1,205 @@
+name: "supplier-sbom"
+description: |
+  Supplier SBOM intake (SecOps plan Step 2 Standard; issue #233). Software
+  we install or ship from vendors is matched against new CVEs like our own
+  code, through Dependency-Track.
+
+  - A delivered SPDX JSON SBOM is converted to CycloneDX with a pinned,
+    checksum-verified syft, because Dependency-Track ingests CycloneDX.
+  - With no SBOM, cve-bin-tool (OpenSSF, GPL-3.0, run in CI and never
+    redistributed) builds one from the delivered binary or archive. The
+    SBOM's metadata says we generated it from the binary.
+  - sbom.py validates the CycloneDX schema, counts components and warns
+    about components without a version or a purl/CPE, which match nothing.
+  - With dtrack-url and dtrack-api-key set, upload.sh uploads the SBOM, and
+    a CycloneDX VEX from the vendor when one is delivered, as project
+    <supplier> <version> under the parent project "Suppliers".
+
+  cve-bin-tool is used as a component detector only. Matching against CVEs
+  is Dependency-Track's job, so the tool runs offline against an empty
+  database seeded with one placeholder row (seed_db.py), instead of
+  downloading the NVD. Python packages come from hash-locked files:
+  requirements.txt, and requirements-generate.txt (adds cve-bin-tool 3.4)
+  for generate mode.
+
+  A vendor's VEX is uploaded as the vendor's own analysis: a not_affected
+  statement in it suppresses that finding for the supplier project, so
+  review a delivered VEX before running the intake with it.
+
+  Required permissions on the calling job: contents: read.
+inputs:
+  supplier:
+    description: "Vendor name; becomes the Dependency-Track project name."
+    required: true
+  version:
+    description: "Delivered version; becomes the Dependency-Track project version."
+    required: true
+  sbom-path:
+    description: "Delivered SBOM (CycloneDX or SPDX JSON). Empty generates one from artefact-path."
+    default: ""
+  artefact-path:
+    description: "Delivered binary, archive or installer to scan when no SBOM arrived."
+    default: ""
+  vex-path:
+    description: "Optional VEX delivered by the vendor, copied to output-dir (CycloneDX VEX is also uploaded)."
+    default: ""
+  output-dir:
+    description: "Where supplier.cdx.json is written."
+    default: "supplier-sbom"
+  dtrack-url:
+    description: "Dependency-Track base URL, https only. Empty skips the upload."
+    default: ""
+  dtrack-api-key:
+    description: >-
+      Dependency-Track API key with BOM_UPLOAD, PROJECT_CREATION_UPLOAD and
+      VULNERABILITY_ANALYSIS (for VEX). This composite uses it in the same job
+      that installs the tools and unpacks the delivery; supplier-sbom.yml keeps
+      it in a separate upload job, so prefer the workflow.
+    default: ""
+  dtrack-parent:
+    description: "Parent project (no version) the supplier projects go under. Create it once in Dependency-Track: uploads do not create it."
+    default: "Suppliers"
+  vex-trust:
+    description: >-
+      review (default): a vendor not_affected, false_positive or resolved claim
+      is uploaded as in_triage with the claim in the detail, so a person
+      accepts it. accept: the vendor's states are uploaded as they are.
+    default: "review"
+  syft-version:
+    description: "syft version used to convert SPDX (no leading v)."
+    default: "1.54.1"
+outputs:
+  sbom:
+    description: "Path of the validated CycloneDX SBOM."
+    value: ${{ steps.validate.outputs.sbom }}
+  component-count:
+    description: "Components in the SBOM."
+    value: ${{ steps.validate.outputs.component-count }}
+  unidentified-count:
+    description: "Components without a version or a purl/CPE."
+    value: ${{ steps.validate.outputs.unidentified-count }}
+  uploaded:
+    description: "true when Dependency-Track accepted the SBOM, otherwise false."
+    value: ${{ steps.upload.outputs.uploaded || 'false' }}
+runs:
+  using: "composite"
+  steps:
+    - name: Check inputs and prepare
+      id: prep
+      shell: bash
+      env:
+        SUPPLIER: ${{ inputs.supplier }}
+        VERSION: ${{ inputs.version }}
+        SBOM_PATH: ${{ inputs.sbom-path }}
+        ARTEFACT: ${{ inputs.artefact-path }}
+        VEX: ${{ inputs.vex-path }}
+        OUT: ${{ inputs.output-dir }}
+        DTRACK_URL: ${{ inputs.dtrack-url }}
+        DTRACK_API_KEY: ${{ inputs.dtrack-api-key }}
+      run: |
+        set -euo pipefail
+        # Supplier and version name the Dependency-Track project and the workflow artefact.
+        for v in "${SUPPLIER}" "${VERSION}"; do
+          [[ "${v}" =~ ^[A-Za-z0-9][A-Za-z0-9\ ._+-]{0,99}$ ]] \
+            || { echo "::error title=supplier-sbom::supplier and version may hold letters, digits, space and . _ + - only"; exit 1; }
+        done
+        mkdir -p "${OUT}"
+        if [ -n "${SBOM_PATH}" ]; then
+          [ -f "${SBOM_PATH}" ] || { echo "::error title=supplier-sbom::sbom-path not found: ${SBOM_PATH}"; exit 1; }
+          jq -e . "${SBOM_PATH}" > /dev/null 2>&1 || { echo "::error title=supplier-sbom::sbom-path is not JSON: ${SBOM_PATH}"; exit 1; }
+          if jq -e '.spdxVersion' "${SBOM_PATH}" > /dev/null 2>&1; then echo "mode=spdx"; else echo "mode=cyclonedx"; fi >> "${GITHUB_OUTPUT}"
+          REQ=requirements.txt
+        elif [ -n "${ARTEFACT}" ]; then
+          [ -e "${ARTEFACT}" ] || { echo "::error title=supplier-sbom::artefact-path not found: ${ARTEFACT}"; exit 1; }
+          echo "mode=generate" >> "${GITHUB_OUTPUT}"
+          REQ=requirements-generate.txt
+        else
+          echo "::error title=supplier-sbom::set sbom-path (delivered SBOM) or artefact-path (binary to scan)"; exit 1
+        fi
+        # Checked before anything is uploaded, so a bad VEX cannot fail the run after the BOM went in.
+        if [ -n "${VEX}" ]; then
+          [ -f "${VEX}" ] || { echo "::error title=supplier-sbom::vex-path not found: ${VEX}"; exit 1; }
+          jq -e . "${VEX}" > /dev/null 2>&1 || { echo "::error title=supplier-sbom::vex-path is not JSON: ${VEX}"; exit 1; }
+          cp "${VEX}" "${OUT}/"
+        fi
+        if [ -n "${DTRACK_URL}" ] && [ -z "${DTRACK_API_KEY}" ] || [ -z "${DTRACK_URL}" ] && [ -n "${DTRACK_API_KEY}" ]; then
+          echo "::warning title=supplier-sbom::only one of dtrack-url and dtrack-api-key is set, so nothing is uploaded to Dependency-Track"
+        fi
+        python3 -m venv "${RUNNER_TEMP}/supplier-venv"
+        # Hash-locked and complete (--no-deps), wheels only.
+        "${RUNNER_TEMP}/supplier-venv/bin/python" -I -m pip install --quiet --disable-pip-version-check --retries 5 --timeout 30 \
+          --only-binary=:all: --require-hashes --no-deps -r "${GITHUB_ACTION_PATH}/${REQ}"
+
+    - name: Convert SPDX to CycloneDX with syft
+      if: steps.prep.outputs.mode == 'spdx'
+      shell: bash
+      env:
+        SYFT_VERSION: ${{ inputs.syft-version }}
+        SBOM_PATH: ${{ inputs.sbom-path }}
+        SYFT_CHECK_FOR_APP_UPDATE: "false"
+      run: |
+        set -euo pipefail
+        TMP="$(mktemp -d)"
+        trap 'rm -rf "${TMP}"' EXIT
+        BASE="https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}"
+        case "${RUNNER_ARCH}" in
+          X64) ARCH=amd64 ;; ARM64) ARCH=arm64 ;;
+          *) echo "::error title=supplier-sbom::unsupported runner architecture ${RUNNER_ARCH}"; exit 1 ;;
+        esac
+        TARBALL="syft_${SYFT_VERSION}_linux_${ARCH}.tar.gz"
+        curl -sSfL --retry 3 --connect-timeout 10 --max-time 300 -o "${TMP}/${TARBALL}" "${BASE}/${TARBALL}"
+        curl -sSfL --retry 3 --connect-timeout 10 --max-time 60 -o "${TMP}/checksums.txt" "${BASE}/syft_${SYFT_VERSION}_checksums.txt"
+        ( cd "${TMP}" && grep " ${TARBALL}\$" checksums.txt | sha256sum -c - )
+        tar -xzf "${TMP}/${TARBALL}" -C "${TMP}" syft
+        "${TMP}/syft" convert "${SBOM_PATH}" -q -o "cyclonedx-json=${RUNNER_TEMP}/supplier-input.cdx.json"
+
+    - name: Generate an SBOM from the binary with cve-bin-tool
+      if: steps.prep.outputs.mode == 'generate'
+      shell: bash
+      env:
+        ARTEFACT: ${{ inputs.artefact-path }}
+      run: |
+        set -euo pipefail
+        # An empty HOME, so a real cve-bin-tool database on the runner is never used or changed.
+        export HOME="${RUNNER_TEMP}/cve-bin-tool-home"
+        mkdir -p "${HOME}/.cache/cve-bin-tool"
+        "${RUNNER_TEMP}/supplier-venv/bin/python" -I "${GITHUB_ACTION_PATH}/seed_db.py"
+        "${RUNNER_TEMP}/supplier-venv/bin/cve-bin-tool" --offline --update never --disable-version-check \
+          --sbom-output "${RUNNER_TEMP}/supplier-input.cdx.json" --sbom-type cyclonedx --sbom-format json "${ARTEFACT}" \
+          > "${RUNNER_TEMP}/cve-bin-tool.log" 2>&1 || { cat "${RUNNER_TEMP}/cve-bin-tool.log"; exit 1; }
+
+    - name: Validate and record origin
+      id: validate
+      shell: bash
+      env:
+        MODE: ${{ steps.prep.outputs.mode }}
+        SBOM_PATH: ${{ inputs.sbom-path }}
+        SUPPLIER: ${{ inputs.supplier }}
+        VERSION: ${{ inputs.version }}
+        OUT: ${{ inputs.output-dir }}
+      run: |
+        set -euo pipefail
+        IN="${RUNNER_TEMP}/supplier-input.cdx.json"; ORIGIN=supplier-delivered; TOOL=""
+        if [ "${MODE}" = "cyclonedx" ]; then IN="${SBOM_PATH}"; fi
+        if [ "${MODE}" = "generate" ]; then ORIGIN=generated-from-binary; TOOL=cve-bin-tool; fi
+        {
+          "${RUNNER_TEMP}/supplier-venv/bin/python" -I "${GITHUB_ACTION_PATH}/sbom.py" --input "${IN}" \
+            --output "${OUT}/supplier.cdx.json" --supplier "${SUPPLIER}" --version "${VERSION}" \
+            --origin "${ORIGIN}" --tool "${TOOL}"
+          echo "sbom=${OUT}/supplier.cdx.json"
+        } >> "${GITHUB_OUTPUT}"
+
+    - name: Upload to Dependency-Track
+      id: upload
+      if: inputs.dtrack-url != '' && inputs.dtrack-api-key != ''
+      shell: bash
+      env:
+        DTRACK_URL: ${{ inputs.dtrack-url }}
+        DTRACK_API_KEY: ${{ inputs.dtrack-api-key }}
+        SUPPLIER: ${{ inputs.supplier }}
+        VERSION: ${{ inputs.version }}
+        PARENT: ${{ inputs.dtrack-parent }}
+        SBOM: ${{ steps.validate.outputs.sbom }}
+        VEX: ${{ inputs.vex-path }}
+        VEX_TRUST: ${{ inputs.vex-trust }}
+      run: bash "${GITHUB_ACTION_PATH}/upload.sh" >> "${GITHUB_OUTPUT}"

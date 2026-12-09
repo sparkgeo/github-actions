@@ -1,0 +1,106 @@
+name: "Retention Check"
+description: |
+  Retention and residency enforcement in IaC (SecOps plan Step 36 Standard,
+  issue #120): compares retention.yml (one entry per data store: retention,
+  mechanism, residency) with an OpenTofu plan JSON or a CloudFormation
+  template from CDK synth. Policies SPK_RET_1 to SPK_RET_6 (entry present,
+  S3 lifecycle, log-group retention, RDS backup retention, DynamoDB TTL,
+  AWS Backup expiry) and SPK_RES_1 (residency of sensitive resources,
+  replication and backup-copy destinations). Summary and PR comment list
+  every store: declared, implemented, status. fail-on: none|mismatch|all.
+  Cross-resource comparisons against a declared table are a script, not
+  checkov policies: each check reads retention.yml and follows references
+  between resources (the same choice as SPK_AI_1, checkov/ai-logging.py).
+  Run it in the job that has the plan, or pass the plan as an artifact;
+  never commit plan JSON (it holds sensitive values in plaintext).
+
+  Required permissions on the calling job: contents: read.
+inputs:
+  retention-path:
+    description: "retention.yml, relative to the working directory."
+    default: "retention.yml"
+  plan-json:
+    description: "OpenTofu/Terraform plan JSON (tofu show -json plan.out); mutually exclusive with template."
+    default: ""
+  template:
+    description: "CloudFormation template JSON (cdk synth output); the manifest next to it gives the region."
+    default: ""
+  manifest:
+    description: "cdk.out/manifest.json for the stack region; empty tries <template dir>/manifest.json."
+    default: ""
+  region:
+    description: "Region when the plan or manifest does not give one."
+    default: ""
+  name:
+    description: "Suffix of the PR comment marker (<!-- retention-check:name -->) when one PR runs several checks."
+    default: ""
+  fail-on:
+    description: "none|mismatch|all"
+    default: "mismatch"
+  comment-path:
+    description: "Where the PR comment body is written; empty skips it."
+    default: ""
+  output-path:
+    description: "JSON report path."
+    default: "retention-report.json"
+outputs:
+  store-count:
+    description: "Stores declared in retention.yml."
+    value: ${{ steps.check.outputs.store-count }}
+  finding-count:
+    description: "Findings of every kind."
+    value: ${{ steps.check.outputs.finding-count }}
+  error-count:
+    description: "Findings that fail at the chosen level."
+    value: ${{ steps.check.outputs.error-count }}
+runs:
+  using: "composite"
+  steps:
+    # A virtualenv outside the checkout, from hash-locked requirements, because
+    # the runner's python3 has no YAML parser; PyPI is the only egress.
+    - id: env
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      run: |
+        set -euo pipefail
+        ENV="${RUNNER_TEMP}/retention-env"
+        REQ="${GITHUB_ACTION_PATH}/requirements.txt"
+        if ! cmp -s "${REQ}" "${ENV}/requirements.txt"; then
+          rm -rf "${ENV:?}"
+          python3 -I -m venv "${ENV}"
+          "${ENV}/bin/python" -I -m pip install --quiet --disable-pip-version-check --retries 5 --timeout 30 --require-hashes --no-deps -r "${REQ}"
+          cp "${REQ}" "${ENV}/requirements.txt"
+        fi
+        echo "python=${ENV}/bin/python" >> "${GITHUB_OUTPUT}"
+
+    - id: check
+      shell: bash
+      env:
+        PY: ${{ steps.env.outputs.python }}
+        RETENTION: ${{ inputs.retention-path }}
+        PLAN: ${{ inputs.plan-json }}
+        TEMPLATE: ${{ inputs.template }}
+        MANIFEST: ${{ inputs.manifest }}
+        REGION: ${{ inputs.region }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        COMMENT: ${{ inputs.comment-path }}
+        NAME: ${{ inputs.name }}
+        OUTPUT: ${{ inputs.output-path }}
+      run: |
+        set -euo pipefail
+        ARGS=(--retention "${RETENTION}" --fail-on "${FAIL_ON}" --output "${OUTPUT}")
+        if [ -n "${PLAN}" ] && [ -n "${TEMPLATE}" ]; then
+          echo "::error title=retention::give plan-json or template, not both"; exit 1
+        elif [ -n "${PLAN}" ]; then
+          ARGS+=(--plan-json "${PLAN}")
+        elif [ -n "${TEMPLATE}" ]; then
+          ARGS+=(--template "${TEMPLATE}")
+          M="${MANIFEST:-$(dirname "${TEMPLATE}")/manifest.json}"
+          if [ -f "${M}" ]; then ARGS+=(--manifest "${M}"); fi
+        else
+          echo "::error title=retention::give plan-json or template"; exit 1
+        fi
+        if [ -n "${REGION}" ]; then ARGS+=(--region "${REGION}"); fi
+        if [ -n "${COMMENT}" ]; then ARGS+=(--comment "${COMMENT}"); fi
+        if [ -n "${NAME}" ]; then ARGS+=(--name "${NAME}"); fi
+        "${PY}" -I "${GITHUB_ACTION_PATH}/check.py" "${ARGS[@]}"

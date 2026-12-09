@@ -45,7 +45,16 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | PII Scan | [`pii-scan.yml`](.github/workflows/pii-scan.yml) | `workflow_call` | Reusable presidio gate over the text and data files a PR changes: structured entities block, free-text entities advise, `.pii-allowlist.yml` for placeholders, SARIF to the Security tab; values never shown (#97). Inputs: `include-globs`, `entities`, `block-entities` (default: `CREDIT_CARD,US_SSN,CA_SIN,IBAN_CODE`), `score-threshold` (default: `0.7`), `model` (default: `en_core_web_sm`), `allowlist-path` (default: `.pii-allowlist.yml`), `scope` (default: `changed`), `sarif-upload` (default: `true`; needs `security-events: write`), `runs-on` (default: `blacksmith-2vcpu-ubuntu-2404`), `actions-ref` (pin to the workflow SHA) |
 | Anonymise Fixtures | [`anonymise-fixtures.yml`](.github/workflows/anonymise-fixtures.yml) | `workflow_call` | Reusable, environment-gated (preflight refuses an environment without required reviewers and a non-SHA `actions-ref`): masks a production dump with postgresql_anonymizer in a throwaway PostGIS container taken off the network (names, emails, phones, free text, identifiers, timestamps, geometry snapped to a geohash cell; fails on unlabelled columns), verifies the chunked dump with presidio, publishes only a clean artefact and deletes the source artefact (#123). Inputs: `source-dump-artifact`, `actions-ref` (required, a SHA), `dump-file`, `masking-rules`, `geohash-precision`, `fail-on-unlabelled`, `output-artifact`, `retention-days`, `delete-source-artifact`, `environment`, `require-reviewers`, `allowlist-path`, `postgis-package`, `runs-on` (default `ubuntu-latest`), `timeout-minutes` |
 | PII Data Flow | [`pii-dataflow.yml`](.github/workflows/pii-dataflow.yml) | `workflow_call` | Reusable privado data-flow map for application repos: where personal data enters, is stored, logged and leaves; one updating PR comment with the new data elements, third-party sinks, destinations and flows against the default-branch baseline; `fail-on-new-sinks` gate; report artefact (#99). Inputs: `working-directory` (default: `.`), `fail-on-new-sinks` (default: `false`), `extra-args`, `comment` (default: `true`; skipped on fork and Dependabot PRs), `name` (suffix for artefacts and the comment when a repo calls it more than once), `runs-on` (default: `blacksmith-2vcpu-ubuntu-2404`), `timeout-minutes` (default: `30`), `actions-ref` (default: `main`; set it to the pinned SHA) |
+| DSAR Test | [`dsar-test.yml`](.github/workflows/dsar-test.yml) | `workflow_call` | Reusable scheduled harness for the repository's DSAR export and erasure scripts: PostGIS (or Postgres) service container pinned by digest, synthetic subject and bystander, assertions from `ropa.yml` `subject_keys`, evidence retained 400 days, failure issue (#122) |
+| RoPA Check | [`ropa-check.yml`](.github/workflows/ropa-check.yml) | `workflow_call` | Reusable record-of-processing gate: validates `ropa.yml` against the schema and checks every sensitive store (asset inventory) and every third-party sink (privado report) has a row; one updating PR comment (skipped on fork and Dependabot PRs). Inputs: `ropa-path` (default: `ropa.yml`), `inventory-path` (default: the `asset-inventory-latest` release), `privado-report-path` (default: the newest `privado-baseline` artefact from the default branch), `privado-name`, `fail-on` (default: `missing`; `none`/`missing`/`all`), `comment` (default: `true`), `runs-on`, `timeout-minutes` (default: `10`), `actions-ref` (default: `main`; pin it to the same SHA). Outputs: `activity-count`, `missing-count`, `orphan-count`, `error-count` (#119) |
+| Retention Check | [`retention-check.yml`](.github/workflows/retention-check.yml) | `workflow_call` | Reusable retention and residency gate: `retention.yml` against the OpenTofu plan JSON or the CDK template (S3 lifecycle, log-group retention, RDS backups, DynamoDB TTL, AWS Backup expiry, regions); one updating PR comment per store declared/implemented/status; `fail-on` none/mismatch/all (#120). Inputs: `retention-path` (default `retention.yml`, repository root), `plan-artifact` (from an earlier job; never commit a plan), `plan-json` or `template` (path inside it), `name` (distinct per call), `region`, `fail-on` (default `mismatch`), `comment` (default `true`), `runs-on` (default `blacksmith-2vcpu-ubuntu-2404`; `ubuntu-latest` without Blacksmith), `timeout-minutes` (default `10`), `actions-ref` (pin to the same SHA as the workflow). Outputs: `store-count`, `finding-count`, `error-count`. Caller grants `contents: read`, `pull-requests: write` |
+| Privacy Review Gate | [`privacy-review-gate.yml`](.github/workflows/privacy-review-gate.yml) | `workflow_call` | Reusable PR gate for changes touching personal data: triggered by privacy paths, a store from `ropa.yml`, a new privado data flow or a filled-in PIA section; requires the `privacy-review` label, the privacy owner's approval on the current head and a PIA link; re-evaluates on pushes, label and body edits, and reviews (#121). Inputs: `privacy-paths`, `ropa-path` (default `ropa.yml`), `retention-path` (default `retention.yml`), `privacy-owner` (default `sparkgeo/privacy`), `privacy-reviewers`, `pia-link-pattern` (default `docs/pia/`), `use-privado-signal` (default `true`), `privado-name`, `pia-heading` (default `## Privacy impact`), `label` (default `privacy-review`), `comment` (default `true`), `runs-on` (default `blacksmith-2vcpu-ubuntu-2404`; `ubuntu-latest` without Blacksmith), `timeout-minutes` (default `10`), `actions-ref` (pin to the same SHA as the workflow); secret `reviewer-token` (members:read). Outputs: `triggered`, `complete`. Caller grants `contents: read`, `pull-requests: write`, `actions: read` |
 | Lint Helm | [`lint-helm.yml`](.github/workflows/lint-helm.yml) | `workflow_call` | Reusable kubeconform gate — renders Helm charts / Kustomize overlays and validates against Kubernetes API schemas; blocks on schema errors |
+| DAST Baseline | [`dast-baseline.yml`](.github/workflows/dast-baseline.yml) | `workflow_call` | Reusable passive DAST gate: ZAP baseline scan of a running preview or staging URL; fails at or above `fail-on-severity`; per-repo ZAP rules file; HTML/JSON/Markdown reports as an artefact (#65). Inputs `target-url` (required), `rules-file`, `fail-on-severity` (default `high`), `spider-minutes` (default 1), `report-name` (default `zap-baseline-report`), `upload-report` (default `true`), `runs-on` (default `blacksmith-2vcpu-ubuntu-2404`), `timeout-minutes` (default 20), `actions-ref` (default `main`, #282; pin to the same SHA). Output `blocking-count`. Caller grants `contents: read` |
+| Supplier SBOM Intake | [`supplier-sbom.yml`](.github/workflows/supplier-sbom.yml) | `workflow_call` | Reusable vendor-delivery intake: validates the vendor's SBOM (SPDX converted to CycloneDX) or builds one from the delivered binary with cve-bin-tool, keeps it as an artefact, and in a separate job uploads it with the vendor's VEX to Dependency-Track when the variable `DTRACK_URL` and the secret `DTRACK_API_KEY` are set (#233, [docs/sbom.md](docs/sbom.md)). Inputs `supplier`, `version` (required), `sbom-path`, `artefact-path`, `vex-path`, `vex-trust` (default `review`), `dtrack-parent` (default `Suppliers`), `runs-on` (default `blacksmith-2vcpu-ubuntu-2404`), `timeout-minutes` (default 30), `actions-ref` (default `main`, #282; pin to the same SHA). Secret `DTRACK_API_KEY` (optional). Outputs `component-count`, `unidentified-count`, `uploaded`. Caller grants `contents: read` |
+| Pipeline and Platform Posture | [`pipeline-posture.yml`](.github/workflows/pipeline-posture.yml) | `workflow_call` | Reusable weekly poutine scan of pipeline definitions (this repository or the whole org), optional Legitify scan of platform settings (off by default, unmaintained); SARIF to the Security tab; report-only by default (#234). Inputs: `scope`, `run-legitify`, `fail-on-severity` (default `none`; poutine error = high, warning = medium, note = low), `poutine-version`, `sarif-upload`, `runs-on` (default `blacksmith-2vcpu-ubuntu-2404`; `ubuntu-latest` without Blacksmith), `timeout-minutes` (default `60`), `actions-ref` (default `main`, #282; pin to the same SHA as the workflow). Secret: `POSTURE_TOKEN`. Output: `error-count` |
+| End-of-Life Check | [`eol-check.yml`](.github/workflows/eol-check.yml) | `workflow_call` | Reusable endoflife.date check (meant for a quarterly schedule): detects Python, Node.js, Go, Dockerfile base-image and `.tool-versions` versions; a runtime past end of life opens or updates one issue in a private repo (`security-finding`, `sla:high` in production, `end-of-life`), one within `warn-days` is a warning (#230). Inputs: `products`, `working-directory`, `warn-days` (default `90`), `production` (default `true`), `open-issues` (default `true`), `runs-on` (default `blacksmith-2vcpu-ubuntu-2404`; `ubuntu-latest` without Blacksmith), `timeout-minutes` (default `15`), `actions-ref` (pin to the same SHA as the workflow). Outputs: `eol-count`, `warn-count`, `unknown-count` |
+| Malicious Package Check | [`malicious-package-check.yml`](.github/workflows/malicious-package-check.yml) | `workflow_call` | Reusable GuardDog gate: reads each package the lockfiles pin (only those added or changed on a PR) and blocks install hooks, obfuscated payloads, exfiltration and typosquats that no advisory feed lists yet; reviewed allowlist; optional `.vsix` scan; SARIF to the Security tab (#229). Inputs: `ecosystems`, `working-directory`, `fail-on-severity` (default `high`), `allowlist-path`, `vsix-paths`, `sarif-upload` (default `true`), `runs-on` (default `blacksmith-2vcpu-ubuntu-2404`; `ubuntu-latest` without Blacksmith), `timeout-minutes` (default `30`), `actions-ref` (pin to the same SHA as the workflow). `name` (tells several calls from one caller apart: concurrency group and SARIF category). Outputs: `blocking-count`, `flagged-count`, `error-count` |
 | Container Scan | [`container-scan.yml`](.github/workflows/container-scan.yml) | `workflow_call` | Reusable trivy gate — OS and language-package CVEs plus embedded secrets in a built image (registry ref or `docker save` artifact); SARIF to Security tab; blocks on `fail-on-severity` (CVSS, shared `severity-gate`) and on any secret. Inputs: `image-ref` or `image-artifact` (+ `image-tar`, default `image.tar`), `scanners` (default `vuln,secret`), `fail-on-severity` (default `critical`), `ignore-unfixed` (default `false`), `trivyignore-path` (default `.trivyignore`), `sarif-upload` (default `true`), `sarif-category` (default `trivy-image`), `vex-artifact`, `registry` and `registry-username` with secret `registry-password`. Outputs `max-severity`, `max-score`, `secret-count`, `vex-suppressed-count`. `runs-on` defaults to Blacksmith x64 (x64 only; use `ubuntu-latest` without the Blacksmith app); `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
 | Dependency Scan (App) | [`dep-scan-app.yml`](.github/workflows/dep-scan-app.yml) | `workflow_call` | Reusable osv-scanner gate — scans all lockfiles against the OSV database; blocks on `fail-on-severity` and, with `fail-on-malicious` (default `true`), on any `MAL-*` advisory; SARIF to Security tab; `runs-on` defaults to Blacksmith x64 (#5) |
 | SBOM Generate | [`sbom-generate.yml`](.github/workflows/sbom-generate.yml) | `workflow_call` | Reusable syft build step — generates CycloneDX and SPDX SBOMs, uploads them as a workflow artefact, attaches them to the GitHub release on `release` events; `runs-on` defaults to Blacksmith x64 (#62) |
@@ -88,6 +97,11 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | TFLint | [`tflint`](.github/actions/tflint/action.yml) | Recursive Terraform/OpenTofu lint; provider rule sets via consuming-repo `.tflint.hcl`; inline PR annotations. Installs a checksum-verified tflint binary | `version` (default: `0.63.1`), `directory` (default: `.`), `fail-on-severity` (default: `high`; see [gate policy](docs/gate-policy.md)), `minimum-failure-severity` (deprecated alias, default: `""`), `require-tags` (default: `true`), `tags-provider` (default: `aws`) |
 | Checkov | [`checkov`](.github/actions/checkov/action.yml) | IaC misconfiguration scan (Terraform, OpenTofu, CloudFormation, Kubernetes, Helm, …); PR annotations + SARIF; gate per `fail-on-severity`. Installs the pinned checkov release binary verified against a recorded sha256 (x86_64 only) | `version` (default: `3.3.25`), `version-sha256`, `directory` (default: `.`), `frameworks` (default: `terraform,terraform_json,cloudformation`), `fail-on-severity` (default: `high`), `skip-checks` (default: `""`), `download-external-modules` (default: `false`), `sarif-upload` (default: `true`), `sarif-category` (default: `checkov-<directory>`) |
 | Kubeconform | [`kubeconform`](.github/actions/kubeconform/action.yml) | Renders Helm charts (`helm template`) and Kustomize overlays (`kustomize build`) and validates output against Kubernetes API schemas. Installs a checksum-verified kubeconform binary | `version` (default: `0.8.0`), `charts-dir` (default: `charts`), `kustomize-dir` (default: `""`), `kubernetes-version` (default: `1.32.0`), `ignore-missing-schemas` (default: `false`) |
+| ZAP Baseline | [`zap-baseline`](.github/actions/zap-baseline/action.yml) | Runs the digest-pinned ZAP image's `zap-baseline.py` with `--network host` (localhost targets work); annotates every alert; gates on ZAP risk; the rules file IGNOREs, downgrades (PASS/INFO/WARN), forces (FAIL) or scopes (OUTOFSCOPE) single rules | `target-url` (required), `rules-file` (default: `""`), `fail-on-severity` (default: `high`), `spider-minutes` (default: `1`), `report-dir` (default: `zap-report`), `image` (default: ZAP 2.17.0 by digest). Outputs `high-count`, `medium-count`, `low-count`, `info-count`, `blocking-count`, `report-dir` |
+| Supplier SBOM | [`supplier-sbom`](.github/actions/supplier-sbom/action.yml) | SPDX to CycloneDX with checksum-verified syft, or an SBOM from a binary with cve-bin-tool (marked as generated by us); CycloneDX schema check; warns on components with no version or purl/CPE; optional Dependency-Track upload of the SBOM and a CycloneDX VEX | `supplier`, `version` (required), `sbom-path`, `artefact-path`, `vex-path`, `output-dir` (default: `supplier-sbom`), `dtrack-url`, `dtrack-api-key`, `dtrack-parent` (default: `Suppliers`), `vex-trust` (default: `review`), `syft-version` (default: `1.54.1`). Outputs `sbom`, `component-count`, `unidentified-count`, `uploaded` |
+| Pipeline Posture | [`pipeline-posture`](.github/actions/pipeline-posture/action.yml) | Installs checksum-verified poutine (and Legitify when enabled) from release binaries; `poutine analyze_local` or `analyze_org`; per-rule job summary naming the zizmor audit that covers the same flaw; SARIF under the categories `poutine` and `legitify` | `scope` (default: `repo`), `fail-on-severity` (default: `none`), `run-legitify` (default: `false`), `token` (default: `""`), `poutine-version` (default: `v1.1.6`), `legitify-version` (default: `v1.0.11`), `sarif-upload` (default: `true`) |
+| End-of-Life Check | [`eol-check`](.github/actions/eol-check/action.yml) | Detects runtime versions from `.python-version`, `pyproject.toml` `requires-python`, `.nvmrc`, `package.json` `engines.node`, `go.mod` `go`, Dockerfile `FROM` tags and `.tool-versions`; compares each with its endoflife.date cycle; retries, caches responses and fails open when the API is unreachable; opens or updates one issue per end-of-life cycle (private repos only) | `working-directory` (default: `.`), `products` (default: `""`), `warn-days` (default: `90`), `production` (default: `true`), `open-issues` (default: `true`), `github-token` (default: `github.token`) |
+| GuardDog | [`guarddog`](.github/actions/guarddog/action.yml) | Lists the exact versions pinned by `requirements*.txt`, `poetry.lock`, `uv.lock`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock` and `go.mod` (only the changed ones when `base-sha` is set), runs `guarddog <ecosystem> verify` on them and on any `.vsix` files, gates on GuardDog's package label against a reviewed allowlist, writes SARIF with allowlisted findings suppressed. GuardDog comes from the hash-locked `requirements.txt`. Skips the install when nothing changed | `ecosystems` (default: `pypi,npm,go`), `working-directory` (default: `.`), `base-sha` (default: `""`, verify everything), `fail-on-severity` (default: `high`), `allowlist-path` (default: `.guarddog-allowlist.yml`), `vsix-paths` (default: `""`), `sarif-upload` (default: `true`), `sarif-category` (default: `guarddog`) |
 | AI Inventory | [`ai-inventory`](.github/actions/ai-inventory/action.yml) | Matches agent configuration files against the pattern list, parses the inventory table, fails on an uncovered file, a file a retired row still matches, a catch-all row, or a row missing owner, class, risk tier, lifecycle state or kill switch; job summary with a row template | `root` (default: `.`), `inventory-path` (default: `docs/ai-agents.md`), `patterns-file` (default: bundled list), `extra-patterns`, `exclude` (default: `.git,node_modules`; the `.sparkgeo-*` checkouts are always excluded). Outputs `file-count`, `row-count`, `error-count` |
 | MCP Scan | [`mcp-scan`](.github/actions/mcp-scan/action.yml) | Pre-checks the MCP config files against the allowlist before anything starts, then runs `snyk-agent-scan inspect` (hash-locked install) over them, hashes each server's instructions and tool, prompt and resource descriptions and each skill folder, fails on an unknown or unpinned server, a changed hash, or (with `local-only: false`) a Snyk risk score at or above `fail-on`; job summary and annotations | `config-paths` (empty: auto-detect), `allowlist` (default: bundled), `lock-file` (default: `.mcp-scan.lock`), `update-lock`, `local-only` (default: `true`), `fail-on` (empty: `high`), `skills`, `server-timeout`, `snyk-token` (required with `local-only: false`) |
 | Model Scan | [`modelscan`](.github/actions/modelscan/action.yml) | Runs modelscan over the given paths, hashes every model file and SavedModel directory, fails on findings at or above `fail-on-severity`, on a manifest entry without a hash or with a wrong one, on a failed signature, on an unscanned model in a format that runs code on load, or (with `require-signature`) on an unsigned model; installs modelscan and model-signing from a hash lock and ignores a repository `modelscan-settings.toml`; writes the ML-BOM; job summary and annotations | `paths`, `fail-on-severity` (default: `high`), `mlbom` (default: `true`), `mlbom-path` (default: `sbom/mlbom.cdx.json`), `manifest` (default: `models.json`), `verify-signature` (`none`/`sigstore`/`key`), `require-signature`, `signature-identity`, `signature-identity-provider`, `public-key`, `signature-suffix`, `inventory-path`, `lock-file`, `tensorflow` (default: `false`) |
@@ -135,6 +149,10 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | Anonymise Fixtures | [`anonymise`](.github/actions/anonymise/action.yml) | Restores a dump into the digest-pinned anonymizer image with PostGIS, applies the anon rules with the geohash precision, fails on unlabelled text, JSON, array, date or time, or geometry columns, runs static masking, dumps without owners, privileges, labels, statistics or the anon extension; `masking.json` lists the masked, `NOT MASKED` and unlabelled columns and row counts | `dump-path`, `masking-rules` (default: `db/anon-rules.sql`), `geohash-precision` (default: `5`, 1-12), `fail-on-unlabelled` (default: `true`), `output-dir`, `database`, `image`, `postgis-package` (default: `postgresql-18-postgis-3`) |
 | PII Scan | [`presidio`](.github/actions/presidio/action.yml) | Installs presidio-analyzer and spaCy from a hash-locked `requirements.txt` and the SHA-256-checked spaCy model wheel into a cached virtualenv, scans the changed (or all) files matching `include-globs` with the predefined and bundled custom recognizers, applies the allowlist, writes SARIF, annotations and a per-entity summary, fails on `block-entities` | `include-globs`, `entities`, `block-entities` (default: `CREDIT_CARD,US_SSN,CA_SIN,IBAN_CODE`), `score-threshold` (default: `0.7`), `model` (default: `en_core_web_sm`; or `en_core_web_lg`), `allowlist-path` (default: `.pii-allowlist.yml`), `recognizers-path`, `scope` (default: `changed`), `files-list` (a file of paths, workspace-relative or absolute, that replaces `scope`; empty is an error), `sarif-path` |
 | PII Data Flow | [`privado`](.github/actions/privado/action.yml) | Runs the privado-core image (digest-pinned, offline, no upload) on `working-directory`, then `report.py` for the summary, the PR comment body and `report.json`, diffed against a baseline; fails when the scan fails, or with `fail-on-new-sinks` on a new third-party sink, destination or data-element flow | `working-directory` (default: `.`), `baseline`, `fail-on-new-sinks` (default: `false`), `extra-args`, `image` (default: `public.ecr.aws/privado/privado@sha256:349fdd5a01c01acb4b17c9db0df782c8ad2fb4d87b5940247720fc3cac8e7f15`, linux/amd64), `comment-path` |
+| DSAR Test | [`dsar-test`](.github/actions/dsar-test/action.yml) | Seeds a subject and a bystander, runs the export and erase scripts, asserts coverage, erasure, no leakage of the bystander and referential integrity; writes the evidence bundle and `dsar-log.md` | `ropa-path` (default: `ropa.yml`), `activities`, `seed-command`, `export-command` (default: `scripts/dsar/export.sh`), `erase-command` (default: `scripts/dsar/erase.sh`), `output-dir`, `psql`. Reads `ropa.yml` with PyYAML from a hash-locked venv |
+| RoPA Check | [`ropa`](.github/actions/ropa/action.yml) | Validates `ropa.yml` with jsonschema, checks completeness against `inventory.json` and the privado report, reports orphans and placeholders; summary, comment body, `ropa-report.json` | `ropa-path` (default: `ropa.yml`), `schema-path` (default: bundled), `inventory-path`, `privado-report-path`, `fail-on` (default: `missing`), `comment-path`, `output-path` |
+| Retention Check | [`retention`](.github/actions/retention/action.yml) | Compares `retention.yml` with a plan JSON or CloudFormation template: policies `SPK_RET_1` to `SPK_RET_6` and `SPK_RES_1`; summary, comment body, `retention-report.json` | `retention-path` (default: `retention.yml`), `plan-json`, `template`, `manifest`, `region`, `name`, `fail-on` (default: `mismatch`), `comment-path`, `output-path` |
+| Privacy Review Gate | [`privacy-review-gate`](.github/actions/privacy-review-gate/action.yml) | Reads the PR, its reviews, the privacy team and the privado-report artefact through the API, decides whether review is needed and whether it is complete, posts one updating comment | `privacy-paths`, `ropa-path`, `retention-path`, `privacy-owner` (default: `sparkgeo/privacy`), `privacy-reviewers`, `pia-link-pattern` (default: `docs/pia/`), `pia-heading`, `label` (default: `privacy-review`), `use-privado-signal` (default: `true`), `privado-name`, `token` (team read only), `comment` |
 
 ### GitHub Actionlint
 
@@ -465,6 +483,83 @@ jobs:
 
 The image is about 2.8 GB and is pulled from `public.ecr.aws` on every run (not cached by GitHub); budget two to four minutes. The composite's `extra-args` passes further privado-core flags such as `--force-language python` or `--monolith`.
 
+### RoPA Check (record of processing activities)
+
+SecOps plan Step 36 (issue #119): the record of processing activities lives in `ropa.yml` at the repository root, one entry per activity with purpose, lawful basis, data subjects and categories, classification, stores, processors, retention and owner ([`docs/ropa.md`](docs/ropa.md) maps every field to GDPR Art. 30 and the plan's RoPA columns). CI validates it against [`policies/privacy/ropa.schema.json`](policies/privacy/ropa.schema.json) and checks completeness, not judgement: every confidential or restricted store in the asset inventory (#115) must have an activity, every third-party sink in the privado data-flow report (#99) must have a processor row, and purposes must not be placeholders. Start from [`docs/examples/ropa.yml`](docs/examples/ropa.yml); run with `fail-on: none` while the record is being written (Baseline), then `missing` (Standard).
+
+```yaml
+jobs:
+  ropa:
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    uses: sparkgeo/github-actions/.github/workflows/ropa-check.yml@<SHA>
+    with:
+      actions-ref: <SHA>   # same SHA as above
+```
+
+
+### DSAR Test (export and erasure scripts)
+
+SecOps plan Step 36 Standard (issue #122): the repository keeps `scripts/dsar/export.sh` and `scripts/dsar/erase.sh` and lists in `ropa.yml` where each subject is referenced (`subject_keys`); the harness runs them monthly in a fresh PostGIS container against a synthetic subject and a bystander, asserts that the export covers every identifier and nothing of the bystander, that erasure clears every `subject_keys` table (or anonymises the ones that must stay, keeping their rows), leaves the bystander's rows and every foreign key intact, and keeps the bundle and the assertion log for 400 days as the annual evidence. The contract, a worked example for a small PostGIS schema, the monthly schedule and the 30-day checklist of what stays manual: [`docs/dsar.md`](docs/dsar.md).
+
+```yaml
+on:
+  schedule:
+    - cron: '0 6 1 * *'
+jobs:
+  dsar:
+    permissions:
+      contents: read
+      issues: write
+    uses: sparkgeo/github-actions/.github/workflows/dsar-test.yml@<SHA>
+    with:
+      actions-ref: <SHA>   # same SHA as above
+      migrate-command: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/schema.sql
+      seed-command: scripts/dsar/seed.sh
+```
+
+### Retention Check (retention and residency in IaC)
+
+SecOps plan Step 36 Standard (issue #120): `retention.yml` at the repository root declares, per data store, how long data is kept, by which mechanism, and where it may live; CI compares it with the OpenTofu plan JSON or the CDK synth template and lists every store as declared, implemented and status. S3 lifecycle rules, CloudWatch retention, RDS backup retention and DynamoDB TTL must match the table, AWS Backup expiry (and each copy's) is capped at the longest retention plus a grace, sensitive resources and their replication and backup-copy destinations must sit in the allowed regions, and every confidential or restricted store needs an entry. Mechanisms, the backup-expiry position and the GCP and Azure equivalents: [`docs/retention.md`](docs/retention.md); starter: [`docs/examples/retention.yml`](docs/examples/retention.yml).
+
+```yaml
+jobs:
+  retention:
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: sparkgeo/github-actions/.github/workflows/retention-check.yml@<SHA>
+    with:
+      actions-ref: <SHA>   # same SHA as above
+      plan-artifact: plan-infra   # uploaded by your plan job, which has the cloud credentials
+      plan-json: plan.json
+```
+
+Never commit plan JSON: it holds sensitive values in plaintext. The plan job, CDK and the other inputs: [`docs/retention.md`](docs/retention.md#consuming).
+
+### Privacy Review Gate
+
+SecOps plan Step 36 Standard (issue #121): a change that touches personal or location data merges only after a privacy review. The gate triggers on privacy paths (`ropa.yml`, `retention.yml`, migrations, models, schemas, and `.tf`/`.tofu`/`.json`/`.ts`/`.py`/`.yaml`/`.yml` files naming a `ropa.yml` store), on a new data flow in the privado report (#99) or on a filled-in PIA section in the PR body, and then requires the `privacy-review` label, an approving review on the current head from the privacy owner team and a link to a PIA written from [`docs/pia-template.md`](docs/pia-template.md). Setup, the PR template section, the CODEOWNERS snippet and the ruleset guidance: [`docs/privacy-review.md`](docs/privacy-review.md).
+
+```yaml
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled, edited]
+  pull_request_review:
+    types: [submitted, dismissed]
+jobs:
+  gate:
+    permissions:
+      contents: read
+      pull-requests: write
+      actions: read
+    uses: sparkgeo/github-actions/.github/workflows/privacy-review-gate.yml@<SHA>
+    with:
+      actions-ref: <SHA>   # same SHA as above
+```
+
 ### Storage Optimizer
 
 Reclaims ~30 GB on `ubuntu-latest` runners — useful before large build or scan jobs.
@@ -776,6 +871,197 @@ The PR-stage gate for Helm charts and Kustomize overlays. For each chart under `
 Findings are emitted as job-level error annotations naming the failing chart/overlay — rendered manifests have no source-line mapping, so inline annotations aren't possible.
 
 For the local fast-feedback stage, copy [`examples/helm.pre-commit-config.yaml`](examples/helm.pre-commit-config.yaml) to your repo root as `.pre-commit-config.yaml` (`helm lint`) and gate it in CI with `lint-precommit.yml`.
+### DAST Baseline (ZAP)
+
+The ZAP baseline scan spiders a running application and runs passive rules only: security headers, cookie flags, information disclosure, mixed content. It sends no attack payloads, so it is safe on shared preview and staging environments and fast enough for every PR (SecOps plan Step 5). The calling repository deploys first; this workflow only needs the URL.
+
+A preview environment that reports a GitHub deployment can trigger the scan when the deployment succeeds:
+
+```yaml
+# .github/workflows/dast.yml
+on:
+  deployment_status:
+
+jobs:
+  zap:
+    if: github.event.deployment_status.state == 'success' && github.event.deployment.environment == 'preview'
+    permissions:
+      contents: read
+    uses: sparkgeo/github-actions/.github/workflows/dast-baseline.yml@<SHA>
+    with:
+      target-url: ${{ github.event.deployment_status.environment_url }}
+      rules-file: .zap/rules.tsv   # optional
+      fail-on-severity: high       # medium or low to tighten; none to report only
+      actions-ref: <SHA>           # same SHA as above
+      # runs-on: ubuntu-latest     # in a repo without the Blacksmith app
+      # spider-minutes: 1          # whole minutes; timeout-minutes (default 20) caps the job
+```
+
+A service started in the same job also works: start it on `localhost` before calling the `zap-baseline` composite, because ZAP runs with `--network host`.
+
+**Gate.** ZAP risk levels map onto `fail-on-severity` ([docs/gate-policy.md](docs/gate-policy.md)): High is `high`, Medium `medium`, Low `low`; `critical` blocks on High like `high`, and `none` only reports. A FAIL rule blocks even with `none`. Every alert at Low risk or above is a job annotation, and the job summary lists every alert with its plugin ID.
+
+**Rules file.** The rules file uses ZAP's own baseline format, one rule per line with three tab-separated fields: `<plugin id>`, the level, then a reason (ZAP rejects a line with fewer than two tabs, and so does the gate). Run `zap-baseline.py -g gen.conf` once to get the full list. `IGNORE` drops a rule; `PASS`, `INFO` and `WARN` report it without blocking; `FAIL` blocks it whatever its risk; `<plugin ids or *>`, `OUTOFSCOPE`, `<URL regex>` drops that rule's alerts on matching URLs. On a pull request the gate reads the PR's own copy of the file, so protect it with CODEOWNERS and required code-owner review, like a `.trivyignore`.
+
+**Reports are visible to anyone who can read the run.** The artefact (`report-name`, kept 14 days) lists URLs, alerts and response evidence from the target. In a public repository, set `upload-report: false` or scan only targets whose findings may be public. Give each call a distinct `report-name` when one run calls the workflow more than once.
+
+```text
+10036	IGNORE	(Server version header: set by the platform load balancer, tracked in INFRA-123)
+10021	FAIL	(X-Content-Type-Options must always be set)
+```
+
+`tests/dast-baseline/run.sh` checks the gate against a recorded ZAP 2.17.0 report of `tests/dast-baseline/fixtures/site`, a page served with no security headers. The `dast-baseline` CI job serves that site on the runner and scans it live with the fixture rules file.
+
+
+### Supplier SBOM Intake (cve-bin-tool, Dependency-Track)
+
+Our own SBOMs cover code we build. Software we install or ship from vendors (an on-premises appliance, a desktop SDK, a commercial plug-in) is a larger supply-chain risk and usually less visible. The Step 30 contract clause makes vendors deliver an SBOM, and VEX where they have it; this workflow is where the delivery lands (SecOps plan Step 2 Standard).
+
+```yaml
+# .github/workflows/intake.yml in a vendor-intake repository
+on:
+  workflow_dispatch:
+    inputs:
+      supplier: { required: true }
+      version: { required: true }
+      sbom-path: { default: '' }
+      artefact-path: { default: '' }
+      vex-path: { default: '' }
+
+jobs:
+  intake:
+    permissions:
+      contents: read
+    uses: sparkgeo/github-actions/.github/workflows/supplier-sbom.yml@<SHA>
+    with:
+      supplier: ${{ inputs.supplier }}
+      version: ${{ inputs.version }}
+      sbom-path: ${{ inputs.sbom-path }}          # the vendor's SBOM, committed with the delivery
+      artefact-path: ${{ inputs.artefact-path }}  # when no SBOM arrived
+      vex-path: ${{ inputs.vex-path }}            # the vendor's VEX, if any
+      actions-ref: <SHA>
+    secrets:
+      DTRACK_API_KEY: ${{ secrets.DTRACK_API_KEY }}
+```
+
+- The vendor's SBOM is validated against the CycloneDX schema (SPDX JSON is converted with syft first). With no SBOM, cve-bin-tool builds one from the binary, marked as generated by us.
+- The SBOM, and any VEX, are kept as the artefact `supplier-sbom-<supplier>-<version>`, also when a later step fails.
+- With the variable `DTRACK_URL` (https) and the secret `DTRACK_API_KEY` set, a separate job uploads the SBOM to Dependency-Track under the parent project `Suppliers`, which must exist. A vendor's CycloneDX VEX is uploaded after the BOM is processed, with its `not_affected` claims set to `in_triage` for review unless `vex-trust: accept`.
+
+Setup, the VEX policy, pinned tools and tests: [docs/sbom.md](docs/sbom.md).
+
+### Pipeline and Platform Posture (poutine, Legitify)
+
+`zizmor` and `actionlint` lint the workflow files in a pull request. poutine reads pipeline definitions as a whole: it follows untrusted input into a shell, flags privileged jobs that check out and run PR code, self-hosted runners reachable from forks, and actions that cannot be pinned. It covers GitHub Actions, GitLab CI, Azure Pipelines and Tekton. Legitify reads the platform settings around the files (SecOps plan Step 35 Standard). poutine v1.1.6 recognises only `actions/checkout`, so a pull-request-head checkout through `useblacksmith/checkout` is invisible to `untrusted_checkout_exec`; zizmor `dangerous-triggers` covers that trigger at PR time.
+
+```yaml
+# .github/workflows/posture.yml in the org's .github repository
+on:
+  schedule:
+    - cron: '0 5 * * 1'  # weekly
+  workflow_dispatch:
+
+jobs:
+  posture:
+    permissions:
+      contents: read
+      security-events: write
+    uses: sparkgeo/github-actions/.github/workflows/pipeline-posture.yml@<SHA>
+    with:
+      scope: org            # or repo
+      fail-on-severity: none   # findings go to the Step 25 queue; high (errors), medium or low to gate
+      actions-ref: <SHA>    # same SHA as above
+    secrets:
+      POSTURE_TOKEN: ${{ secrets.POSTURE_TOKEN }}
+```
+
+`POSTURE_TOKEN` is needed only for `scope: org` and for Legitify. For poutine, use a GitHub App installation token or a fine-grained token with read-only access to metadata and contents. Legitify v1.0.11 does not accept fine-grained tokens: its full analysis needs a classic token with `admin:org`, `read:enterprise`, `admin:org_hook`, `read:org`, `repo` and `read:repo_hook`, and those scopes grant write. Enabling Legitify therefore hands an org-admin token to an unmaintained binary, which is a further reason it is off by default. Without `security-events: write` the upload fails; the job still passes but warns and says so in the summary. With `scope: org` the findings stay in the job summary (per rule and per repository) and are not uploaded: poutine writes one SARIF run per repository, and their locations are files in other repositories. The job summary and log still name every scanned repository and its flaws, so run `scope: org` only from a private repository that only the security team can read. The job summary counts poutine findings by rule and names the zizmor audit that already blocks the same flaw at PR time (for example `injection` and `template-injection`), so the weekly finding is not ticketed twice.
+
+Legitify is behind `run-legitify: false`. Its last release is v1.0.11 (July 2024) and it has had no commit since September 2024, which fails the plan's own abandonware rule (Step 3). OpenSSF Allstar (#34) and the org ruleset checks (#84) are the maintained route for the settings it covers. Revisit if Legitify resumes or a maintained fork appears.
+
+`tests/poutine/fixtures/repo` holds a workflow with a PR-title injection and a `pull_request_target` job that checks out the PR head. `tests/poutine/run.sh` asserts poutine reports both and checks the summary and the `fail-on-severity` mapping. The `pipeline-posture` CI job also runs the composite on this repository.
+
+### End-of-Life Check (endoflife.date)
+
+Renovate and Dependabot move package versions; nothing tells a team that the Python, Node.js, Go or PostgreSQL line under them stopped receiving security fixes. This check compares each detected runtime with its [endoflife.date](https://endoflife.date) cycle (SecOps plan Step 3 Standard; a production runtime past end of life is a High finding under Step 25).
+
+```yaml
+# .github/workflows/eol.yml
+on:
+  schedule:
+    - cron: '0 7 1 1,4,7,10 *'  # quarterly
+  workflow_dispatch:
+
+jobs:
+  eol:
+    permissions:
+      contents: read
+      issues: write  # private repos only; drop with open-issues: false
+    uses: sparkgeo/github-actions/.github/workflows/eol-check.yml@<SHA>
+    with:
+      production: true           # false makes an end-of-life runtime Medium
+      products: django:4.2       # optional; frameworks are not detected
+      actions-ref: <SHA>         # same SHA as above
+```
+
+| Source | Read as |
+|---|---|
+| `.python-version` | `python` |
+| `pyproject.toml` `requires-python` | `python`, lowest allowed version (`<3.13,>=3.10` is 3.10) |
+| `.nvmrc`, `package.json` `engines.node` | `nodejs`; for a range, the lowest allowed version (aliases such as `lts/iron` are skipped) |
+| `go.mod` `go` | `go` |
+| Dockerfile `FROM` | `python`, `node`, `golang`, `postgres`, `redis`, `nginx`, `alpine`, `ubuntu`, `debian`, `ruby`, `php`, `mysql`, `mariadb`, `mongo`, `eclipse-temurin`, `rabbitmq`, `elasticsearch` images with a numeric tag |
+| `.tool-versions` | each tool, by its endoflife.date name (`golang`, `node`, `postgres`, `mongo` and `java` are mapped to `go`, `nodejs`, `postgresql`, `mongodb` and `eclipse-temurin`) |
+
+A version past its cycle's end-of-life date is an error annotation and one issue per product cycle, titled `End of life: <product> <cycle>`; later runs update that issue (body and `sla:` label) instead of opening another. Issues are opened only in a private repo ([findings labels](docs/findings-labels.md)); in a public repo the finding stays in the annotations and the job summary. A version within `warn-days` is a warning annotation only. The job does not fail; the issue carries the finding to its SLA. Each request is tried three times and each response is cached; when the API (in beta) is still unreachable the cached response is used, and with nothing cached the version is reported `unknown` (the summary's Response column and `unknown-count` show it). GitHub evicts a cache unused for 7 days, so a quarterly run seldom has one. A malformed `pyproject.toml` or `package.json` is a warning and is skipped. `products` entries replace detection for the product they name. `tests/eol-check/run.sh` checks detection, classification and its date boundaries, malformed manifests, the cache fallback and the issue upsert (severity change, closed issues, public repos) against recorded responses and a fake `gh`.
+
+### Malicious Package Check (GuardDog)
+
+`osv-scanner` and the reputation check only know a package someone has already reported (OSV `MAL-*`). GuardDog reads the package itself: install hooks that download and run code, obfuscated payloads, reads of environment variables sent to the network, typosquats of popular names, and maintainer email domains that have expired. It catches the package published an hour ago that no feed lists yet (SecOps plan Step 3 Standard).
+
+```yaml
+# .github/workflows/malicious-packages.yml
+on:
+  pull_request:
+    paths:
+      - '**/requirements*.txt'
+      - '**/poetry.lock'
+      - '**/uv.lock'
+      - '**/package-lock.json'
+      - '**/pnpm-lock.yaml'
+      - '**/yarn.lock'
+      - '**/go.mod'
+      - '.guarddog-allowlist.yml'
+  schedule:
+    - cron: '0 6 * * 1'  # weekly full scan
+
+jobs:
+  guarddog:
+    permissions:
+      contents: read
+      security-events: write  # drop when sarif-upload: false
+    uses: sparkgeo/github-actions/.github/workflows/malicious-package-check.yml@<SHA>
+    with:
+      fail-on-severity: high          # critical | high | medium | low | none (high = GuardDog high_risk)
+      actions-ref: <SHA>     # same SHA as above
+```
+
+On a pull request only the `name@version` pairs added or changed against the base are verified; a scheduled or manual run verifies every pinned package. GuardDog downloads each package from its registry and gives it a label: `no_risks_detected`, `low`, `suspicious` or `high_risk`. A package at or above `fail-on-severity` gets an inline `::error` on its lockfile line and fails the job. So does a package GuardDog could not analyse (a download or analysis error), unless `fail-on-severity` is `none` or a reviewer allowlists the rule `unanalysed` for it. So does a listed pin GuardDog returns no result for (a failed registry lookup, a version that is not published). Lockfile entries no public registry serves (workspace members, git, file and tarball sources, private indexes, a go.mod `replace` to a local directory) are skipped with a notice and counted in `skipped-count`; a go.mod `replace` to another module verifies that module. A `requirements*.txt` line with no `==` pin, or a lockfile that yields no pins (an unsupported format), gets a warning: nothing in it was verified. The GuardDog lock holds wheels for Python 3.12 on x86_64 Linux only. Call the workflow from `pull_request`: it refuses `pull_request_target`, which checks out the base branch.
+
+A blocking package is cleared only by a person. They add one entry per rule shown in the job summary to `.guarddog-allowlist.yml` in the same PR. The gate reads the file from the PR head, so until CODEOWNERS protects it (#84) a reviewer must check any allowlist change in the PR itself: every exception the PR adds gets a warning on its line and is listed in the job summary. Every field except `reason` is required. The file is parsed only when the gate runs (a lockfile changed or `vsix-paths` is set); an entry with a missing field then fails the job.
+
+```yaml
+# .guarddog-allowlist.yml
+exceptions:
+  - package: some-lib@2.4.1            # exact name@version; a new version needs a new review
+    rule: threat-process-spawn-silent  # GuardDog rule from the job summary
+    reviewer: "@alice"
+    date: 2026-10-15
+    reason: spawns its own bundled helper; source read, no network
+    # ecosystem: npm                   # optional: pypi, npm, go or vsix; without it the entry matches any registry
+```
+
+An allowlisted package is still reported, as a suppressed result in the Security tab. `.vsix` files (the IDE extension allowlist, Step 33) are scanned by setting `vsix-paths`; their allowlist key is `publisher.name@version+sha256.<first 16 hex of the file>` from the extension manifest (the file path in place of `publisher.name@version` when it has none), shown in the job summary, so a rebuilt file needs a new review. `pnpm-lock.yaml` v5 and Bun lockfiles are not read; `package-lock.json` v1 to v3 are. `tests/guarddog/fixtures` holds a PyPI package whose `setup.py` downloads and runs code on install and an npm package whose `postinstall` does the same; `tests/guarddog/run.sh` checks the gate against GuardDog's scans of them and synthetic results, `tests/guarddog/packages.sh` checks the lockfile listing offline, and the `guarddog` CI job runs the composite on a clean lockfile and on a fixture extension that must block.
 
 ### K8s Scan (trivy on Helm / Kustomize)
 
