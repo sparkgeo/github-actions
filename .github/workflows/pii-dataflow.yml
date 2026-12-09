@@ -1,0 +1,218 @@
+name: PII Data Flow
+
+# Reusable PR workflow (issue #99, plan Step 23 Standard): privado maps where
+# personal data enters, is stored and logged, and leaves the application; the
+# PR gets one updating comment with what the PR adds relative to the
+# default branch's baseline (the privado-baseline artefact from the last push
+# to the default branch), and the full report is uploaded. fail-on-new-sinks
+# turns a new third-party sink, destination or data-element flow into a
+# failure; a failed scan always fails the job. The map feeds
+# the RoPA (#119) and the retention table (#120).
+#
+# Caller permissions: contents: read, actions: read (baseline download),
+# pull-requests: write (the comment).
+# Deliberately does NOT use step-security/harden-runner: this workflow runs in
+# the caller's context and may be consumed by private repos where third-party
+# CI telemetry is not acceptable. Egress: github.com and public.ecr.aws (the
+# image); the scan itself is offline and nothing is uploaded to privado.ai.
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: 'Directory to scan'
+        default: '.'
+        type: string
+      fail-on-new-sinks:
+        description: 'Fail when the PR introduces a new third-party data sink not in the baseline'
+        default: false
+        type: boolean
+      extra-args:
+        description: 'Additional privado-core scan flags'
+        default: ''
+        type: string
+      comment:
+        description: 'Post or update the PR comment (skipped on fork and Dependabot PRs, whose token is read-only)'
+        default: true
+        type: boolean
+      name:
+        description: >-
+          Suffix for the artefact names and the PR comment marker, for a repo
+          that calls this workflow once per service (for example api, web).
+          Each call then keeps its own baseline and comment.
+        default: ''
+        type: string
+      runs-on:
+        description: >-
+          Runner label. Default: Blacksmith x64. Use ubuntu-latest in repos
+          without the Blacksmith GitHub App (otherwise the job waits for a
+          runner until GitHub cancels it).
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      timeout-minutes:
+        description: 'Job timeout in minutes (the image pull alone takes two to four)'
+        default: 30
+        type: number
+      actions-ref:
+        description: >-
+          Ref or commit SHA of sparkgeo/github-actions to load the composite
+          from. Pin this to the SAME SHA you pinned pii-dataflow.yml to, so
+          the whole workflow is immutable; the default main floats (#282) and
+          the job warns when this is not a commit SHA.
+        default: 'main'
+        type: string
+    outputs:
+      new-third-party-count:
+        description: 'Distinct new third-party items: new sinks, new destinations on existing sinks, and data elements newly reaching a third-party sink'
+        value: ${{ jobs.dataflow.outputs.new-third-party-count }}
+
+# No permissions block: a reusable workflow inherits the caller job's granted
+# permissions.
+jobs:
+  dataflow:
+    name: PII data flow
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    # One run per PR (or ref) and name: a newer push cancels the older scan, so
+    # an older run cannot overwrite the comment after a newer one.
+    concurrency:
+      group: pii-dataflow-${{ github.event.pull_request.number || github.ref }}-${{ inputs.name }}
+      cancel-in-progress: true
+    outputs:
+      new-third-party-count: ${{ steps.scan.outputs.new-third-party-count }}
+    env:
+      SUFFIX: ${{ inputs.name != '' && format('-{0}', inputs.name) || '' }}
+    steps:
+      - name: Check the name input
+        env:
+          NAME: ${{ inputs.name }}
+        run: |
+          [[ -z "${NAME}" || "${NAME}" =~ ^[A-Za-z0-9._-]{1,40}$ ]] || { echo "::error title=pii-dataflow::name must be 1-40 letters, digits, dot, dash or underscore"; exit 1; }
+
+      - name: Checkout repository under test
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+          dissociate: true  # the composite checkout below shares the Blacksmith git mirror
+
+      # Load the composite action at the caller's actions-ref into a fixed path,
+      # then invoke it locally. Immutable only when actions-ref is a commit SHA
+      # (the Outcome step warns otherwise). Sparse, so this repo's fixtures do
+      # not join the scan.
+      - name: Checkout privado composite action
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: .github/actions/privado
+          persist-credentials: false
+
+      # The baseline is a privado-baseline artefact from a run in this repo (not
+      # a fork) on the default branch: the one built at the PR's base commit if
+      # it exists, else the newest. A PR without one is reported in full, not
+      # diffed, with a warning. A failed lookup is the same as no baseline.
+      - name: Fetch the default-branch baseline
+        id: baseline
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -uo pipefail
+          # shellcheck disable=SC2016  # $b and $s are jq variables
+          ID="$(gh api --paginate "repos/${GH_REPO}/actions/artifacts?name=privado-baseline${SUFFIX}&per_page=100" --jq '.artifacts[]' \
+            | jq -rs --arg b "${DEFAULT_BRANCH}" --arg s "${BASE_SHA}" '
+                [.[] | select(.expired == false and .workflow_run.head_branch == $b
+                              and .workflow_run.head_repository_id == .workflow_run.repository_id)]
+                | (map(select(.workflow_run.head_sha == $s)) | sort_by(.created_at) | last) // (sort_by(.created_at) | last)
+                | .id // empty')"
+          if [ -n "${ID}" ] \
+            && gh api "repos/${GH_REPO}/actions/artifacts/${ID}/zip" > "${RUNNER_TEMP}/baseline.zip" \
+            && mkdir -p "${RUNNER_TEMP}/baseline" && unzip -qo "${RUNNER_TEMP}/baseline.zip" -d "${RUNNER_TEMP}/baseline" \
+            && [ -s "${RUNNER_TEMP}/baseline/privado.json" ]; then
+            echo "path=${RUNNER_TEMP}/baseline/privado.json" >> "${GITHUB_OUTPUT}"
+            echo "baseline: artefact ${ID}"
+          else
+            echo "path=" >> "${GITHUB_OUTPUT}"
+            echo "::warning title=pii-dataflow::no usable privado-baseline${SUFFIX} artefact from ${DEFAULT_BRANCH} (first run, expired after 90 days, or no actions: read); this PR is reported in full and the new-sink gate does not run"
+          fi
+
+      - id: scan
+        continue-on-error: true
+        uses: ./.sparkgeo-github-actions/.github/actions/privado
+        with:
+          working-directory: ${{ inputs.working-directory }}
+          baseline: ${{ steps.baseline.outputs.path }}
+          fail-on-new-sinks: ${{ inputs.fail-on-new-sinks }}
+          extra-args: ${{ inputs.extra-args }}
+          comment-path: ${{ runner.temp }}/pii-dataflow-comment.md
+
+      - name: Upload report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: privado-report${{ env.SUFFIX }}
+          path: |
+            ${{ steps.scan.outputs.report-dir }}/privado.json
+            ${{ steps.scan.outputs.report-dir }}/report.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+      # The next PR diffs against this; one artefact per push to the default branch.
+      - name: Upload baseline
+        if: ${{ github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: privado-baseline${{ env.SUFFIX }}
+          path: ${{ steps.scan.outputs.report-dir }}/privado.json
+          if-no-files-found: error  # a missing baseline turns the next PR's gate off
+          retention-days: 90  # long enough for a quiet repo; only the newest is read
+
+      - name: Post or update the PR comment
+        # Fork and Dependabot PRs get a read-only token: skip, as the sibling workflows do.
+        if: ${{ always() && inputs.comment && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BODY_FILE: ${{ runner.temp }}/pii-dataflow-comment.md
+        run: |
+          set -euo pipefail
+          [ -s "${BODY_FILE}" ] || exit 0
+          # report.py writes the marker as the first line; add the name so each
+          # call keeps its own comment.
+          MARKER="$(head -n 1 "${BODY_FILE}" | sed "s/ -->\$/${SUFFIX} -->/")"
+          sed -i "1s|.*|${MARKER}|" "${BODY_FILE}"
+          # Only a comment this job's token wrote (github-actions[bot]) is ours to edit.
+          # shellcheck disable=SC2016  # $m is a jq variable
+          ID="$(gh api --paginate "repos/${GH_REPO}/issues/${PR}/comments?per_page=100" \
+            | jq -r --arg m "${MARKER}" '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith($m))) | .id' | head -n 1)"
+          if [ -n "${ID}" ]; then
+            gh api -X PATCH "repos/${GH_REPO}/issues/comments/${ID}" -F body=@"${BODY_FILE}" > /dev/null \
+              || echo "::warning title=pii-dataflow::could not update the PR comment (needs pull-requests: write)"
+          else
+            gh pr comment "${PR}" --body-file "${BODY_FILE}" \
+              || echo "::warning title=pii-dataflow::could not post the PR comment (needs pull-requests: write)"
+          fi
+
+      - name: Outcome
+        if: ${{ always() }}
+        env:
+          OUTCOME: ${{ steps.scan.outcome }}
+          NEW: ${{ steps.scan.outputs.new-third-party-count }}
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          if ! [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning title=pii-dataflow::actions-ref ${ACTIONS_REF} is not a commit SHA, so the scan code can change under this pin; set it to the SHA pii-dataflow.yml is pinned to"
+          fi
+          if [ "${OUTCOME}" = "failure" ]; then
+            if [ -n "${NEW}" ] && [ "${NEW}" != "0" ]; then
+              echo "::error title=pii-dataflow::${NEW} new third-party data flow(s) not in the baseline; see the summary"
+            else
+              echo "::error title=pii-dataflow::the scan or report failed before the gate ran; see the scan step log"
+            fi
+            exit 1
+          fi
