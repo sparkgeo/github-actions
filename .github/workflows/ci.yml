@@ -3680,6 +3680,15 @@ jobs:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
+          fetch-depth: 0  # the changed-scope run below needs the PR merge base
+
+      # The consumer default (scope: changed): on a PR, only the files this PR
+      # adds or changes, through the composite's own base...head file list.
+      - id: changed
+        uses: ./.github/actions/presidio
+        with:
+          entities: CREDIT_CARD,US_SSN,CA_SIN,IBAN_CODE
+          sarif-path: ${{ runner.temp }}/pii-changed.sarif
 
       - id: self
         uses: ./.github/actions/presidio

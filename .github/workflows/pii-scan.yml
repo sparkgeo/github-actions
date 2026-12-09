@@ -38,12 +38,22 @@ on:
         description: 'Allowlist file in the repository'
         default: '.pii-allowlist.yml'
         type: string
+      recognizers-path:
+        description: >-
+          Custom recognizers YAML in the calling repository (for example a copy
+          of policies/pii/recognizers.yml with a client identifier); empty uses
+          the bundled file.
+        default: ''
+        type: string
       scope:
         description: 'changed (PR diff) or all'
         default: 'changed'
         type: string
       sarif-upload:
-        description: 'Upload SARIF to the Security tab (needs security-events: write)'
+        description: >-
+          Upload SARIF to the Security tab. Needs security-events: write on the
+          calling job; without it (or on a fork PR) the upload warns and the
+          gate still decides on the findings alone.
         default: true
         type: boolean
       runs-on:
@@ -57,7 +67,8 @@ on:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the composite
           and the recognizers from. Pin this to the SAME SHA you pinned
-          pii-scan.yml to, so the whole workflow is immutable.
+          pii-scan.yml to, so the whole workflow is immutable; the default
+          main floats (#282) and the job warns when this is not a commit SHA.
         default: 'main'
         type: string
     outputs:
@@ -103,12 +114,22 @@ jobs:
           score-threshold: ${{ inputs.score-threshold }}
           model: ${{ inputs.model }}
           allowlist-path: ${{ inputs.allowlist-path }}
+          recognizers-path: ${{ inputs.recognizers-path }}
           scope: ${{ inputs.scope }}
           sarif-path: ${{ runner.temp }}/pii-scan.sarif
 
+      - name: SARIF written?
+        id: sarif
+        if: ${{ always() }}
+        env:
+          SARIF: ${{ runner.temp }}/pii-scan.sarif
+        run: |
+          if [ -f "${SARIF}" ]; then echo "exists=true" >> "${GITHUB_OUTPUT}"; fi
+
       - name: Upload SARIF
-        if: ${{ inputs.sarif-upload && always() }}
-        uses: github/codeql-action/upload-sarif@9e0d7b8d25671d64c341c19c0152d693099fb5ba  # v4.35.5
+        if: ${{ always() && inputs.sarif-upload && steps.sarif.outputs.exists == 'true' }}
+        continue-on-error: true  # reporting only; the Outcome step is the gate
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: ${{ runner.temp }}/pii-scan.sarif
           category: pii-scan
@@ -118,5 +139,15 @@ jobs:
         env:
           OUTCOME: ${{ steps.scan.outcome }}
           BLOCKING: ${{ steps.scan.outputs.blocking-count }}
+          ACTIONS_REF: ${{ inputs.actions-ref }}
         run: |
-          [ "${OUTCOME}" != "failure" ] || { echo "::error title=pii::${BLOCKING:-?} blocking finding(s); see the summary and the Security tab"; exit 1; }
+          if ! [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning title=pii::actions-ref ${ACTIONS_REF} is not a commit SHA, so the scan code can change under this pin; set it to the SHA pii-scan.yml is pinned to"
+          fi
+          if [ "${OUTCOME}" != "failure" ]; then exit 0; fi
+          if [ "${BLOCKING:-0}" -gt 0 ] 2>/dev/null; then
+            echo "::error title=pii::${BLOCKING} blocking finding(s); see the summary and the Security tab"
+          else
+            echo "::error title=pii::the PII scan did not complete (install, file list or analysis error); see the PII scan step log"
+          fi
+          exit 1

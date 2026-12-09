@@ -11,7 +11,9 @@ regexes:
   - pattern: '@example\.(com|org|net)$'
     reason: reserved example domains in README snippets
 paths:
-  - glob: tests/**
-    reason: synthetic fixtures for this repository's own scanners (PII scan, gitleaks PII rules, inventory)
+  - glob: tests/pii-scan/fixtures/**
+    reason: synthetic fixtures of the PII scan itself (test cards, registry IBANs, SSA advertising SSN)
+  - glob: tests/gitleaks-pii/fixtures/**
+    reason: published test numbers and near misses for the gitleaks PII rules (#98)
   - glob: docs/examples/**
     reason: documented placeholders for consumers to copy

@@ -9,11 +9,15 @@ recognizers:
     supported_language: "en"
     patterns:
       - name: "sin 3-3-3"
+        # 0.7: blocks at the default threshold with no context word (a CSV row
+        # under a "sin" header has none); scan.py drops Luhn failures.
         regex: '\b[1-79]\d{2}[ -]\d{3}[ -]\d{3}\b'
-        score: 0.5
+        score: 0.7
+      # 0.4 stays under the default 0.7 threshold on its own; a context word
+      # (+0.35) lifts it to 0.75, so "SIN: 130529470" is reported.
       - name: "sin compact"
         regex: '\b[1-79]\d{8}\b'
-        score: 0.2
+        score: 0.4
     context:
       - sin
       - social insurance
@@ -26,7 +30,7 @@ recognizers:
     patterns:
       - name: "postal code"
         regex: '\b[ABCEGHJ-NPRSTVXY]\d[ABCEGHJ-NPRSTV-Z][ -]?\d[ABCEGHJ-NPRSTV-Z]\d\b'
-        score: 0.3
+        score: 0.4  # + context 0.35 = 0.75, over the 0.7 default
     context:
       - postal
       - address
