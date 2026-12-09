@@ -130,6 +130,10 @@ jq '.Resources.Daily5E6F7G.Properties.BackupPlan.BackupPlanRule[0].Lifecycle.Del
 run cdkbak --retention "${FIX}/cdk/retention.yml" --template "${TMP}/bak.template.json" --region ca-central-1
 [ "$(jq '[.findings[] | select(.resource == "Daily5E6F7G")] | length' "${TMP}/cdkbak.json")" = "1" ] || fail "one SPK_RET_6 per CDK backup rule: $(jq -c .findings "${TMP}/cdkbak.json")"
 
+echo "== plan and template together are refused"
+run both --retention "${FIX}/retention.yml" --plan-json "${FIX}/tofu/plan-pass.json" --template "${FIX}/cdk/Prod.template.json"
+{ [ "${rc}" -eq 1 ] && grep -q 'not both' "${TMP}/both.log"; } || fail "plan and template"
+
 echo "== missing retention.yml"
 run nofile --retention "${TMP}/nope.yml" --plan-json "${FIX}/tofu/plan-pass.json"
 { [ "${rc}" -eq 1 ] && grep -q 'does not exist; copy docs/examples/retention.yml' "${TMP}/nofile.log"; } || fail "missing file"

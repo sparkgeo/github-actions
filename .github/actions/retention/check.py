@@ -412,6 +412,9 @@ def main():
     grace = days(defaults.get("backup_expiry_grace", "0d")) or 0
 
     region = args.region
+    if args.plan_json and args.template:
+        print("::error title=retention::give --plan-json or --template, not both")
+        return 1
     if args.plan_json:
         with open(args.plan_json, encoding="utf-8") as fh:
             model = Model.from_plan(json.load(fh), region)

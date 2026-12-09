@@ -36,6 +36,10 @@ Not covered and tracked per project: application-level deletion jobs for rows in
 
 Backups keep data past the record's retention; that is expected, and bounded. The position: a backup, and each copy of it, may outlive the longest numeric retention in the table by at most `defaults.backup_expiry_grace` (35 days here: one monthly cycle plus a week of restore window). The bound is global, not per backup selection: one plan usually backs up several stores. Set the grace per repository in `retention.yml`; `SPK_RET_6` enforces it against every backup rule and copy. `SPK_DR_4` (#93) requires that every rule sets `delete_after` and copies to another vault; it does not set a minimum. A legal hold is a per-store `until-legal-hold` entry with the reason: then there is no upper bound, `SPK_RET_6` reports that the bound was not checked, and only "never expires" still fails.
 
+## Why a script, not checkov
+
+Issue #120 proposed checkov policies under `policies/privacy/`. Every check here compares the plan with an external table (`retention.yml`) and follows references between resources (bucket to lifecycle, versioning and replication; backup rule to vault), which checkov's per-resource and graph checks cannot read. So it is one script, like `SPK_AI_1` (`checkov/ai-logging.py`). `SPK_RET_6` is an addition to the issue: backups are the usual place data outlives its retention.
+
 ## Levels
 
 | Finding | `none` | `mismatch` (default) | `all` |

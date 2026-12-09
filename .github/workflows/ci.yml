@@ -4031,6 +4031,16 @@ jobs:
           fail-on: all
           output-path: ${{ runner.temp }}/retention-cdk.json
 
+      # The failing plan through the composite: fail-on and the exit code
+      # must reach the caller.
+      - id: bad
+        continue-on-error: true
+        uses: ./.github/actions/retention
+        with:
+          retention-path: tests/retention-check/fixtures/retention.yml
+          plan-json: tests/retention-check/fixtures/tofu/plan-fail.json
+          output-path: ${{ runner.temp }}/retention-bad.json
+
       - name: Fixtures
         env:
           RETENTION_PYTHON: ${{ runner.temp }}/retention-env/bin/python
@@ -4041,8 +4051,10 @@ jobs:
           TOFU: ${{ steps.tofu.outputs.finding-count }}
           CDK: ${{ steps.cdk.outputs.finding-count }}
           STORES: ${{ steps.tofu.outputs.store-count }}
+          BAD: ${{ steps.bad.outcome }}/${{ steps.bad.outputs.error-count }}
         run: |
           { [ "${TOFU}" = "0" ] && [ "${CDK}" = "0" ] && [ "${STORES}" = "5" ]; } || { echo "::error title=retention::expected clean fixtures with 5 stores; got tofu=${TOFU} cdk=${CDK} stores=${STORES}"; exit 1; }
+          [ "${BAD}" = "failure/7" ] || { echo "::error title=retention::expected the failing plan to fail the composite with 7 errors, got ${BAD}"; exit 1; }
 
   # The plan as a caller's plan job hands it over: an artifact of this run.
   retention-plan:

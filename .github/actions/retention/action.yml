@@ -89,7 +89,9 @@ runs:
       run: |
         set -euo pipefail
         ARGS=(--retention "${RETENTION}" --fail-on "${FAIL_ON}" --output "${OUTPUT}")
-        if [ -n "${PLAN}" ]; then
+        if [ -n "${PLAN}" ] && [ -n "${TEMPLATE}" ]; then
+          echo "::error title=retention::give plan-json or template, not both"; exit 1
+        elif [ -n "${PLAN}" ]; then
           ARGS+=(--plan-json "${PLAN}")
         elif [ -n "${TEMPLATE}" ]; then
           ARGS+=(--template "${TEMPLATE}")
