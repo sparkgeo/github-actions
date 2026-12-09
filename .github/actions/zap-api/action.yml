@@ -10,8 +10,11 @@ description: |
 
   Runs the same digest-pinned ZAP image as zap-baseline (#65) with
   --network host, and reuses its gate: alerts are annotated and fail at or
-  above fail-on, and a ZAP rules file can IGNORE, downgrade or FAIL single
-  rules. auth-header ("Header-Name: value") reaches ZAP through environment
+  above fail-on-severity (docs/gate-policy.md), and a ZAP rules file can
+  IGNORE, downgrade (PASS/INFO/WARN), FAIL or scope (OUTOFSCOPE) single rules.
+  Only alerts on URLs under target-url count: zap-api-scan.py writes the whole
+  ZAP session to its JSON report, which can include a remote definition's
+  host. auth-header ("Header-Name: value") reaches ZAP through environment
   variables, never the command line, and is sent only to the target's host.
 
   Required permissions on the calling job: contents: read.
@@ -25,11 +28,11 @@ inputs:
   spec-format:
     description: "openapi, soap, or graphql."
     default: "openapi"
-  fail-on:
-    description: "Lowest ZAP risk that fails the job: high, medium, low, or none."
+  fail-on-severity:
+    description: "docs/gate-policy.md level that fails the job: critical, high, medium, low or none. ZAP High is high (critical blocks on High too), Medium medium, Low low."
     default: "high"
   rules-file:
-    description: "Path to a ZAP rules file (<plugin id>\\t<IGNORE|INFO|WARN|FAIL>\\t(name)) in the repository."
+    description: "Path to a ZAP rules file (<plugin id>\\t<PASS|IGNORE|INFO|WARN|FAIL|OUTOFSCOPE>\\t<text>) in the repository."
     default: ""
   auth-header:
     description: "Optional 'Header-Name: value' sent with every request to the target; pass a secret, never a literal."
@@ -50,6 +53,12 @@ outputs:
   medium-count:
     description: "Medium-risk alerts."
     value: ${{ steps.gate.outputs.medium-count }}
+  low-count:
+    description: "Low-risk alerts."
+    value: ${{ steps.gate.outputs.low-count }}
+  info-count:
+    description: "Informational alerts."
+    value: ${{ steps.gate.outputs.info-count }}
   blocking-count:
     description: "Alerts that fail the job."
     value: ${{ steps.gate.outputs.blocking-count }}
@@ -74,7 +83,8 @@ runs:
         set -euo pipefail
         case "${TARGET}" in http://*|https://*) ;; *) echo "::error title=zap-api::target-url must start with http:// or https://"; exit 1 ;; esac
         mkdir -p "${OUT}"
-        # The image runs as the zap user, not the runner's; it must be able to write the reports.
+        # The image runs as the zap user (uid 1000), not the runner's; it must be able to write the reports.
+        # The directory holds only this run's reports.
         chmod 777 "${OUT}"
         # A repository path is copied into the mounted directory; a URL is passed through.
         spec_ref() {
@@ -98,6 +108,8 @@ runs:
         [ "${SAFE}" != "true" ] || args+=(-S)
         if [ -n "${RULES}" ]; then
           [ -f "${RULES}" ] || { echo "::error title=zap-api::rules-file not found: ${RULES}"; exit 1; }
+          # ZAP exits 3 on a malformed rules file, which reads like an unreachable target: check it first.
+          python3 -I "${GITHUB_ACTION_PATH}/../zap-baseline/gate.py" --rules "${RULES}"
           cp "${RULES}" "${OUT}/rules.tsv"; args+=(-c rules.tsv)
         fi
         envs=()
@@ -105,14 +117,15 @@ runs:
           case "${AUTH}" in *:*) ;; *) echo "::error title=zap-api::auth-header must look like 'Header-Name: value'"; exit 1 ;; esac
           # Passed by name (-e VAR), so the value never appears in the process list.
           ZAP_AUTH_HEADER="${AUTH%%:*}"
-          ZAP_AUTH_HEADER_VALUE="$(echo "${AUTH#*:}" | sed 's/^ *//')"
+          ZAP_AUTH_HEADER_VALUE="${AUTH#*:}"; ZAP_AUTH_HEADER_VALUE="${ZAP_AUTH_HEADER_VALUE#"${ZAP_AUTH_HEADER_VALUE%%[! ]*}"}"
           ZAP_AUTH_HEADER_SITE="$(echo "${TARGET}" | sed -E 's#^https?://([^/:]+).*#\1#')"
           export ZAP_AUTH_HEADER ZAP_AUTH_HEADER_VALUE ZAP_AUTH_HEADER_SITE
           echo "::add-mask::${ZAP_AUTH_HEADER_VALUE}"
           envs=(-e ZAP_AUTH_HEADER -e ZAP_AUTH_HEADER_VALUE -e ZAP_AUTH_HEADER_SITE)
         fi
         status=0
-        docker run --rm --network host "${envs[@]}" -v "$(realpath "${OUT}"):/zap/wrk:rw" "${IMAGE}" zap-api-scan.py "${args[@]}" \
+        # Host network so localhost targets work; no added privileges for the scanner.
+        docker run --rm --network host --cap-drop ALL --security-opt no-new-privileges "${envs[@]}" -v "$(realpath "${OUT}"):/zap/wrk:rw" "${IMAGE}" zap-api-scan.py "${args[@]}" \
           > "${OUT}/zap-output.txt" 2>&1 || status=$?
         # 0 pass, 1 a FAIL rule matched, 2 warnings (not with -I); anything else is a ZAP error.
         if [ "${status}" -gt 2 ] || [ ! -s "${OUT}/zap.json" ]; then
@@ -126,11 +139,13 @@ runs:
       id: gate
       shell: bash
       env:
+        TARGET: ${{ inputs.target-url }}
         OUT: ${{ inputs.report-dir }}
         RULES: ${{ inputs.rules-file }}
-        FAIL_ON: ${{ inputs.fail-on }}
+        FAIL_ON: ${{ inputs.fail-on-severity }}
       run: |
         set -euo pipefail
-        # Same report format and rules semantics as the baseline scan (#65).
-        python3 -I "${GITHUB_ACTION_PATH}/../zap-baseline/gate.py" --report "${OUT}/zap.json" --fail-on "${FAIL_ON}" \
-          --rules "${RULES}" --title "ZAP API scan" >> "${GITHUB_OUTPUT}"
+        # Same report format and rules semantics as the baseline scan (#65); --target keeps
+        # only the target's alerts, as zap-api-scan.py's own summary does.
+        python3 -I "${GITHUB_ACTION_PATH}/../zap-baseline/gate.py" --report "${OUT}/zap.json" --fail-on-severity "${FAIL_ON}" \
+          --rules "${RULES}" --target "${TARGET}" --title "ZAP API scan" >> "${GITHUB_OUTPUT}"

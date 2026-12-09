@@ -82,4 +82,11 @@ echo 'not json' > "${WORK}/broken.json"
 status=0; python3 -I "${GATE}" --report "${WORK}/broken.json" > /dev/null 2> "${WORK}/err" || status=$?
 check "an unreadable report fails with an error, not a traceback" "$(grep -c 'cannot read the ZAP report' "${WORK}/err")/$(grep -c Traceback "${WORK}/err")/${status}" "1/0/1"
 
+gate --fail-on-severity low --target http://127.0.0.1:8080/about.html
+check "--target counts only URLs under the target" "$(grep -c 'X-Content-Type-Options Header Missing (Low, plugin 10021) on 1 URL' "${WORK}/err")/$(count medium)" "1/2"
+gate --fail-on-severity low --target http://other.example/
+check "--target on another host drops every alert with URLs" "$(count medium)/$(count low)/$(count blocking)" "0/0/0"
+python3 -I "${GATE}" --report "${FIX}/zap-report.json" --title 'ZAP API scan' > /dev/null 2> "${WORK}/err" || true
+check "--title names the annotations" "$(grep -c '^::warning title=ZAP API scan::' "${WORK}/err")" "$(grep -c '^::warning' "${WORK}/err")"
+
 exit "${fail}"

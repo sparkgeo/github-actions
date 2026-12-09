@@ -14,6 +14,9 @@ least three tab-separated fields per line, `<plugin id>\\t<level>\\t<text>`.
 - OUTOFSCOPE drops the alert's URLs that match the regex in the third field,
   for a comma-separated list of plugin ids or `*`; an alert with no URL left
   is dropped. ZAP applies these to its own summary but not to the JSON report.
+With --target, only URLs that start with the target count, as in ZAP's own
+summary (zap_get_alerts with baseurl=target): zap-api-scan.py writes the whole
+session to the JSON report, including hosts such as a remote definition's.
 Prints high-count, medium-count, low-count, info-count and blocking-count
 for GITHUB_OUTPUT; exits 1 when something blocks.
 """
@@ -76,6 +79,7 @@ def main():
     ap.add_argument("--report", help="ZAP JSON report; omit to only check the rules file")
     ap.add_argument("--fail-on-severity", default="high", choices=sorted(THRESHOLD))
     ap.add_argument("--rules", default="")
+    ap.add_argument("--target", default="", help="count only URLs that start with this base URL")
     ap.add_argument("--title", default="ZAP baseline", help="annotation and summary title (zap-api passes 'ZAP API scan')")
     args = ap.parse_args()
 
@@ -96,7 +100,8 @@ def main():
             if rule == "IGNORE":
                 continue
             instances = alert.get("instances", [])
-            uris = [i.get("uri", "") for i in instances if in_scope(plugin, i.get("uri", ""), scope)]
+            uris = [i.get("uri", "") for i in instances if in_scope(plugin, i.get("uri", ""), scope)
+                    and i.get("uri", "").startswith(args.target)]
             if instances and not uris:
                 continue
             risk = int(alert.get("riskcode", 0))
