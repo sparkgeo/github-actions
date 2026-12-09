@@ -1,0 +1,210 @@
+name: Supplier SBOM Intake
+
+# Reusable intake for software we install or ship from vendors (SecOps plan
+# Step 2 Standard; issue #233): validates the vendor's SBOM (SPDX converted
+# to CycloneDX) or builds one from the delivered binary with cve-bin-tool,
+# keeps it as a workflow artefact, and uploads it, with the vendor's
+# CycloneDX VEX, to Dependency-Track as project <supplier> <version> under
+# "Suppliers" when the DTRACK_URL variable and DTRACK_API_KEY secret are set.
+# Typical caller: workflow_dispatch in a vendor-intake repository where the
+# delivery is committed.
+#
+# Two jobs: intake (installs the tools and unpacks the delivery, no secret)
+# and upload (curl and jq on the stored artefact, the only job given
+# DTRACK_API_KEY), so code that runs during intake cannot reach the key.
+#
+# Deliberately does NOT use step-security/harden-runner: this workflow runs in
+# the caller's context and may be consumed by private repos where third-party
+# CI telemetry is not acceptable. The hosts it reaches: github.com (syft),
+# pypi.org and files.pythonhosted.org (cyclonedx-python-lib, cve-bin-tool),
+# and DTRACK_URL.
+
+on:
+  workflow_call:
+    inputs:
+      supplier:
+        description: 'Vendor name; becomes the Dependency-Track project name'
+        required: true
+        type: string
+      version:
+        description: 'Delivered version; becomes the Dependency-Track project version'
+        required: true
+        type: string
+      sbom-path:
+        description: 'Delivered SBOM (CycloneDX or SPDX JSON); empty generates one from artefact-path'
+        default: ''
+        type: string
+      artefact-path:
+        description: 'Delivered binary, archive or installer to scan when no SBOM arrived'
+        default: ''
+        type: string
+      vex-path:
+        description: 'Optional VEX from the vendor (CycloneDX VEX is uploaded)'
+        default: ''
+        type: string
+      vex-trust:
+        description: >-
+          review (default): a vendor not_affected, false_positive or resolved
+          claim is uploaded as in_triage with the claim in the detail, so a
+          person accepts it. accept: the vendor's states are uploaded as they are.
+        default: 'review'
+        type: string
+      dtrack-parent:
+        description: 'Dependency-Track parent project (no version) the supplier projects go under; create it once'
+        default: 'Suppliers'
+        type: string
+      runs-on:
+        description: 'Runner label; use ubuntu-latest in a repo without the Blacksmith app'
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      timeout-minutes:
+        description: 'Job timeout'
+        default: 30
+        type: number
+      actions-ref:
+        description: >-
+          Ref or commit SHA of sparkgeo/github-actions to load the
+          supplier-sbom composite from. Pin this to the SAME SHA you pinned
+          supplier-sbom.yml to, so the whole workflow is immutable.
+        default: 'main'
+        type: string
+    secrets:
+      DTRACK_API_KEY:
+        description: 'Dependency-Track API key (BOM_UPLOAD, PROJECT_CREATION_UPLOAD, VULNERABILITY_ANALYSIS for VEX)'
+        required: false
+    outputs:
+      component-count:
+        description: 'Components in the SBOM'
+        value: ${{ jobs.intake.outputs.component-count }}
+      unidentified-count:
+        description: 'Components without a version or a purl/CPE'
+        value: ${{ jobs.intake.outputs.unidentified-count }}
+      uploaded:
+        description: 'true when Dependency-Track accepted the SBOM, otherwise false'
+        value: ${{ jobs.upload.outputs.uploaded || 'false' }}
+
+# No permissions block: a reusable workflow inherits the caller job's granted
+# permissions. The caller grants `contents: read`.
+jobs:
+  intake:
+    name: Supplier SBOM
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    # One intake per supplier and version at a time; a second delivery of the same version queues.
+    concurrency:
+      group: supplier-sbom-${{ github.repository }}-${{ inputs.supplier }}-${{ inputs.version }}
+      cancel-in-progress: false
+    outputs:
+      component-count: ${{ steps.intake.outputs.component-count }}
+      unidentified-count: ${{ steps.intake.outputs.unidentified-count }}
+      artefact: ${{ steps.name.outputs.artefact }}
+    steps:
+      - name: Check actions-ref
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          if ! [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning title=supplier-sbom::actions-ref ${ACTIONS_REF} is not a commit SHA, so the intake code can change under this pin; set it to the SHA supplier-sbom.yml is pinned to"
+          fi
+
+      - name: Artefact name
+        id: name
+        env:
+          SUPPLIER: ${{ inputs.supplier }}
+          VERSION: ${{ inputs.version }}
+        # Characters upload-artifact refuses become '_'; the composite rejects them anyway.
+        run: echo "artefact=supplier-sbom-$(printf '%s-%s' "${SUPPLIER}" "${VERSION}" | tr -c 'A-Za-z0-9._+ -' '_')" >> "${GITHUB_OUTPUT}"
+
+      - name: Checkout repository under test
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+          dissociate: true  # the composite checkout below shares the Blacksmith git mirror
+
+      # Load the composite action at the caller's actions-ref into a fixed
+      # path, then invoke it locally. Immutable only when actions-ref is a
+      # commit SHA (the Check actions-ref step warns otherwise).
+      - name: Checkout supplier-sbom composite action
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: |
+            .github/actions/supplier-sbom
+          persist-credentials: false
+
+      - id: intake
+        uses: ./.sparkgeo-github-actions/.github/actions/supplier-sbom
+        with:
+          supplier: ${{ inputs.supplier }}
+          version: ${{ inputs.version }}
+          sbom-path: ${{ inputs.sbom-path }}
+          artefact-path: ${{ inputs.artefact-path }}
+          vex-path: ${{ inputs.vex-path }}
+          output-dir: ${{ runner.temp }}/supplier-sbom
+
+      # Kept even when a later step fails, so a rejected intake can be looked at.
+      - name: Upload SBOM artefact
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ${{ steps.name.outputs.artefact }}
+          path: ${{ runner.temp }}/supplier-sbom/
+          if-no-files-found: warn
+
+  upload:
+    name: Supplier SBOM upload
+    needs: intake
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 15
+    outputs:
+      uploaded: ${{ steps.upload.outputs.uploaded }}
+    steps:
+      - name: Check configuration
+        id: config
+        env:
+          DTRACK_URL: ${{ vars.DTRACK_URL }}
+          HAS_KEY: ${{ secrets.DTRACK_API_KEY != '' }}
+        run: |
+          if [ -n "${DTRACK_URL}" ] && [ "${HAS_KEY}" = "true" ]; then
+            echo "run=true" >> "${GITHUB_OUTPUT}"
+          elif [ -n "${DTRACK_URL}" ] || [ "${HAS_KEY}" = "true" ]; then
+            echo "::warning title=supplier-sbom::only one of the DTRACK_URL variable and the DTRACK_API_KEY secret is set, so nothing is uploaded to Dependency-Track"
+          fi
+
+      # Only upload.sh, at the caller's actions-ref: no tools installed, nothing unpacked.
+      - name: Checkout upload script
+        if: steps.config.outputs.run == 'true'
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: |
+            .github/actions/supplier-sbom/upload.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Download SBOM artefact
+        if: steps.config.outputs.run == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: ${{ needs.intake.outputs.artefact }}
+          path: ${{ runner.temp }}/supplier-sbom
+
+      - name: Upload to Dependency-Track
+        id: upload
+        if: steps.config.outputs.run == 'true'
+        env:
+          DTRACK_URL: ${{ vars.DTRACK_URL }}
+          DTRACK_API_KEY: ${{ secrets.DTRACK_API_KEY }}
+          SUPPLIER: ${{ inputs.supplier }}
+          VERSION: ${{ inputs.version }}
+          PARENT: ${{ inputs.dtrack-parent }}
+          VEX_NAME: ${{ inputs.vex-path }}
+          VEX_TRUST: ${{ inputs.vex-trust }}
+        run: |
+          set -euo pipefail
+          SBOM="${RUNNER_TEMP}/supplier-sbom/supplier.cdx.json" VEX="${VEX_NAME:+${RUNNER_TEMP}/supplier-sbom/$(basename "${VEX_NAME}")}" \
+            bash .sparkgeo-github-actions/.github/actions/supplier-sbom/upload.sh >> "${GITHUB_OUTPUT}"

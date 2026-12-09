@@ -4780,8 +4780,10 @@ jobs:
           # requirements.txt brings tqdm (MPL-2.0 AND MIT, via spaCy) into the
           # CI venv the same way. The guarddog composite's hash-locked
           # requirements.txt brings pygit2 (GPL-2.0 with the linking
-          # exception), a CI tool install with the same reasoning.
-          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:pypi/tqdm,pkg:pypi/pygit2,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6
+          # exception), a CI tool install with the same reasoning. The
+          # supplier-sbom composite's hash-locked requirements.txt brings fqdn
+          # (MPL-2.0, via jsonschema's format checks) the same way.
+          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:pypi/tqdm,pkg:pypi/pygit2,pkg:pypi/fqdn,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6
 
   # Unit and drift checks for the licence gate scripts (#69): the allowlist
   # resolution, the no-licence denial, and the doc and hook lists.
@@ -4818,7 +4820,7 @@ jobs:
       comment-summary-in-pr: never
       # Same exemptions as the dependency-review job above.
       allow-ghsas: GHSA-ppp9-7jff-5vj2, GHSA-69ch-w2m2-3vjp
-      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:pypi/tqdm,pkg:pypi/pygit2,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6
+      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:pypi/tqdm,pkg:pypi/pygit2,pkg:pypi/fqdn,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6
 
   # Verify Terramate and OpenTofu are installed correctly.
   # Terramate stack steps are no-ops in this repo (no stacks defined).
@@ -5160,3 +5162,127 @@ jobs:
           # Report-only on this repository: the count varies with the workflows here, but it must be a number.
           # The tests/poutine fixture is outside the scanned tree's .github/workflows, so it is not in this count.
           [[ "${ERRORS}" =~ ^[0-9]+$ ]] || { echo "::error title=pipeline-posture::error-count output is '${ERRORS}', expected a number"; exit 1; }
+
+  # Supplier SBOM intake (issue #233): sbom.py and upload.sh against a stub
+  # Dependency-Track, then the composite on the SPDX fixture (converted with
+  # syft) and on an archive holding a zlib 1.2.11 signature, which
+  # cve-bin-tool must list. Audit egress: github.com, PyPI.
+  supplier-sbom:
+    name: Supplier SBOM
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - id: spdx
+        uses: ./.github/actions/supplier-sbom
+        with:
+          supplier: acme-geo-sdk
+          version: 4.2.0
+          sbom-path: tests/supplier-sbom/fixtures/vendor.spdx.json
+          output-dir: ${{ runner.temp }}/spdx
+
+      - name: Script checks
+        run: tests/supplier-sbom/run.sh "${RUNNER_TEMP}/supplier-venv/bin"
+
+      # The composite's own upload step, against the stub Dependency-Track.
+      - name: Start the stub Dependency-Track
+        id: stub
+        run: |
+          mkdir -p "${RUNNER_TEMP}/stub"
+          nohup "${RUNNER_TEMP}/supplier-venv/bin/python" -I tests/supplier-sbom/stub_dtrack.py "${RUNNER_TEMP}/stub" > "${RUNNER_TEMP}/stub/port" 2>&1 &
+          for _ in $(seq 50); do [ -s "${RUNNER_TEMP}/stub/port" ] && break; sleep 0.1; done
+          echo "url=http://127.0.0.1:$(cat "${RUNNER_TEMP}/stub/port")" >> "${GITHUB_OUTPUT}"
+
+      - id: upload
+        uses: ./.github/actions/supplier-sbom
+        with:
+          supplier: acme-geo-sdk
+          version: 4.2.0
+          sbom-path: tests/supplier-sbom/fixtures/vendor.spdx.json
+          vex-path: tests/supplier-sbom/fixtures/vendor.vex.cdx.json
+          output-dir: ${{ runner.temp }}/upload
+          dtrack-url: ${{ steps.stub.outputs.url }}
+          dtrack-api-key: test-key
+
+      - name: Assert the composite upload
+        env:
+          UPLOADED: ${{ steps.upload.outputs.uploaded }}
+          SKIPPED: ${{ steps.spdx.outputs.uploaded }}
+        run: |
+          set -euo pipefail
+          [ "${UPLOADED}/${SKIPPED}" = "true/false" ] || { echo "::error title=supplier-sbom::expected uploaded true/false, got ${UPLOADED}/${SKIPPED}"; exit 1; }
+          jq -e '.body.projectName == "acme-geo-sdk" and .body.parentName == "Suppliers"' "${RUNNER_TEMP}/stub/bom.json" > /dev/null
+          jq -e '.body.vex | @base64d | fromjson | .vulnerabilities[0].analysis.state == "in_triage"' "${RUNNER_TEMP}/stub/vex.json" > /dev/null
+          [ -f "${RUNNER_TEMP}/upload/vendor.vex.cdx.json" ] || { echo "::error title=supplier-sbom::the VEX was not copied to output-dir"; exit 1; }
+
+      # A stand-in for a vendor archive: a file carrying zlib 1.2.11's version
+      # strings, which cve-bin-tool's zlib checker recognises.
+      - name: Build the fixture archive
+        run: |
+          mkdir -p "${RUNNER_TEMP}/acme-sdk/lib"
+          printf '\177ELF\002\001\001\000 deflate 1.2.11 Copyright 1995-2017 Jean-loup Gailly and Mark Adler \000 inflate 1.2.11 Copyright 1995-2017 Mark Adler \000' \
+            > "${RUNNER_TEMP}/acme-sdk/lib/libz.so.1"
+          tar -czf "${RUNNER_TEMP}/acme-sdk.tar.gz" -C "${RUNNER_TEMP}" acme-sdk
+
+      - id: binary
+        uses: ./.github/actions/supplier-sbom
+        with:
+          supplier: acme-geo-sdk
+          version: 4.2.0
+          artefact-path: ${{ runner.temp }}/acme-sdk.tar.gz
+          output-dir: ${{ runner.temp }}/binary
+
+      - name: Assert both SBOMs
+        env:
+          SPDX_COUNT: ${{ steps.spdx.outputs.component-count }}
+          BINARY_SBOM: ${{ steps.binary.outputs.sbom }}
+        run: |
+          set -euo pipefail
+          [ "${SPDX_COUNT}" = "3" ] || { echo "::error title=supplier-sbom::expected 3 components from the SPDX fixture, got ${SPDX_COUNT}"; exit 1; }
+          jq -e '.components | any(.name == "zlib" and .version == "1.2.11")' "${BINARY_SBOM}" > /dev/null \
+            || { echo "::error title=supplier-sbom::cve-bin-tool did not list zlib 1.2.11"; exit 1; }
+          jq -e '.metadata.properties | any(.name == "sparkgeo:sbom-origin" and .value == "generated-from-binary")' "${BINARY_SBOM}" > /dev/null \
+            || { echo "::error title=supplier-sbom::generated SBOM is not marked as ours"; exit 1; }
+
+  supplier-sbom-workflow:
+    name: Supplier SBOM (workflow)
+    uses: ./.github/workflows/supplier-sbom.yml
+    permissions:
+      contents: read
+    with:
+      supplier: acme-geo-sdk
+      version: 4.2.0
+      sbom-path: tests/supplier-sbom/fixtures/vendor.spdx.json
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  supplier-sbom-workflow-verify:
+    name: Supplier SBOM (workflow outputs)
+    needs: supplier-sbom-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Workflow outputs are set
+        env:
+          COUNT: ${{ needs.supplier-sbom-workflow.outputs.component-count }}
+          UNIDENTIFIED: ${{ needs.supplier-sbom-workflow.outputs.unidentified-count }}
+          UPLOADED: ${{ needs.supplier-sbom-workflow.outputs.uploaded }}
+        # No DTRACK_URL or key in this repository, so the upload job does nothing.
+        run: |
+          [ "${COUNT}/${UNIDENTIFIED}/${UPLOADED}" = "3/1/false" ] \
+            || { echo "::error title=supplier-sbom::expected 3/1/false (components/unidentified/uploaded) through the workflow, got '${COUNT}/${UNIDENTIFIED}/${UPLOADED}'"; exit 1; }
