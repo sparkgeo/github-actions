@@ -2,10 +2,11 @@ name: Sigma Lint
 
 # Reusable PR gate (issue #177, plan Steps 9 and 40): detection rules live as
 # Sigma in git, are checked for syntax, need a test case each (the emulation
-# that must fire them, docs/sigma.md), and are converted to the SIEM's query
-# language. On a PR the conversion is a dry run; on the default branch the
-# converted queries are uploaded as the artefact sigma-<backend> for the
-# consuming repository's SIEM push job.
+# that must fire them, docs/validation.md section 7), and are converted to the
+# SIEM's query language. On a PR the conversion is a dry run; on a push to the
+# default branch the converted queries (<rule id>.txt) are uploaded as the
+# artefact artifact-name (default sigma-<backend>) for the consuming
+# repository's SIEM push job. Other events never upload.
 #
 # Shell steps and this repository's composite only (org allowlist rule).
 # Deliberately does NOT use step-security/harden-runner: this workflow runs in
@@ -24,12 +25,8 @@ on:
         default: 'detections/tests'
         type: string
       backend:
-        description: 'pySigma backend: splunk, elasticsearch, opensearch, kusto (Sentinel), secops (Chronicle), loki, ... or none'
+        description: 'sigma-cli target from the locked backends: splunk, splunk_spl2, lucene, esql, eql, elastalert, opensearch_lucene, open_search_ppl, kusto (Sentinel), secops (Google SecOps), loki; or none'
         default: 'none'
-        type: string
-      backend-package:
-        description: 'PyPI package==version of the backend plugin, to pin it; empty installs pysigma-backend-<backend> unpinned'
-        default: ''
         type: string
       pipeline:
         description: 'Optional pySigma processing pipeline identifier or file'
@@ -39,9 +36,17 @@ on:
         description: 'Fail on a rule without a valid test case'
         default: true
         type: boolean
-      sigma-cli-version:
-        description: 'sigma-cli version'
-        default: '3.1.0'
+      stale-days:
+        description: 'Rules not modified for this many days are listed for review'
+        default: 365
+        type: number
+      exclude-validators:
+        description: 'sigma check validators to skip, comma-separated (the defaults download MITRE data at run time)'
+        default: 'attacktag,d3_fendtag'
+        type: string
+      artifact-name:
+        description: 'Name of the converted-queries artefact; empty means sigma-<backend>. Set a distinct name when calling this workflow more than once in a run'
+        default: ''
         type: string
       actions-ref:
         description: >-
@@ -65,6 +70,9 @@ on:
       converted-count:
         description: 'Rules converted'
         value: ${{ jobs.lint.outputs.converted-count }}
+      missing-test-count:
+        description: 'Rules without a valid test case'
+        value: ${{ jobs.lint.outputs.missing-test-count }}
       error-count:
         description: 'Errors found'
         value: ${{ jobs.lint.outputs.error-count }}
@@ -79,6 +87,7 @@ jobs:
     outputs:
       rule-count: ${{ steps.lint.outputs.rule-count }}
       converted-count: ${{ steps.lint.outputs.converted-count }}
+      missing-test-count: ${{ steps.lint.outputs.missing-test-count }}
       error-count: ${{ steps.lint.outputs.error-count }}
     steps:
       - name: Checkout repository under test
@@ -107,18 +116,18 @@ jobs:
           rules-dir: ${{ inputs.rules-dir }}
           tests-dir: ${{ inputs.tests-dir }}
           backend: ${{ inputs.backend }}
-          backend-package: ${{ inputs.backend-package }}
           pipeline: ${{ inputs.pipeline }}
           require-test-case: ${{ inputs.require-test-case }}
-          sigma-cli-version: ${{ inputs.sigma-cli-version }}
+          stale-days: ${{ inputs.stale-days }}
+          exclude-validators: ${{ inputs.exclude-validators }}
           output-dir: ${{ runner.temp }}/sigma-converted
 
       # The hand-off to the SIEM: the consuming repository's push job downloads
       # this artefact. Per-SIEM push is outside this repository.
       - name: Upload converted queries
-        if: ${{ inputs.backend != 'none' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+        if: ${{ inputs.backend != 'none' && inputs.backend != '' && steps.lint.outputs.converted-count != '0' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: sigma-${{ inputs.backend }}
+          name: ${{ inputs.artifact-name || format('sigma-{0}', inputs.backend) }}
           path: ${{ runner.temp }}/sigma-converted/
           if-no-files-found: error
