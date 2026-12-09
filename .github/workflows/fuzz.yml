@@ -295,7 +295,7 @@ jobs:
   # One open issue per crashing target: created on the first crash, commented
   # on only when a new crash input turns up.
   report:
-    name: Fuzz report (${{ inputs.runtime }})
+    name: Fuzz report
     needs: fuzz
     if: ${{ always() && inputs.open-issue && needs.fuzz.outputs.crash-count != '' && needs.fuzz.outputs.crash-count != '0' }}
     runs-on: ${{ inputs.runs-on }}
