@@ -907,9 +907,9 @@ jobs:
       - name: Generate failing charts
         run: |
           mkdir -p .k8s-policy-neg
-          cp -r tests/k8s-policy/fixtures/charts/hardened .k8s-policy-neg/latest
+          cp -R tests/k8s-policy/fixtures/charts/hardened .k8s-policy-neg/latest
           echo 'image: nginx:latest' > .k8s-policy-neg/latest/values.yaml
-          cp -r tests/k8s-policy/fixtures/charts/hardened .k8s-policy-neg/broken
+          cp -R tests/k8s-policy/fixtures/charts/hardened .k8s-policy-neg/broken
           echo '{{ .Values.missing.key }}' > .k8s-policy-neg/broken/templates/broken.yaml
 
       - id: neg
@@ -3061,7 +3061,7 @@ jobs:
       # HTTP server outlives this step (the runner reaps it at job end).
       - name: Fixture repository in the workspace
         run: |
-          cp -r tests/mcp-scan/fixtures/repo/. .
+          cp -R tests/mcp-scan/fixtures/repo/. .
           cp tests/mcp-scan/fixtures/server.py ../server.py
           python3 -I ../server.py http 8765 > /dev/null 2>&1 &
           for _ in $(seq 50); do
@@ -3745,6 +3745,12 @@ jobs:
           GITLEAKS_VERSION: "8.30.1"  # same pin as the composite
         run: |
           set -euo pipefail
+          # The rule tests must run the gitleaks consumers get: fail if the
+          # composite's default moved without this pin.
+          want=$(awk '/^  version:/{v=1} v && /default:/{gsub(/[" ]/, "", $2); print $2; exit}' .github/actions/gitleaks/action.yml)
+          if [ "${want}" != "${GITLEAKS_VERSION}" ]; then
+            echo "::error title=gitleaks-pii::GITLEAKS_VERSION ${GITLEAKS_VERSION} differs from the composite default ${want}; bump both"; exit 1
+          fi
           TMP="$(mktemp -d)"
           BASE="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
           TARBALL="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"

@@ -1,7 +1,7 @@
 # Structured-PII rules for gitleaks (issue #98, SecOps plan Step 23 Baseline).
 # Loaded next to the default secret rules by the gitleaks composite
-# (extra-config) and by the secrets-precommit.yml / secrets-scan.yml
-# `pii-rules` switch; vendor it into a repository as .gitleaks-pii.toml for
+# (extra-config) and by the secrets-precommit.yml `pii-rules` switch
+# (secrets-scan.yml is TruffleHog only); vendor it into a repository as .gitleaks-pii.toml for
 # the pre-commit hook. Rule ids carry the PII- prefix so findings are told
 # apart from secrets. Go RE2 syntax: no lookaheads, no Luhn, so the patterns
 # are brand- and format-tight and the published test numbers are allowlisted.
@@ -52,13 +52,18 @@ tags = ["pii", "structured"]
 [[rules]]
 id = "PII-CA_SIN"
 description = "Canadian Social Insurance Number in the 3-3-3 spaced or dashed form"
-regex = '''\b[1-79]\d{2}[ -]\d{3}[ -]\d{3}\b'''
+# Not part of a longer digit chain (ID paths like 91-105-162-161, 12-digit
+# groups, numbers with thousands separators): no digit group may touch it.
+regex = '''(?:^|[^\d -]|[^\d][ -])([1-79]\d{2}[ -]\d{3}[ -]\d{3})(?:$|[^\d -]|[ -][^\d]|[ -]$)'''
+secretGroup = 1
 tags = ["pii", "structured"]
 
     [[rules.allowlists]]
-    description = "Sequences and the Service Canada example"
+    description = "Sequences, the Service Canada example, RGB colour triples and numbers with a 000 group (thousands separators)"
     regexes = [
       '''^123[ -]456[ -]789$''',
+      '''^(?:1\d\d|2[0-4]\d|25[0-5]) (?:1\d\d|2[0-4]\d|25[0-5]) (?:1\d\d|2[0-4]\d|25[0-5])$''',
+      '''(?:^|[ -])000(?:[ -]|$)''',
       '''^111[ -]111[ -]111$''',
       '''^046[ -]454[ -]286$''',
       '''^(?:1{3}[ -]1{3}[ -]1{3}|2{3}[ -]2{3}[ -]2{3}|3{3}[ -]3{3}[ -]3{3}|4{3}[ -]4{3}[ -]4{3}|5{3}[ -]5{3}[ -]5{3}|6{3}[ -]6{3}[ -]6{3}|7{3}[ -]7{3}[ -]7{3}|8{3}[ -]8{3}[ -]8{3}|9{3}[ -]9{3}[ -]9{3})$''',
@@ -86,14 +91,17 @@ tags = ["pii", "structured"]
 
 [[rules]]
 id = "PII-E164_PHONE"
-description = "International phone number with country code (+CC, 10 to 15 digits, separators allowed)"
-regex = '''\+(?:[1-9]\d{0,2})[ -]?(?:\(\d{2,4}\)|\d{2,4})[ -]?\d{3,4}[ -]?\d{3,4}\b'''
+description = "International phone number with country code (+CC, 9 to 15 digits, separators allowed)"
+# The + must not follow a word character or a dot (semver build metadata
+# such as 1.0.0+20130313144700).
+regex = '''(?:^|[^\w.])(\+(?:[1-9]\d{0,2})[ -]?(?:\(\d{2,4}\)|\d{2,4})[ -]?\d{3,4}[ -]?\d{3,4})\b'''
+secretGroup = 1
 tags = ["pii", "structured"]
 
     [[rules.allowlists]]
-    description = "Reserved fictional ranges: North American 555-01xx, UK Ofcom drama numbers, version-like strings"
+    description = "Reserved fictional ranges: North American 555-01xx and UK Ofcom drama numbers"
     regexes = [
-      '''555[ -]?01\d{2}$''',
+      '''^\+1[ -]?\(?\d{3}\)?[ -]?555[ -]?01\d{2}$''',
       '''\+44[ -]?\(?0?\)?[ -]?(?:7700[ -]?900|20[ -]?7946[ -]?0|113[ -]?496[ -]?0|1632[ -]?960)''',
       '''\+1[ -]?\(?555\)?''',
     ]

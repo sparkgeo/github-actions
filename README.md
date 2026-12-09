@@ -489,7 +489,7 @@ Or drop the composite action straight into an existing job:
   ]
 ```
 
-**Structured PII rules (#98)** — [`policies/pii/gitleaks-pii.toml`](policies/pii/gitleaks-pii.toml) adds `PII-CREDIT_CARD`, `PII-US_SSN`, `PII-CA_SIN`, `PII-IBAN_CODE` and `PII-E164_PHONE` on top of the secret rules, with the published test numbers and reserved fictional ranges allowlisted. Which of them block depends on the repository's data tier ([`docs/data-classification.md`](docs/data-classification.md) section 4); the Baseline tier runs them wherever gitleaks already runs. In CI, set `pii-rules: true` on `secrets-precommit.yml` (or `extra-config` on the composite); the rules are merged on top of the repo's own `.gitleaks.toml`, so its allowlists still apply. For the pre-commit hook, vendor the file at the pinned SHA and point the repo config at it so the hook and CI use the same rules:
+**Structured PII rules (#98)** — [`policies/pii/gitleaks-pii.toml`](policies/pii/gitleaks-pii.toml) adds `PII-CREDIT_CARD`, `PII-US_SSN`, `PII-CA_SIN`, `PII-IBAN_CODE` and `PII-E164_PHONE` on top of the secret rules, with the published test numbers and reserved fictional ranges allowlisted. Every enabled PII rule fails the scan like a secret (gitleaks has no per-rule advise mode). Where [`docs/data-classification.md`](docs/data-classification.md) section 4 marks a rule `advise` for the repository's tier, turn it off with `disabledRules` in the vendored setup below (for example `disabledRules = ["PII-E164_PHONE"]` under `[extend]`). In CI, set `pii-rules: true` on `secrets-precommit.yml` (or `extra-config` on the composite); the rules are merged on top of the repo's own `.gitleaks.toml`, so its allowlists still apply. If that `.gitleaks.toml` already has an `[extend] path` (the vendored setup), the composite uses it as it is and warns instead of merging, because one more `[extend]` level would push gitleaks past its depth limit and drop the default secret rules. A missing `extra-config` file fails the step, so an `actions-ref` older than this change cannot pass with the PII rules silently off. For the pre-commit hook, vendor the file at the pinned SHA and point the repo config at it so the hook and CI use the same rules:
 
 ```bash
 curl -sSfL -o .gitleaks-pii.toml https://raw.githubusercontent.com/sparkgeo/github-actions/<SHA>/policies/pii/gitleaks-pii.toml
@@ -499,6 +499,7 @@ curl -sSfL -o .gitleaks-pii.toml https://raw.githubusercontent.com/sparkgeo/gith
 # .gitleaks.toml
 [extend]
 path = ".gitleaks-pii.toml"   # the PII file itself extends the default secret rules
+# disabledRules = ["PII-E164_PHONE"]   # rules section 4 marks advise for this tier
 
 [[allowlists]]
 description = "synthetic fixtures (#123)"

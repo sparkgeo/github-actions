@@ -71,6 +71,10 @@ echo "== placeholders: no finding"
 scan ph "${RULES}" "${HERE}/fixtures/placeholders.txt"
 [ "${rc}" -eq 0 ] || fail "placeholders reported: $(jq -c '[.[] | {RuleID, Line: .StartLine}]' "${TMP}/ph.json")"
 
+echo "== near misses: values outside the rule formats are not reported"
+scan nm "${RULES}" "${HERE}/fixtures/near-misses.txt"
+[ "${rc}" -eq 0 ] || fail "near misses reported: $(jq -c '[.[] | {RuleID, Line: .StartLine}]' "${TMP}/nm.json")"
+
 echo "== merged config: a consuming repo's .gitleaks.toml allowlist survives the merge"
 mkdir -p "${TMP}/repo/tests/fixtures"
 cp "${TMP}/positives.txt" "${TMP}/repo/tests/fixtures/seed.txt"
@@ -83,10 +87,46 @@ useDefault = true
 description = "synthetic fixtures"
 paths = ['''tests/fixtures/''']
 EOT
-{ printf '[extend]\npath = "%s"\n\n' "${TMP}/repo/.gitleaks.toml"; awk '/^\[\[rules\]\]/{p=1} p' "${RULES}"; } > "${TMP}/merged.toml"
-scan merged "${TMP}/merged.toml" "${TMP}/repo"
+CONFIG_SH="${ROOT}/.github/actions/gitleaks/config.sh"  # the composite's own config step
+cfg="$("${CONFIG_SH}" "${TMP}/repo/.gitleaks.toml" "${RULES}" "${TMP}/merged.toml")"
+[ "${cfg}" = "${TMP}/merged.toml" ] || fail "config.sh chose ${cfg}"
+scan merged "${cfg}" "${TMP}/repo"
 [ "${rc}" -eq 1 ] || fail "merged rc ${rc}: $(cat "${TMP}/merged.log")"
 [ "$(jq -r '[.[].File] | unique | join(",")' "${TMP}/merged.json")" = "${TMP}/repo/notes.txt" ] || fail "fixture path allowlisted: $(jq -r '[.[].File] | unique' "${TMP}/merged.json")"
 [ "$(jq -r '[.[] | select(.RuleID | startswith("PII-"))] | length' "${TMP}/merged.json")" = "8" ] || fail "eight PII findings in notes.txt: $(jq -c '[.[].RuleID]' "${TMP}/merged.json")"
+[ "$(jq -r '[.[] | select(.RuleID == "aws-access-token")] | length' "${TMP}/merged.json")" = "1" ] || fail "default secret rule lost in the merge: $(ids merged)"
+
+echo "== no repo config: the PII rules merge onto the default secret rules"
+mkdir -p "${TMP}/bare"
+cp "${TMP}/positives.txt" "${TMP}/bare/notes.txt"
+cfg="$("${CONFIG_SH}" "${TMP}/bare/.gitleaks.toml" "${RULES}" "${TMP}/merged-bare.toml")"
+[ "${cfg}" = "${TMP}/merged-bare.toml" ] || fail "config.sh chose ${cfg} without a repo config"
+scan bare "${cfg}" "${TMP}/bare"
+[ "$(ids bare)" = "PII-CA_SIN,PII-CREDIT_CARD,PII-E164_PHONE,PII-IBAN_CODE,PII-US_SSN,aws-access-token" ] || fail "bare merge rule ids: $(ids bare)"
+
+echo "== repo config that already extends the PII file: used as is, default secret rules kept"
+cp "${RULES}" "${TMP}/repo/.gitleaks-pii.toml"
+printf '[extend]\npath = ".gitleaks-pii.toml"\n' > "${TMP}/repo/.gitleaks-chain.toml"
+cfg="$(cd "${TMP}/repo" && "${CONFIG_SH}" .gitleaks-chain.toml "${RULES}" "${TMP}/merged2.toml" 2> "${TMP}/warn.log")"
+[ "${cfg}" = ".gitleaks-chain.toml" ] || fail "chained repo config should be used as is, got ${cfg}"
+grep -q '::warning' "${TMP}/warn.log" || fail "no warning for a chained repo config"
+(cd "${TMP}/repo" && scan chain "${cfg}" notes.txt)
+grep -q 'aws-access-token' <<<"$(ids chain)" || fail "default secret rules lost: $(ids chain)"
+grep -q 'PII-CREDIT_CARD' <<<"$(ids chain)" || fail "PII rules lost: $(ids chain)"
+
+echo "== missing extra-config: error, no silent skip"
+if "${CONFIG_SH}" "${TMP}/repo/.gitleaks.toml" "${TMP}/nope.toml" "${TMP}/m3.toml" > /dev/null 2> "${TMP}/err.log"; then
+  fail "missing extra-config accepted"
+fi
+grep -q '::error' "${TMP}/err.log" || fail "no error annotation for a missing extra-config"
+
+printf 'title = "empty"\n' > "${TMP}/empty.toml"
+if "${CONFIG_SH}" "${TMP}/repo/.gitleaks.toml" "${TMP}/empty.toml" "${TMP}/m6.toml" > /dev/null 2>&1; then
+  fail "extra-config without [[rules]] accepted"
+fi
+
+echo "== no extra-config: config-path or nothing, as before"
+[ "$("${CONFIG_SH}" "${TMP}/repo/.gitleaks.toml" "" "${TMP}/m4.toml")" = "${TMP}/repo/.gitleaks.toml" ] || fail "config-path not passed through"
+[ -z "$("${CONFIG_SH}" "${TMP}/absent.toml" "" "${TMP}/m5.toml")" ] || fail "absent config-path should give no --config"
 
 echo "all gitleaks-pii checks passed"
