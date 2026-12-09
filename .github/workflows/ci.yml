@@ -5456,7 +5456,8 @@ jobs:
           set -euo pipefail
           [ "${BAD}" = "failure" ] || { echo "::error title=dast-api::a malformed auth-header was accepted (${BAD})"; exit 1; }
           [ "${OUTCOME}" = "failure" ] || { echo "::error title=dast-api::the SQL injection did not fail the gate (${OUTCOME})"; exit 1; }
-          [ "${HIGH:-0}" -ge 1 ] && [ "${BLOCKING:-0}" -ge 1 ] \
-            || { echo "::error title=dast-api::the gate counted high=${HIGH:-none}, blocking=${BLOCKING:-none}; expected the SQL injection"; exit 1; }
+          if [ "${HIGH:-0}" -lt 1 ] || [ "${BLOCKING:-0}" -lt 1 ]; then
+            echo "::error title=dast-api::the gate counted high=${HIGH:-none}, blocking=${BLOCKING:-none}; expected the SQL injection"; exit 1
+          fi
           jq -e '[.site[].alerts[] | select(.pluginid == "40018" and .riskcode == "3")] | length > 0' "${OUT}/zap.json" > /dev/null \
             || { echo "::error title=dast-api::SQL Injection not reported; was the auth header sent?"; exit 1; }
