@@ -1,0 +1,11 @@
+# This app is a test fixture for the privado job (issue #99): privado reads
+# app.py and requirements.txt to map where personal data goes. Nothing installs,
+# builds or ships it, so its pins are not a dependency of this repo. The
+# repo-wide osv-scanner job reads this file next to requirements.txt and skips
+# the fixture's packages (and the transitive ones osv-scanner resolves for them)
+# here only.
+
+[[PackageOverrides]]
+ecosystem = "PyPI"
+ignore = true
+reason = "privado fixture app: never installed, built or shipped"
