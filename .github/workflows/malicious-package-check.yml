@@ -2,7 +2,7 @@ name: Malicious Package Check
 
 # Reusable GuardDog gate (SecOps plan Step 3 Standard; issue #229): reads
 # each package the lockfiles pin and blocks one whose GuardDog label is at or
-# above fail-on until a reviewer adds it to the allowlist. On a pull request
+# above fail-on-severity until a reviewer adds it to the allowlist. On a pull request
 # only packages added or changed against the base are verified; on any other
 # event (schedule, push, dispatch) every pinned package is. Optional .vsix
 # files cover the IDE extension allowlist (Step 33).
@@ -25,8 +25,8 @@ on:
         description: 'Only lockfiles under this directory are read'
         default: '.'
         type: string
-      fail-on:
-        description: 'Block when a package is at or above: high (GuardDog high_risk), medium (suspicious), none (report only)'
+      fail-on-severity:
+        description: 'Block when a package is at or above: critical or high (GuardDog high_risk), medium (suspicious), low (any risk), none (report only)'
         default: 'high'
         type: string
       allowlist-path:
@@ -41,8 +41,12 @@ on:
         description: 'Upload the SARIF to the GitHub Security tab'
         default: true
         type: boolean
+      name:
+        description: 'Distinguishes several calls from one caller workflow (e.g. per working-directory): used in the concurrency group and the SARIF category'
+        default: ''
+        type: string
       runs-on:
-        description: 'Runner label; use ubuntu-latest in a repo without the Blacksmith app'
+        description: 'Runner label (x86_64 with Python 3.12, e.g. ubuntu-24.04); use ubuntu-latest in a repo without the Blacksmith app'
         default: 'blacksmith-2vcpu-ubuntu-2404'
         type: string
       timeout-minutes:
@@ -59,11 +63,14 @@ on:
         type: string
     outputs:
       blocking-count:
-        description: 'Packages at or above fail-on that are not allowlisted'
+        description: 'Packages at or above fail-on-severity that are not allowlisted'
         value: ${{ jobs.guarddog.outputs.blocking-count }}
       flagged-count:
         description: 'Packages with any GuardDog risk'
         value: ${{ jobs.guarddog.outputs.flagged-count }}
+      error-count:
+        description: 'Packages GuardDog could not analyse'
+        value: ${{ jobs.guarddog.outputs.error-count }}
 
 # No permissions block: a reusable workflow inherits the caller job's granted
 # permissions. The caller grants `contents: read` (always) and adds
@@ -75,17 +82,28 @@ jobs:
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     concurrency:
-      group: malicious-package-check-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+      group: malicious-package-check-${{ github.workflow }}-${{ inputs.name }}-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     outputs:
       blocking-count: ${{ steps.scan.outputs.blocking-count }}
       flagged-count: ${{ steps.scan.outputs.flagged-count }}
+      error-count: ${{ steps.scan.outputs.error-count }}
     steps:
+      # Under pull_request_target the default checkout is the base branch, so the
+      # lockfile diff would be empty and every PR would pass unscanned.
+      - name: Refuse pull_request_target
+        if: github.event_name == 'pull_request_target'
+        run: |
+          echo "::error title=malicious-package-check::pull_request_target is not supported: it checks out the base branch, so the PR's lockfile changes would not be read. Call this workflow from pull_request."
+          exit 1
+
       - name: Checkout repository under test
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
-          fetch-depth: 0  # the PR base must be reachable for the lockfile diff
+          # The PR base must be reachable for the lockfile diff; with no persisted
+          # token the composite cannot fetch it later from a private repo.
+          fetch-depth: 0
           dissociate: true  # the composite checkout below shares the Blacksmith git mirror
 
       # Load the composite action at the caller's actions-ref into a fixed
@@ -107,10 +125,11 @@ jobs:
           ecosystems: ${{ inputs.ecosystems }}
           working-directory: ${{ inputs.working-directory }}
           base-sha: ${{ github.event.pull_request.base.sha }}
-          fail-on: ${{ inputs.fail-on }}
+          fail-on-severity: ${{ inputs.fail-on-severity }}
           allowlist-path: ${{ inputs.allowlist-path }}
           vsix-paths: ${{ inputs.vsix-paths }}
           sarif-upload: ${{ inputs.sarif-upload }}
+          sarif-category: ${{ inputs.name != '' && format('guarddog-{0}', inputs.name) || 'guarddog' }}
 
       - name: Outcome
         if: ${{ always() }}

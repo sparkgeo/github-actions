@@ -4944,9 +4944,10 @@ jobs:
           set -euo pipefail
           ENV="${RUNNER_TEMP}/guarddog-venv"; REQ=.github/actions/guarddog/requirements.txt
           python3 -I -m venv "${ENV}"
-          "${ENV}/bin/python" -I -m pip install --quiet --disable-pip-version-check --retries 5 --timeout 30 --require-hashes --no-deps -r "${REQ}"
+          "${ENV}/bin/python" -I -m pip install --quiet --disable-pip-version-check --retries 5 --timeout 30 --only-binary=:all: --require-hashes --no-deps -r "${REQ}"
           cp "${REQ}" "${ENV}/requirements.txt"
           tests/guarddog/run.sh "${ENV}/bin"
+          tests/guarddog/packages.sh
 
       - name: Build the fixture .vsix
         working-directory: tests/guarddog/fixtures/vsix
@@ -4955,20 +4956,31 @@ jobs:
           with zipfile.ZipFile(sys.argv[1], "w") as z:
               [z.write(os.path.join(r, f)) for r, _, fs in os.walk("extension") for f in fs]' "${GITHUB_WORKSPACE}/fixture.vsix"
 
-      - id: fixture
+      # Live registries: assert only that both clean pins were analysed.
+      - id: clean
         uses: ./.github/actions/guarddog
         with:
           working-directory: tests/guarddog/fixtures/clean
-          vsix-paths: fixture.vsix
-          fail-on: none
+          fail-on-severity: none
           sarif-upload: "false"
 
-      - name: Assert the clean lockfile and .vsix counts
+      # The .vsix alone (no lockfile under its directory) at fail-on high: the composite must fail.
+      - id: vsix
+        uses: ./.github/actions/guarddog
+        continue-on-error: true
+        with:
+          working-directory: tests/guarddog/fixtures/vsix
+          vsix-paths: fixture.vsix
+          sarif-upload: "false"
+
+      - name: Assert the composite results
         env:
-          SCANNED: ${{ steps.fixture.outputs.scanned-count }}
-          FLAGGED: ${{ steps.fixture.outputs.flagged-count }}
+          SCANNED: ${{ steps.clean.outputs.scanned-count }}
+          ERRORS: ${{ steps.clean.outputs.error-count }}
+          VSIX_OUTCOME: ${{ steps.vsix.outcome }}
+          VSIX_BLOCKING: ${{ steps.vsix.outputs.blocking-count }}
         run: |
           set -euo pipefail
-          # six, github.com/pkg/errors and the .vsix; only the .vsix is flagged.
-          [ "${SCANNED}" = "3" ] || { echo "::error title=guarddog::expected 3 scanned, got ${SCANNED}"; exit 1; }
-          [ "${FLAGGED}" = "1" ] || { echo "::error title=guarddog::expected only the .vsix flagged, got ${FLAGGED}"; exit 1; }
+          # six and github.com/pkg/errors, both analysed.
+          [ "${SCANNED}/${ERRORS}" = "2/0" ] || { echo "::error title=guarddog::expected 2 analysed, got ${SCANNED} scanned, ${ERRORS} errors"; exit 1; }
+          [ "${VSIX_OUTCOME}/${VSIX_BLOCKING}" = "failure/1" ] || { echo "::error title=guarddog::expected the .vsix to block, got ${VSIX_OUTCOME}, ${VSIX_BLOCKING} blocking"; exit 1; }
