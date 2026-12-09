@@ -5087,3 +5087,31 @@ jobs:
 
       - name: Fixture repository
         run: tests/poutine/run.sh "${RUNNER_TEMP}/poutine"
+
+  pipeline-posture-workflow:
+    name: Pipeline posture (workflow)
+    uses: ./.github/workflows/pipeline-posture.yml
+    permissions:
+      contents: read
+    with:
+      sarif-upload: false
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  pipeline-posture-workflow-verify:
+    name: Pipeline posture (workflow outputs)
+    needs: pipeline-posture-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Workflow output is set
+        env:
+          ERRORS: ${{ needs.pipeline-posture-workflow.outputs.error-count }}
+        run: |
+          # Report-only on this repository: the count varies with the workflows here, but it must be a number.
+          [[ "${ERRORS}" =~ ^[0-9]+$ ]] || { echo "::error title=pipeline-posture::error-count output is '${ERRORS}', expected a number"; exit 1; }

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Pipeline posture (issue #234): poutine on the fixture repository must report
 # the PR-title injection and the pull_request_target checkout of the PR head;
-# summary.sh must accept the SARIF and apply fail-on by level.
+# summary.sh must accept the SARIF and apply fail-on-severity by level
+# (error = high, warning = medium, note = low).
 # Usage: tests/poutine/run.sh <poutine binary>
 set -euo pipefail
 POUTINE="${1:?usage: run.sh <poutine binary>}"
@@ -19,14 +20,18 @@ check "both flaws reported" \
 
 export GITHUB_STEP_SUMMARY="${WORK}/summary.md"
 status=0; bash "${SUMMARY}" "${WORK}/out.sarif" none > "${WORK}/counts" || status=$?
-check "fail-on none reports only" "$(tr '\n' ' ' < "${WORK}/counts")${status}" "error-count=1 warning-count=1 note-count=0 blocking-count=0 0"
+check "fail-on-severity none reports only" "$(tr '\n' ' ' < "${WORK}/counts")${status}" "error-count=1 warning-count=1 note-count=0 blocking-count=0 0"
 check "summary names the zizmor audit" "$(grep -c 'template-injection' "${WORK}/summary.md")" "1"
-status=0; bash "${SUMMARY}" "${WORK}/out.sarif" error > "${WORK}/counts" || status=$?
-check "fail-on error counts only errors" "$(grep blocking "${WORK}/counts")/${status}" "blocking-count=1/1"
-status=0; bash "${SUMMARY}" "${WORK}/out.sarif" warning > "${WORK}/counts" || status=$?
-check "fail-on warning counts errors and warnings" "$(grep blocking "${WORK}/counts")/${status}" "blocking-count=2/1"
+status=0; bash "${SUMMARY}" "${WORK}/out.sarif" high > "${WORK}/counts" || status=$?
+check "fail-on-severity high counts only errors" "$(grep blocking "${WORK}/counts")/${status}" "blocking-count=1/1"
+status=0; bash "${SUMMARY}" "${WORK}/out.sarif" medium > "${WORK}/counts" || status=$?
+check "fail-on-severity medium counts errors and warnings" "$(grep blocking "${WORK}/counts")/${status}" "blocking-count=2/1"
 echo '{"version": "2.0.0"}' > "${WORK}/bad.sarif"
 status=0; bash "${SUMMARY}" "${WORK}/bad.sarif" none > /dev/null 2>&1 || status=$?
 check "non-SARIF input is rejected" "${status}" "1"
+status=0; bash "${SUMMARY}" "${WORK}/out.sarif" critical > "${WORK}/counts" || status=$?
+check "fail-on-severity critical fails on errors like high" "$(grep blocking "${WORK}/counts")/${status}" "blocking-count=1/1"
+status=0; bash "${SUMMARY}" "${WORK}/out.sarif" error > /dev/null 2>&1 || status=$?
+check "a tool-native level is rejected" "${status}" "1"
 
 exit "${fail}"

@@ -24,8 +24,8 @@ on:
         description: 'Also run Legitify (needs POSTURE_TOKEN); unmaintained since 2024, see README'
         default: false
         type: boolean
-      fail-on:
-        description: 'Fail on poutine findings at or above: error|warning|note|none'
+      fail-on-severity:
+        description: 'Fail on poutine findings at or above: critical|high|medium|low|none (poutine error = high, warning = medium, note = low)'
         default: 'none'
         type: string
       poutine-version:
@@ -36,11 +36,20 @@ on:
         description: 'Upload SARIF to the GitHub Security tab'
         default: true
         type: boolean
+      runs-on:
+        description: 'Runner label; use ubuntu-latest in a repo without the Blacksmith app'
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      timeout-minutes:
+        description: 'Job timeout (scope org scans every repository)'
+        default: 60
+        type: number
       actions-ref:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the
           pipeline-posture composite from. Pin this to the SAME SHA you pinned
-          pipeline-posture.yml to, so the whole workflow is immutable.
+          pipeline-posture.yml to. The default floats (#282), so the job warns
+          when this is not a commit SHA.
         default: 'main'
         type: string
     secrets:
@@ -59,32 +68,48 @@ on:
 jobs:
   posture:
     name: Pipeline posture
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    concurrency:
+      group: pipeline-posture-${{ github.workflow }}-${{ inputs.scope }}-${{ github.ref }}
+      cancel-in-progress: false
     outputs:
       error-count: ${{ steps.scan.outputs.error-count }}
     steps:
       - name: Checkout repository under test
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
+          dissociate: true  # the composite checkout below shares the Blacksmith git mirror
 
-      # Load the composite action at the caller-pinned ref into a fixed path,
-      # then invoke it locally. Keeps the action reference immutable (no mutable
-      # cross-repo @main) while honouring the repo's SHA-pin policy.
+      # Load the composite action at the caller's actions-ref into a fixed
+      # path, then invoke it locally. Immutable only when actions-ref is a
+      # commit SHA (the Outcome step warns otherwise).
       - name: Checkout pipeline-posture composite action
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           repository: sparkgeo/github-actions
           ref: ${{ inputs.actions-ref }}
           path: .sparkgeo-github-actions
+          sparse-checkout: |
+            .github/actions/pipeline-posture
           persist-credentials: false
 
       - id: scan
         uses: ./.sparkgeo-github-actions/.github/actions/pipeline-posture
         with:
           scope: ${{ inputs.scope }}
-          fail-on: ${{ inputs.fail-on }}
+          fail-on-severity: ${{ inputs.fail-on-severity }}
           run-legitify: ${{ inputs.run-legitify }}
           token: ${{ secrets.POSTURE_TOKEN }}
           poutine-version: ${{ inputs.poutine-version }}
           sarif-upload: ${{ inputs.sarif-upload }}
+
+      - name: Outcome
+        if: ${{ always() }}
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          if ! [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning title=pipeline-posture::actions-ref ${ACTIONS_REF} is not a commit SHA, so the scan code can change under this pin; set it to the SHA pipeline-posture.yml is pinned to"
+          fi

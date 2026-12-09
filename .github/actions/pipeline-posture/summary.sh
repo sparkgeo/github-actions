@@ -1,13 +1,21 @@
 #!/usr/bin/env bash
-# Summarise a poutine SARIF file and apply fail-on (issue #234).
-# Usage: summary.sh <poutine.sarif> <fail-on: error|warning|note|none>
+# Summarise a poutine SARIF file and apply fail-on-severity (issue #234).
+# Usage: summary.sh <poutine.sarif> <fail-on-severity: critical|high|medium|low|none>
+# poutine levels map as in docs/gate-policy.md: error = high, warning = medium,
+# note = low; levels top out at error, so critical fails on errors like high.
 # Prints error-count, warning-count, note-count and blocking-count for
 # GITHUB_OUTPUT; appends a per-rule table to GITHUB_STEP_SUMMARY (stderr when
 # unset). Exits 1 when a finding is at or above fail-on.
 set -euo pipefail
 SARIF="$1"
-FAIL_ON="$2"
-case "${FAIL_ON}" in error|warning|note|none) ;; *) echo "::error title=pipeline-posture::fail-on must be error, warning, note or none" >&2; exit 1 ;; esac
+SEVERITY="$2"
+case "${SEVERITY}" in
+  critical|high) FAIL_ON=error ;;
+  medium) FAIL_ON=warning ;;
+  low) FAIL_ON=note ;;
+  none) FAIL_ON=none ;;
+  *) echo "::error title=pipeline-posture::fail-on-severity must be critical, high, medium, low or none" >&2; exit 1 ;;
+esac
 jq -e '.version == "2.1.0" and (.runs | type == "array")' "${SARIF}" > /dev/null \
   || { echo "::error title=pipeline-posture::${SARIF} is not SARIF 2.1.0" >&2; exit 1; }
 
@@ -21,7 +29,7 @@ summary="$(jq -r --argjson z "${ZIZMOR}" '
      + map("| `\(.[0].rule)` | \(length) | \(map(.level) | if index("error") then "error" elif index("warning") then "warning" else "note" end) | \($z[.[0].rule] // "-") |"))
   | join("\n")' "${SARIF}")"
 {
-  echo "### Pipeline posture (poutine, fail-on: ${FAIL_ON})"
+  echo "### Pipeline posture (poutine, fail-on-severity: ${SEVERITY})"
   echo
   echo "${summary}"
 } >> "${GITHUB_STEP_SUMMARY:-/dev/stderr}"
