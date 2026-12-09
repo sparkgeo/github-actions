@@ -72,5 +72,5 @@ Every repository that runs the scanners carries `.pii-allowlist.yml` at its root
 
 1. Copy this page into the repository as `docs/data-classification.md`; fill in sections 3 and 4; keep sections 1, 2 and 5 verbatim so every repository reads the same tiers.
 2. Add `.pii-allowlist.yml` from the starter and the `CODEOWNERS` line.
-3. Enable the gitleaks PII rules (`pii-rules: true` on `secrets-precommit.yml` and `secrets-scan.yml`, #98) and, from Confidential up, `pii-scan.yml` (#97) with the row from section 4.
+3. Enable the gitleaks PII rules (`pii-rules: true` on `secrets-precommit.yml`, #98; `secrets-scan.yml` is TruffleHog and has no PII rules; every enabled rule blocks, so turn off `advise` rows with `disabledRules`) and, from Confidential up, `pii-scan.yml` (#97) with the row from section 4.
 4. Link the page from the repository README's security section.
