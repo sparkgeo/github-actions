@@ -37,11 +37,24 @@ on:
         description: 'Read the privado-report artefact of this head for new data flows'
         default: true
         type: boolean
+      comment:
+        description: 'Post or update the PR comment'
+        default: true
+        type: boolean
+      runs-on:
+        description: 'Runner label; use ubuntu-latest in a repo without the Blacksmith app'
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      timeout-minutes:
+        description: 'Job timeout'
+        default: 10
+        type: number
       actions-ref:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the composite
-          from. Pin this to the SAME SHA you pinned privacy-review-gate.yml to,
-          so the whole workflow is immutable.
+          from. Pin this to the SAME SHA you pinned privacy-review-gate.yml to.
+          The default floats (#282), so the job warns when this is not a
+          commit SHA.
         default: 'main'
         type: string
     secrets:
@@ -58,26 +71,35 @@ on:
 jobs:
   gate:
     name: Privacy review
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
     if: github.event_name == 'pull_request' || github.event_name == 'pull_request_review'
+    # A newer push or review cancels the older evaluation, so an older run
+    # cannot overwrite the comment after a newer one.
+    concurrency:
+      group: privacy-review-gate-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
     outputs:
       triggered: ${{ steps.gate.outputs.triggered }}
     steps:
       - name: Checkout repository under test
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
           fetch-depth: 0  # the base must be reachable for the changed-files diff
+          dissociate: true  # the composite checkout below shares the Blacksmith git mirror
 
-      # Load the composite action at the caller-pinned ref into a fixed path,
-      # then invoke it locally. Keeps the action reference immutable (no mutable
-      # cross-repo @main) while honouring the repo's SHA-pin policy.
+      # Load the composite action at the caller's actions-ref into a fixed
+      # path, then invoke it locally. Immutable only when actions-ref is a
+      # commit SHA (the Outcome step warns otherwise).
       - name: Checkout privacy-review-gate composite action
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           repository: sparkgeo/github-actions
           ref: ${{ inputs.actions-ref }}
           path: .sparkgeo-github-actions
+          sparse-checkout: |
+            .github/actions/privacy-review-gate
           persist-credentials: false
 
       - id: gate
@@ -89,3 +111,13 @@ jobs:
           pia-link-pattern: ${{ inputs.pia-link-pattern }}
           use-privado-signal: ${{ inputs.use-privado-signal }}
           token: ${{ secrets.reviewer-token || github.token }}
+          comment: ${{ inputs.comment }}
+
+      - name: Outcome
+        if: ${{ always() }}
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          if ! [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning title=privacy-review::actions-ref ${ACTIONS_REF} is not a commit SHA, so the gate code can change under this pin; set it to the SHA privacy-review-gate.yml is pinned to"
+          fi

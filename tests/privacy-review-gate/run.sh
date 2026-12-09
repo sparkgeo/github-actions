@@ -39,7 +39,7 @@ run ok pr-complete.json reviews-approved.json changed-models.txt --members membe
 [ "$(j ok .link)" = "docs/pia/user-locations.md" ] || fail "pia link"
 grep -q 'src/models/user.py.*matches \*\*/models/\*\*' "${TMP}/ok.summary" || fail "path reason"
 grep -q 'section is filled in' "${TMP}/ok.summary" || fail "self-declared trigger"
-head -1 "${TMP}/ok.md" | grep -q '^<!-- privacy-review-gate -->$' || fail "comment marker"
+[ "$(head -n 1 "${TMP}/ok.md")" = "<!-- privacy-review-gate -->" ] || fail "comment marker"
 
 echo "== triggered, missing everything: no label, approval from a non-member only, no link"
 jq '.labels = [] | .body = "## Summary\n\nAdd phone to the users table.\n"' "${FIX}/pr-complete.json" > "${FIX}/pr-missing.json"

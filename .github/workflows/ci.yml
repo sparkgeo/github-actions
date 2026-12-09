@@ -4119,23 +4119,54 @@ jobs:
   # members, changed-file lists and privado reports (no API calls).
   privacy-review-gate:
     name: Privacy Review Gate
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
       - name: Harden the runner (block egress)
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411  # v2.19.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
           egress-policy: block
           allowed-endpoints: >
             github.com:443
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
 
       - name: Fixtures
         run: tests/privacy-review-gate/run.sh
+
+  # Dogfood the reusable workflow on this PR with a path list that matches
+  # nothing and no privado signal: it must report "not triggered" and post
+  # nothing. Push and schedule runs skip it (the gate needs a PR).
+  privacy-review-gate-workflow:
+    name: Privacy Review Gate (workflow)
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/privacy-review-gate.yml
+    with:
+      privacy-paths: 'no/such/path/**'
+      use-privado-signal: false
+      comment: false
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  privacy-review-gate-workflow-verify:
+    name: Privacy Review Gate (workflow) verify
+    if: github.event_name == 'pull_request'
+    needs: privacy-review-gate-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: The workflow ran and was not triggered
+        env:
+          TRIGGERED: ${{ needs.privacy-review-gate-workflow.outputs.triggered }}
+        run: |
+          [ "${TRIGGERED}" = "false" ] || { echo "::error title=privacy-review::expected triggered=false from the workflow, got '${TRIGGERED}'"; exit 1; }
 
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate

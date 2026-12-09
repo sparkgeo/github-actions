@@ -109,11 +109,14 @@ runs:
         set -e
         echo "rc=${rc}" >> "${GITHUB_OUTPUT}"
 
+    # The comment goes out with the job's own token, never the reviewer
+    # token, so only a github-actions[bot] comment is ours to edit. Fork and
+    # Dependabot PRs get a read-only token: skip, as the sibling actions do.
     - name: Post or update the PR comment
-      if: ${{ inputs.comment == 'true' }}
+      if: ${{ inputs.comment == 'true' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
       shell: bash
       env:
-        GH_TOKEN: ${{ inputs.token }}
+        GH_TOKEN: ${{ github.token }}
         GH_REPO: ${{ github.repository }}
         PR: ${{ github.event.pull_request.number }}
         BODY_FILE: ${{ steps.collect.outputs.dir }}/comment.md
@@ -121,11 +124,14 @@ runs:
       run: |
         set -euo pipefail
         [ -s "${BODY_FILE}" ] || exit 0
-        ID="$(gh api "repos/${GH_REPO}/issues/${PR}/comments?per_page=100" --jq '[.[] | select(.body | startswith("<!-- privacy-review-gate -->"))] | first | .id // empty')"
+        ID="$(gh api --paginate "repos/${GH_REPO}/issues/${PR}/comments?per_page=100" \
+          | jq -r '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- privacy-review-gate -->"))) | .id' | head -n 1)"
         if [ -n "${ID}" ]; then
-          gh api -X PATCH "repos/${GH_REPO}/issues/comments/${ID}" -F body=@"${BODY_FILE}" > /dev/null
+          gh api -X PATCH "repos/${GH_REPO}/issues/comments/${ID}" -F body=@"${BODY_FILE}" > /dev/null \
+            || echo "::warning title=privacy-review::could not update the PR comment (needs pull-requests: write)"
         elif [ "${TRIGGERED}" = "true" ]; then
-          gh pr comment "${PR}" --body-file "${BODY_FILE}"
+          gh pr comment "${PR}" --body-file "${BODY_FILE}" \
+            || echo "::warning title=privacy-review::could not post the PR comment (needs pull-requests: write)"
         fi
 
     - name: Outcome
