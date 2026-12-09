@@ -29,6 +29,9 @@ Every PR that adds or modifies a workflow or composite action must satisfy all o
 
 [ ] actionlint and zizmor pass locally before pushing (see Local setup below)
 
+[ ] Workflow calls a model (reviewer, triage, tester, scanner, pentest agent)? Follow docs/ai-security-agent-rule.md:
+    a row in docs/ai-agents.md, one key per agent, read-only, trusted PRs only, never a required check
+
 [ ] Any scanner whose findings carry a severity and can block a merge exposes
     `fail-on-severity` with exactly critical | high | medium | low | none — see
     docs/gate-policy.md (secret scanners and correctness linters are exempt there). Tools without a
