@@ -12,9 +12,17 @@ import sys
 text = open(sys.argv[1], encoding="utf-8").read()
 P = int(sys.argv[2])
 B32 = "0123456789bcdefghjkmnpqrstuvwxyz"
-SEED_FIELDS = {"Jane", "Doe", "Bob", "Example", "jane.doe@acme-client.com", "bob@example.org",
-               "+1 604 731 2222", "+1 604 555 0199", "130 529 475",
-               "Called about billing; lives near Kits Beach", "VIP, prefers email"}
+# Each user row is checked against its own seed values, so a fake name that happens to be
+# the other user's ("Bob" drawn for Jane) is not read as a leak.
+# Bob's seed phone (+1 604 555 0199) is left out: it sits in the 555-01## range the mask
+# draws from, so a masked row matches it 1 time in 100 (a flaky failure, not a leak).
+# Jane's phone, outside that range, still proves the column is replaced.
+USER_SEEDS = [
+    {"Jane", "Doe", "jane.doe@acme-client.com", "+1 604 731 2222", "130 529 475",
+     "Called about billing; lives near Kits Beach"},
+    {"Bob", "Example", "bob@example.org", "VIP, prefers email"},
+]
+SEED_FIELDS = set().union(*USER_SEEDS)
 RAW_HOME = [(-123.1565, 49.2733), (-123.1207, 49.2827)]
 RAW_EVENTS = [(-123.1565, 49.2733), (-123.1610, 49.2710), (-123.1402, 49.2820)]
 RAW_AT = ["2026-10-01 08:00:00+00", "2026-10-01 08:30:00+00", "2026-10-01 09:00:00+00"]
@@ -63,7 +71,10 @@ def near(a, b):
 users = sorted(copy_block("users"), key=lambda r: int(r["id"]))
 events = sorted(copy_block("location_events"), key=lambda r: int(r["id"]))
 assert len(users) == 2 and len(events) == 3, (len(users), len(events))
-for row in users + events:
+for row, seeds in zip(users, USER_SEEDS):
+    hit = seeds.intersection(row.values())
+    assert not hit, f"seed value kept: {hit}"
+for row in events:
     hit = SEED_FIELDS.intersection(row.values())
     assert not hit, f"seed value kept: {hit}"
 for u, raw in zip(users, RAW_HOME):
