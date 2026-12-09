@@ -3357,19 +3357,17 @@ jobs:
   # mode: index.html carries known violations, clean.html none.
   a11y:
     name: Accessibility Scan
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
-      - name: Harden the runner (block egress)
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411  # v2.19.4
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
-          egress-policy: block
-          allowed-endpoints: >
-            github.com:443
-            registry.npmjs.org:443
+          egress-policy: audit
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
 
@@ -3395,6 +3393,40 @@ jobs:
           CLEAN="$(jq -r '.pages[] | select(.url | endswith("/clean.html")) | .violations' "${SUMMARY}")"
           [ "${CLEAN}" = "0" ] || { echo "::error title=a11y::clean.html should have 0 violations, got ${CLEAN}"; exit 1; }
           [ -s "${RUNNER_TEMP}/a11y/report.html" ] || { echo "::error title=a11y::no HTML report"; exit 1; }
+
+  # Dogfood a11y-scan.yml at the PR head on the fixture site, report-only.
+  a11y-workflow:
+    name: Accessibility Scan (workflow)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/a11y-scan.yml
+    with:
+      build-dir: tests/a11y/fixtures/site
+      urls-file: tests/a11y/fixtures/urls.txt
+      fail-on-violations: false
+      artifact-name: a11y-report-dogfood
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  a11y-workflow-verify:
+    name: Accessibility Scan (workflow outputs)
+    needs: a11y-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Check the workflow outputs
+        env:
+          PAGES: ${{ needs.a11y-workflow.outputs.page-count }}
+          VIOLATIONS: ${{ needs.a11y-workflow.outputs.violation-count }}
+        run: |
+          if [ "${PAGES}" != "2" ] || [ "${VIOLATIONS:-0}" -lt 3 ]; then
+            echo "::error title=a11y::workflow outputs pages=${PAGES} violations=${VIOLATIONS} (want 2 and at least 3)"; exit 1
+          fi
 
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
