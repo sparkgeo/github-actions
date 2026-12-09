@@ -57,6 +57,9 @@ on:
       warn-count:
         description: 'Runtimes within warn-days of end of life'
         value: ${{ jobs.eol.outputs.warn-count }}
+      unknown-count:
+        description: 'Versions with no endoflife.date answer (unknown product or cycle, or the API unreachable with nothing cached)'
+        value: ${{ jobs.eol.outputs.unknown-count }}
 
 # No permissions block: a reusable workflow inherits the caller job's granted
 # permissions. The caller grants `contents: read` and `issues: write` (drop it
@@ -68,11 +71,12 @@ jobs:
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     concurrency:
-      group: eol-check-${{ github.workflow }}-${{ github.ref }}
-      cancel-in-progress: false  # an interrupted run could leave an issue half-updated
+      group: eol-check-${{ github.repository }}-${{ inputs.working-directory }}
+      cancel-in-progress: false  # issues are per repo: runs from any ref or caller queue, not race
     outputs:
       eol-count: ${{ steps.check.outputs.eol-count }}
       warn-count: ${{ steps.check.outputs.warn-count }}
+      unknown-count: ${{ steps.check.outputs.unknown-count }}
     steps:
       - name: Checkout repository under test
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3

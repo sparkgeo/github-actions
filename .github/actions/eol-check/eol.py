@@ -18,15 +18,20 @@ and unknown-count for GITHUB_OUTPUT.
 
 import argparse
 import datetime
+import http.client
 import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
-import tomllib
+try:
+    import tomllib  # Python 3.11+
+except ModuleNotFoundError:  # older runner Python: read requires-python with a regex instead
+    tomllib = None
 
 # Docker image and asdf tool names whose endoflife.date product name differs;
 # any other name is looked up as-is.
@@ -35,6 +40,10 @@ DOCKER_PRODUCTS = {"python", "node", "golang", "postgres", "redis", "nginx", "al
                    "ruby", "php", "mysql", "mariadb", "mongo", "eclipse-temurin", "rabbitmq", "elasticsearch"}
 VERSION = re.compile(r"v?(\d+(?:\.\d+)*)")
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "vendor"}
+PRODUCT = re.compile(r"^[a-z0-9][a-z0-9._+-]*$")  # endoflife.date product names; also keeps the cache path inside --cache
+RETRY_SECONDS = float(os.environ.get("EOL_RETRY_SECONDS", "5"))  # tests set 0
+# One clause of a version range: an optional operator, then a version (PEP 440 or npm semver).
+CLAUSE = re.compile(r"(<=|>=|==|~=|!=|<|>|\^|~|=)?\s*v?(\d+(?:\.\d+)*)")
 
 
 def first_version(text):
@@ -42,68 +51,143 @@ def first_version(text):
     return m.group(1) if m else None
 
 
-def files(root, name):
-    for path in sorted(root.rglob(name)):
-        if not SKIP_DIRS & set(path.relative_to(root).parts):
-            yield path
+def lower_bound(spec):
+    # Lowest version a range allows: "<3.13,>=3.8" -> 3.8, ">=18 <21 || ^16" -> 16. Upper bounds and != are ignored.
+    if not isinstance(spec, str):
+        return None
+    lows = [v for op, v in CLAUSE.findall(spec) if op not in ("<", "<=", "!=")]
+    return min(lows, key=lambda v: tuple(int(x) for x in v.split(".")), default=None)
+
+
+def prop(value):
+    # Escape a workflow-command property (file=...), so a file name cannot end the annotation early.
+    return value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace(":", "%3A").replace(",", "%2C")
+
+
+def valid(product, source):
+    if PRODUCT.match(product) and ".." not in product:
+        return True
+    print(f"::warning title=eol-check::skipped product name {product!r} from {prop(str(source))}: not an endoflife.date name",
+          file=sys.stderr)
+    return False
+
+
+def walk(root):
+    # One pass over the tree; SKIP_DIRS are pruned, not walked and filtered.
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+        for name in sorted(filenames):
+            yield Path(dirpath) / name
+
+
+def read(path):
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as err:
+        print(f"::warning file={prop(os.path.relpath(path))},title=eol-check::cannot read ({err}); skipped", file=sys.stderr)
+        return None
+
+
+def manifest(path, loads):
+    # A malformed manifest is a warning, not a crash: the rest of the tree is still checked.
+    text = read(path)
+    try:
+        data = loads(text) if text else {}
+    except ValueError as err:  # json.JSONDecodeError and tomllib.TOMLDecodeError are both ValueError
+        print(f"::warning file={prop(os.path.relpath(path))},title=eol-check::cannot parse ({err}); skipped", file=sys.stderr)
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def requires_python(path):
+    if tomllib:
+        project = manifest(path, tomllib.loads).get("project")
+        return project.get("requires-python") if isinstance(project, dict) else None
+    m = re.search(r"^\s*requires-python\s*=\s*[\"']([^\"']*)", read(path) or "", re.MULTILINE)
+    return m.group(1) if m else None
 
 
 def detect(root):
     found = []  # (product, version, source)
 
     def add(product, version, path):
-        if version:
+        if version and valid(product, path):
             # Relative to the working directory (the repository root in Actions), so annotations land on the file.
             found.append((ALIASES.get(product, product), version, os.path.relpath(path)))
 
-    for p in files(root, ".python-version"):
-        add("python", first_version(p.read_text()), p)
-    for p in files(root, "pyproject.toml"):
-        project = tomllib.loads(p.read_text()).get("project", {})
-        add("python", first_version(project.get("requires-python")), p)
-    for p in files(root, ".nvmrc"):
-        text = p.read_text().strip()
+    paths = list(walk(root))
+
+    def files(match):
+        return [p for p in paths if match(p.name)]
+
+    for p in files(lambda n: n == ".python-version"):
+        add("python", first_version(read(p)), p)
+    for p in files(lambda n: n == "pyproject.toml"):
+        add("python", lower_bound(requires_python(p)), p)
+    for p in files(lambda n: n == ".nvmrc"):
+        text = (read(p) or "").strip()
         add("nodejs", first_version(text) if re.match(r"^v?\d", text) else None, p)
-    for p in files(root, "package.json"):
-        engines = json.loads(p.read_text() or "{}").get("engines") or {}
-        add("nodejs", first_version(engines.get("node")), p)
-    for p in files(root, "go.mod"):
-        m = re.search(r"^go\s+(\d+\.\d+)", p.read_text(), re.MULTILINE)
+    for p in files(lambda n: n == "package.json"):
+        engines = manifest(p, json.loads).get("engines")
+        add("nodejs", lower_bound(engines.get("node")) if isinstance(engines, dict) else None, p)
+    for p in files(lambda n: n == "go.mod"):
+        m = re.search(r"^go\s+(\d+\.\d+)", read(p) or "", re.MULTILINE)
         add("go", m.group(1) if m else None, p)
-    for p in [*files(root, "Dockerfile"), *files(root, "*.Dockerfile"), *files(root, "Dockerfile.*")]:
-        for m in re.finditer(r"^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)", p.read_text(), re.MULTILINE | re.IGNORECASE):
+    for p in files(lambda n: n == "Dockerfile" or n.endswith(".Dockerfile") or n.startswith("Dockerfile.")):
+        for m in re.finditer(r"^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)", read(p) or "", re.MULTILINE | re.IGNORECASE):
             image = m.group(1).split("@")[0]
             name, _, tag = image.rpartition(":") if ":" in image.split("/")[-1] else (image, "", "")
             base = name.split("/")[-1]
             if base in DOCKER_PRODUCTS and re.match(r"^\d", tag):
                 add(base, first_version(tag), p)
-    for p in files(root, ".tool-versions"):
-        for line in p.read_text().splitlines():
+    for p in files(lambda n: n == ".tool-versions"):
+        for line in (read(p) or "").splitlines():
             parts = line.split("#")[0].split()
             if len(parts) >= 2 and re.match(r"^\d", parts[1]):
                 add(parts[0], parts[1], p)
     return found
 
 
+def cycles_of(body):
+    # The API returns a list of cycle objects; anything else (an error page, a changed schema) is treated as no response.
+    data = json.loads(body)
+    if not isinstance(data, list) or not all(isinstance(c, dict) and "cycle" in c for c in data):
+        raise ValueError("response is not a list of cycles")
+    return data
+
+
 def fetch(api, product, cache):
     cached = cache / f"{product}.json" if cache else None
-    try:
-        with urllib.request.urlopen(api.format(product), timeout=20) as resp:  # nosec B310 - https, or file:// in tests
-            body = resp.read()
-        data = json.loads(body)
-        if cached:
-            cached.write_bytes(body)
-        return data, "live"
-    except urllib.error.HTTPError as err:
-        if err.code == 404:
-            return None, "unknown product"
-        reason = f"HTTP {err.code}"
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as err:
-        reason = str(err)
+    # Three tries: on a quarterly schedule the cache below has usually been evicted, so a transient error must not decide.
+    for attempt in range(3):
+        if attempt:
+            time.sleep(RETRY_SECONDS * attempt)
+        try:
+            with urllib.request.urlopen(api.format(product), timeout=20) as resp:  # nosec B310 - https, or file:// in tests
+                body = resp.read()
+            data = cycles_of(body)
+            if cached:
+                cached.write_bytes(body)
+            return data, "live"
+        except urllib.error.HTTPError as err:
+            if err.code == 404:
+                return None, "unknown product"
+            reason = f"HTTP {err.code}"
+            if err.code != 429 and err.code < 500:
+                break
+        # OSError covers URLError, timeouts and resets; HTTPException covers IncompleteRead; ValueError covers bad JSON.
+        except (OSError, http.client.HTTPException, ValueError) as err:
+            reason = str(err) or type(err).__name__
     if cached and cached.is_file():
+        try:
+            data = cycles_of(cached.read_bytes())
+        except (OSError, ValueError) as err:
+            print(f"::warning title=eol-check::endoflife.date unreachable for {product} ({reason}) and the cached "
+                  f"response is unreadable ({err}); skipped", file=sys.stderr)
+            return None, "unreachable"
         print(f"::warning title=eol-check::endoflife.date unreachable for {product} ({reason}); using the cached response",
               file=sys.stderr)
-        return json.loads(cached.read_text()), "cached"
+        return data, "cached"
     print(f"::warning title=eol-check::endoflife.date unreachable for {product} ({reason}) and nothing cached; skipped",
           file=sys.stderr)
     return None, "unreachable"
@@ -139,7 +223,7 @@ def main():
     ap.add_argument("--api", default="https://endoflife.date/api/{}.json", help="URL template; tests use file://")
     args = ap.parse_args()
     root = Path(args.root).resolve()
-    today = datetime.date.fromisoformat(args.today) if args.today else datetime.datetime.now(datetime.UTC).date()
+    today = datetime.date.fromisoformat(args.today) if args.today else datetime.datetime.now(datetime.timezone.utc).date()
     cache = Path(args.cache) if args.cache else None
     if cache:
         cache.mkdir(parents=True, exist_ok=True)
@@ -149,7 +233,8 @@ def main():
         product, _, version = pair.partition(":")
         if not version:
             sys.exit(f"::error title=eol-check::products entry '{pair}' must be product:version")
-        explicit.append((ALIASES.get(product, product), version, "products input"))
+        if valid(product, "products input"):
+            explicit.append((ALIASES.get(product, product), version, "products input"))
     named = {p for p, _, _ in explicit}
     entries = sorted(set(explicit + [d for d in detect(root) if d[0] not in named]))
 
@@ -169,9 +254,10 @@ def main():
                      "source": source, "status": status, "eol": date.isoformat() if date else (cycle or {}).get("eol"),
                      "latest_cycle": latest, "severity": severity if status == "eol" else "",
                      "response": origin})
-        where = "" if source == "products input" else f"file={source},"
+        where = "" if source == "products input" else f"file={prop(source)},"
         if status == "eol":
-            print(f"::error {where}title=eol-check::{product} {version} reached end of life on {rows[-1]['eol']} "
+            when = f"on {date}" if date else "(endoflife.date gives no date)"
+            print(f"::error {where}title=eol-check::{product} {version} reached end of life {when} "
                   f"({severity} finding); latest cycle is {latest}", file=sys.stderr)
         elif status == "warn":
             print(f"::warning {where}title=eol-check::{product} {version} reaches end of life on {date} "
@@ -179,12 +265,13 @@ def main():
 
     Path(args.out).write_text(json.dumps(rows, indent=2))
     lines = [f"### End-of-life check ({today})", "",
-             "| Product | Version | Cycle | End of life | Latest cycle | Status | Source |",
-             "|---|---|---|---|---|---|---|"]
+             "| Product | Version | Cycle | End of life | Latest cycle | Status | Response | Source |",
+             "|---|---|---|---|---|---|---|---|"]
     lines += [f"| {r['product']} | {r['version']} | {r['cycle'] or '-'} | {r['eol'] or '-'} | {r['latest_cycle'] or '-'} | "
-              f"{r['status']}{' (' + r['severity'] + ')' if r['severity'] else ''} | `{r['source']}` |" for r in rows]
+              f"{r['status']}{' (' + r['severity'] + ')' if r['severity'] else ''} | {r['response']} | `{r['source']}` |"
+              for r in rows]
     if not rows:
-        lines.append("| - | - | - | - | - | nothing detected | - |")
+        lines.append("| - | - | - | - | - | nothing detected | - | - |")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as handle:
             handle.write("\n".join(lines) + "\n")

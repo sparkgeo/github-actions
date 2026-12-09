@@ -8,12 +8,18 @@ description: |
   A runtime past its end of life is a finding (High when production is true,
   Medium otherwise, Step 25): an error annotation, a row in the job summary,
   and one issue per finding labelled security-finding + sla:<severity> +
-  end-of-life, updated in place on later runs. A runtime within warn-days is
-  a warning only. The job does not fail on findings; the issues carry them.
+  end-of-life, updated in place on later runs (private repos only, per
+  docs/findings-labels.md; a public repo gets the annotations and summary).
+  A runtime within warn-days is a warning only. The job does not fail on
+  findings; the issues carry them. A malformed manifest is a warning and is
+  skipped.
 
-  The endoflife.date API is in beta, so each response is cached with
-  actions/cache and read back when the API is unreachable; with nothing
-  cached the product is reported unknown and the check fails open.
+  The endoflife.date API is in beta, so each request is tried three times and
+  each response is cached with actions/cache and read back when the API is
+  unreachable; with nothing cached the product is reported unknown (see
+  unknown-count) and the check fails open. GitHub evicts a cache unused for
+  7 days, so on a quarterly schedule the retries carry most of the load.
+  Runs on the runner's python3 (3.9 or later).
 
   Required permissions on the calling job: contents: read, plus issues: write
   when open-issues is true.
