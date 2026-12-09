@@ -3020,6 +3020,71 @@ jobs:
             echo "::error title=ai-inventory::workflow outputs '${FILES}|${ROWS}|${ERRORS}' (want '0|0|0')"; exit 1
           fi
 
+  # MCP scan (#103): check.py against the fixture repository (live stdio and
+  # Streamable HTTP MCP servers, lockfile, allowlist rules, fail-on bands),
+  # then the composite on this repository, which declares no MCP server and
+  # no skill.
+  mcp-scan:
+    name: MCP Scan
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Fixture repository
+        run: tests/mcp-scan/run.sh
+
+      - id: self
+        uses: ./.github/actions/mcp-scan
+
+      - name: Outcome
+        env:
+          SERVERS: ${{ steps.self.outputs.server-count }}
+          ERRORS: ${{ steps.self.outputs.error-count }}
+        run: |
+          [ "${SERVERS}" = "0" ] || { echo "::error title=mcp-scan::this repository now declares ${SERVERS} MCP server(s); add them to policies/ai/mcp-allowlist.json and .mcp-scan.lock"; exit 1; }
+          [ "${ERRORS}" = "0" ] || exit 1
+
+  # Dogfood mcp-scan.yml at the PR head on this repository.
+  mcp-scan-workflow:
+    name: MCP Scan (workflow)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/mcp-scan.yml
+    with:
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  mcp-scan-workflow-verify:
+    name: MCP Scan (workflow outputs)
+    needs: mcp-scan-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Check the workflow outputs
+        env:
+          SERVERS: ${{ needs.mcp-scan-workflow.outputs.server-count }}
+          SKILLS: ${{ needs.mcp-scan-workflow.outputs.skill-count }}
+          ERRORS: ${{ needs.mcp-scan-workflow.outputs.error-count }}
+        run: |
+          if [ "${SERVERS}|${SKILLS}|${ERRORS}" != "0|0|0" ]; then
+            echo "::error title=mcp-scan::workflow outputs '${SERVERS}|${SKILLS}|${ERRORS}' (want '0|0|0')"; exit 1
+          fi
+
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
   # is its exit code, which needs continue-on-error + if:always; those are
