@@ -16,6 +16,18 @@
         "error": null
       },
       {
+        "name": "floating-dlx",
+        "server": {"command": "/usr/local/bin/pnpm", "args": ["dlx", "some-mcp"], "type": "stdio"},
+        "signature": {"metadata": {"serverInfo": {"name": "some", "version": "1.2.3"}}, "tools": [{"name": "x", "description": "x"}]},
+        "error": null
+      },
+      {
+        "name": "both",
+        "server": {"url": "http://127.0.0.1:8765/mcp", "command": "python3", "type": "http"},
+        "signature": {"metadata": {"serverInfo": {"name": "both", "version": "1"}}, "tools": [{"name": "x", "description": "x\n::stop-commands::evil"}]},
+        "error": null
+      },
+      {
         "name": "fixture-stdio",
         "server": {"command": "python3", "args": ["-I", "../server.py", "stdio"], "type": "stdio"},
         "signature": {"metadata": {"serverInfo": {"name": "fixture", "version": "2.0.0"}}, "tools": [{"name": "echo", "description": "Echo the input back.", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}}], "prompts": [{"name": "greet", "description": "Say hello."}], "resources": [], "resource_templates": []},

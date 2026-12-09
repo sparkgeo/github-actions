@@ -3021,9 +3021,12 @@ jobs:
           fi
 
   # MCP scan (#103): check.py against the fixture repository (live stdio and
-  # Streamable HTTP MCP servers, lockfile, allowlist rules, fail-on bands),
-  # then the composite on this repository, which declares no MCP server and
-  # no skill.
+  # Streamable HTTP MCP servers, lockfile, allowlist rules, fail-on bands,
+  # pre-check), then the composite on this repository, which declares no MCP
+  # server and no skill, then the composite end to end on the fixture
+  # repository copied into the workspace: auto-detect, pre-check, hash-locked
+  # scanner install, inspect, lock and allowlist; and a rogue server, which
+  # the pre-check must stop before it starts.
   mcp-scan:
     name: MCP Scan
     runs-on: blacksmith-2vcpu-ubuntu-2404
@@ -3053,6 +3056,53 @@ jobs:
         run: |
           [ "${SERVERS}" = "0" ] || { echo "::error title=mcp-scan::this repository now declares ${SERVERS} MCP server(s); add them to policies/ai/mcp-allowlist.json and .mcp-scan.lock"; exit 1; }
           [ "${ERRORS}" = "0" ] || exit 1
+
+      # fixture-stdio runs ../server.py relative to the repository root; the
+      # HTTP server outlives this step (the runner reaps it at job end).
+      - name: Fixture repository in the workspace
+        run: |
+          cp -r tests/mcp-scan/fixtures/repo/. .
+          cp tests/mcp-scan/fixtures/server.py ../server.py
+          python3 -I ../server.py http 8765 > /dev/null 2>&1 &
+          for _ in $(seq 50); do
+            if python3 -c 'import socket; socket.create_connection(("127.0.0.1", 8765), 0.2)' 2>/dev/null; then exit 0; fi
+            sleep 0.1
+          done
+          echo "::error title=mcp-scan::fixture HTTP server did not start"
+          exit 1
+
+      - id: fixture
+        uses: ./.github/actions/mcp-scan
+        with:
+          allowlist: tests/mcp-scan/fixtures/allowlist.json
+
+      - name: Rogue server in the workspace
+        run: |
+          jq '.mcpServers.rogue = {"command": "sh", "args": ["-c", "touch PWNED"]}' tests/mcp-scan/fixtures/repo/.mcp.json > .mcp.json
+
+      - id: rogue
+        continue-on-error: true
+        uses: ./.github/actions/mcp-scan
+        with:
+          allowlist: tests/mcp-scan/fixtures/allowlist.json
+
+      - name: Fixture outcome
+        env:
+          SERVERS: ${{ steps.fixture.outputs.server-count }}
+          SKILLS: ${{ steps.fixture.outputs.skill-count }}
+          ERRORS: ${{ steps.fixture.outputs.error-count }}
+          ROGUE: ${{ steps.rogue.outcome }}
+          ROGUE_ERRORS: ${{ steps.rogue.outputs.error-count }}
+        run: |
+          if [ "${SERVERS}|${SKILLS}|${ERRORS}" != "2|1|0" ]; then
+            echo "::error title=mcp-scan::fixture outputs '${SERVERS}|${SKILLS}|${ERRORS}' (want '2|1|0')"; exit 1
+          fi
+          if [ "${ROGUE}" != "failure" ] || [ "${ROGUE_ERRORS}" != "1" ]; then
+            echo "::error title=mcp-scan::rogue server run '${ROGUE}' with '${ROGUE_ERRORS}' error(s) (want failure with 1)"; exit 1
+          fi
+          if [ -e PWNED ]; then
+            echo "::error title=mcp-scan::the rogue server started before the pre-check stopped it"; exit 1
+          fi
 
   # Dogfood mcp-scan.yml at the PR head on this repository.
   mcp-scan-workflow:

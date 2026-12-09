@@ -7,10 +7,12 @@ name: MCP Scan
 # line, URL or version, or whose descriptions no longer match .mcp-scan.lock
 # fails the job. See docs/mcp-scan.md.
 #
-# The scanner starts every stdio server the configuration declares, so call
-# this on trusted branches only (not pull_request_target, not fork PRs with
-# secrets). local-only (default) keeps tool descriptions on the runner;
-# local-only: false sends them to the Snyk analysis API.
+# A pre-check reads the configuration files before the scanner starts
+# anything: a server that is not on the allowlist at its pinned command line
+# or URL never runs. Allowlisted servers do run, as the runner user, so call
+# this with no secrets in the job and never from pull_request_target.
+# local-only (default) keeps tool descriptions on the runner; local-only:
+# false sends them to the Snyk analysis API and needs the snyk-token secret.
 #
 # Deliberately does NOT use step-security/harden-runner: this workflow runs in
 # the caller's context and may be consumed by private repos where third-party
@@ -24,8 +26,8 @@ on:
         default: ''
         type: string
       fail-on:
-        description: 'Minimum finding level to fail: high|medium|low (local-only: false only)'
-        default: 'high'
+        description: 'Minimum finding level to fail: high|medium|low; empty means high (local-only: false only)'
+        default: ''
         type: string
       local-only:
         description: 'Do not send tool descriptions to the Snyk analysis API; use local checks only'
@@ -35,6 +37,18 @@ on:
         description: 'Allowlist JSON in the calling repository; empty uses the bundled policies/ai/mcp-allowlist.json'
         default: ''
         type: string
+      lock-file:
+        description: 'Lockfile of tool-description and skill hashes, relative to the repository root'
+        default: '.mcp-scan.lock'
+        type: string
+      skills:
+        description: 'Comma-separated globs of skill folders and plugin manifests pinned by hash'
+        default: '.claude/skills/*,.claude-plugin/plugin.json,.claude-plugin/marketplace.json'
+        type: string
+      server-timeout:
+        description: 'Seconds to wait for each MCP server'
+        default: 10
+        type: number
       actions-ref:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the composite
@@ -50,6 +64,10 @@ on:
         description: 'Job timeout in minutes'
         default: 10
         type: number
+    secrets:
+      snyk-token:
+        description: 'Snyk API token; required only with local-only: false'
+        required: false
     outputs:
       server-count:
         description: 'MCP servers declared'
@@ -100,3 +118,7 @@ jobs:
           fail-on: ${{ inputs.fail-on }}
           local-only: ${{ inputs.local-only }}
           allowlist: ${{ inputs.allowlist-path }}
+          lock-file: ${{ inputs.lock-file }}
+          skills: ${{ inputs.skills }}
+          server-timeout: ${{ inputs.server-timeout }}
+          snyk-token: ${{ secrets.snyk-token }}
