@@ -1,0 +1,33 @@
+# Must fail at this tier: Override in a flow mapping with a JSON-style quoted
+# key, and NotifyEnforcer behind a YAML anchor, in a namespaced policy (.yml).
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicyNamespaced
+metadata:
+  name: override-notify
+  namespace: demo
+spec:
+  kprobes:
+    - call: security_file_permission
+      syscall: false
+      args:
+        - index: 0
+          type: file
+        - index: 1
+          type: int
+      selectors:
+        - matchArgs:
+            - index: 0
+              operator: Prefix
+              values:
+                - /etc/shadow
+          matchActions:
+            - {"action": "Override", "argError": -1}
+        - matchArgs:
+            - index: 0
+              operator: Prefix
+              values:
+                - /etc/gshadow
+          matchActions:
+            - &notify
+              action: NotifyEnforcer
+            - *notify
