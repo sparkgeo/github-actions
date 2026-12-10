@@ -6,6 +6,8 @@ Reusable GitHub Actions composite actions and CI workflow for the Sparkgeo organ
 
 All action references in this repo are pinned to full commit SHAs. See [CONTRIBUTING.md](CONTRIBUTING.md) for authoring standards and how to add new actions.
 
+Every reusable workflow takes a required `actions-ref` input: the commit its composite actions load from. Pin it to the same SHA as the workflow. An empty value (for example an unset variable) fails the run instead of loading `main` (#282, #311).
+
 ## Workflow
 
 | Workflow | File | Triggers | Purpose |
@@ -175,6 +177,7 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | garak LLM Scan | [`garak`](.github/actions/garak/action.yml) | Runs NVIDIA garak probes against an LLM endpoint after a production-host guard; garak and CPU-only PyTorch from a hash-locked requirements file; JSONL/HTML reports; outputs the worst hit rate and whether any probe exceeds the threshold (does not fail by itself) | `target-config` (required), `target-type` (default: `rest`), `target-name`, `probes`, `generations`, `max-hit-rate` (default: `0.1`), `production-pattern` |
 | Runtime Scanners | [`runtime-scanners`](.github/actions/runtime-scanners/action.yml) | Installs or upgrades Trivy Operator (chart 0.36.0) and the Kubescape operator (chart 1.40.4, relevancy and node agent on, other scanners off) into the current kubectl context; namespace labelled with the #114 tags | `cluster-name` (required), `namespace` (default: `security-scanners`), `exclude-namespaces` (default: `actions-runner-system`), `namespace-labels`, chart `-version`/`-sha256` pairs, `trivy-operator-values`, `kubescape-values` |
 | Runtime Relevance | [`runtime-relevance`](.github/actions/runtime-relevance/action.yml) | Marks SARIF findings `runtime-relevant` true, false or `unknown` from the export (tag `runtime:not-loaded`) and exposes the export for the EPSS/KEV override's `runtime-relevance-file` | `findings-file`, `image-digest` (without it a finding is never marked not loaded), `max-age-days` (default `3`; an older export marks every finding unknown), `export-file`, `repository` (default: this repository), `token`. Outputs: `findings-file`, `export-file`, `not-loaded` |
+| KEV Trigger | [`kev-trigger`](.github/actions/kev-trigger/action.yml) | Matches KEV entries and CISA advisories added in a window against the caller's product list (exposure and owners from the asset register when given) and writes `matches.json` with one validation-trigger issue per match (#187). Run it only from a private repo. See [Threat Feeds](#threat-feeds-mirror-and-composite) | `feeds-dir`, `products`, `register`, `window-days`, `output` |
 
 ### GitHub Actionlint
 

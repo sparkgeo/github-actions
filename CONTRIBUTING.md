@@ -32,6 +32,10 @@ Every PR that adds or modifies a workflow or composite action must satisfy all o
 [ ] A reusable workflow that loads composites from this repository takes an
     `actions-ref` input with `required: true` and no default (#282), so a caller
     who pins the workflow by SHA also pins the composites. CI fails on a default.
+    The composite checkout uses `ref: ${{ inputs.actions-ref || 'actions-ref is empty' }}`:
+    an empty value (an unset variable) then fails the checkout instead of loading
+    the default branch (#311). The fallback contains spaces, so git cannot create it
+    as a branch or tag; never change it to a valid ref name. CI fails on any other form.
 [ ] A composite that downloads a binary verifies it against a SHA-256 committed in
     this repo, never only against a checksum file from the same release
     (see Bumping a pinned tool below)
@@ -106,7 +110,7 @@ Composites that download a release binary (gitleaks, tflint, syft, nuclei and ot
 3. Branch from `main`: `git checkout -b issue-<number>-<short-description>`
 4. Create the composite action under `.github/actions/<name>/action.yml` — satisfy all checklist items above
 5. Add a job for it in `.github/workflows/ci.yml` with minimum required permissions
-6. Update the composite actions table in `README.md` with a usage example
+6. Update the composite actions table in `README.md` with a usage example (a reusable workflow gets a row in the workflow table). The Actionlint check in CI fails when a workflow or `action.yml` has no index row, or a row links a file that does not exist
 7. Open a PR referencing the issue: `Closes #<number>`
 
 ## Migrating from the reusable workflow pattern
