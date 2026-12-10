@@ -31,6 +31,21 @@ on:
         description: 'Comma-separated rule names that fail the job'
         default: ''
         type: string
+      comment:
+        description: 'Keep one PR comment up to date with the findings (needs pull-requests: write)'
+        default: true
+        type: boolean
+      runs-on:
+        description: >-
+          Runner label. Default: Blacksmith x64. Use ubuntu-latest in repos
+          without the Blacksmith GitHub App (otherwise the job waits for a
+          runner until GitHub cancels it).
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      timeout-minutes:
+        description: 'Job timeout (dependency install plus cdk synth)'
+        default: 30
+        type: number
       actions-ref:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the cdk-nag
@@ -42,6 +57,9 @@ on:
       violation-count:
         description: 'Resilience violations'
         value: ${{ jobs.cdk-nag.outputs.violation-count }}
+      blocking-count:
+        description: 'Findings on strict-rules (they fail the job)'
+        value: ${{ jobs.cdk-nag.outputs.blocking-count }}
 
 # No permissions block: a reusable workflow inherits the caller job's granted
 # permissions. The caller grants `contents: read` and `pull-requests: write`
@@ -49,24 +67,34 @@ on:
 jobs:
   cdk-nag:
     name: cdk-nag resilience rules
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    # A newer push to the same ref replaces a running check of the same app.
+    concurrency:
+      group: dr-check-cdk-${{ github.repository }}-${{ github.workflow }}-${{ github.ref }}-${{ inputs.working-directory }}
+      cancel-in-progress: true
     outputs:
       violation-count: ${{ steps.nag.outputs.violation-count }}
+      blocking-count: ${{ steps.nag.outputs.blocking-count }}
     steps:
       - name: Checkout repository under test
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
+          dissociate: true  # the composite checkout below shares the Blacksmith git mirror
 
-      # Load the composite action at the caller-pinned ref into a fixed path,
-      # then invoke it locally. Keeps the action reference immutable (no mutable
-      # cross-repo @main) while honouring the repo's SHA-pin policy.
+      # Load the composite action at the caller's actions-ref into a fixed
+      # path, then invoke it locally. Immutable only when actions-ref is a
+      # commit SHA (the Outcome step warns otherwise).
       - name: Checkout cdk-nag composite action
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           repository: sparkgeo/github-actions
           ref: ${{ inputs.actions-ref }}
           path: .sparkgeo-github-actions
+          sparse-checkout: |
+            .github/actions/cdk-nag
+            policies/dr
           persist-credentials: false
 
       - id: nag
@@ -76,3 +104,13 @@ jobs:
           runtime: ${{ inputs.runtime }}
           rules: ${{ inputs.rules }}
           strict-rules: ${{ inputs.strict-rules }}
+          comment: ${{ inputs.comment }}
+
+      - name: Outcome
+        if: ${{ always() }}
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          if ! [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning title=dr-check-cdk::actions-ref ${ACTIONS_REF} is not a commit SHA, so the check code can change under this pin; set it to the SHA dr-check-cdk.yml is pinned to"
+          fi
