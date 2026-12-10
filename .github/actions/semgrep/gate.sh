@@ -11,6 +11,10 @@
 #   WARNING, MEDIUM        -> medium
 #   INFO, LOW              -> low
 #   INVENTORY, EXPERIMENT  -> not a finding (ignored)
+# With USE_SECURITY_SEVERITY=true (engine: opengrep), a finding whose rule
+# sets metadata.security-severity (Critical, High, Medium, Low, Info; GitLab
+# sast-rules do, #314) takes the higher of the two: those rules keep the real
+# rating there and a lower legacy level. The semgrep path keeps its ranking.
 # A finding blocks when its rank is at or above FAIL_ON; `none` never blocks.
 set -euo pipefail
 
@@ -29,14 +33,18 @@ jq -e 'has("results") and (.results | type == "array")' "${RESULTS_JSON}" > /dev
 
 # Escape workflow-command data and properties (%, CR, LF; ',' and ':' too in
 # properties) so text from the scanned repo cannot end or forge a command.
-# shellcheck disable=SC2016  # jq program: $r and $t are jq variables
+USE_SS=false; [ "${USE_SECURITY_SEVERITY:-false}" = true ] && USE_SS=true
+# shellcheck disable=SC2016  # jq program: $r, $t and $use are jq variables
 JQ_DEFS='
 def rank: {"CRITICAL":4,"ERROR":3,"HIGH":3,"WARNING":2,"MEDIUM":2,"INFO":1,"LOW":1}[.] // 0;
+def srank: {"CRITICAL":4,"HIGH":3,"MEDIUM":2,"LOW":1,"INFO":1}[.] // 0;
 def esc: gsub("%";"%25") | gsub("\r";"%0D") | gsub("\n";"%0A");
 def prop: esc | gsub(":";"%3A") | gsub(",";"%2C");
-[.results[] | .extra.severity |= ascii_upcase | select(.extra.severity | rank > 0)] as $r'
+[.results[] | .extra.severity |= ascii_upcase | select(.extra.severity | rank > 0)
+  | (if $use then (.extra.metadata["security-severity"] // "") | tostring | ascii_upcase | srank else 0 end) as $s
+  | if $s > (.extra.severity | rank) then .extra.severity = (["", "LOW", "MEDIUM", "HIGH", "CRITICAL"][$s]) else . end] as $r'
 
-read -r CRIT HIGH MED LOW MAXR BLOCKED < <(jq -r --argjson t "${T}" "${JQ_DEFS}"'
+read -r CRIT HIGH MED LOW MAXR BLOCKED < <(jq -r --argjson t "${T}" --argjson use "${USE_SS}" "${JQ_DEFS}"'
   | [($r | map(select(.extra.severity | rank == 4)) | length),
      ($r | map(select(.extra.severity | rank == 3)) | length),
      ($r | map(select(.extra.severity | rank == 2)) | length),
@@ -48,7 +56,7 @@ SCANNED=$(jq '[.paths.scanned[]?] | length' "${RESULTS_JSON}")
 MAX=$(echo "none low medium high critical" | cut -d' ' -f$((MAXR + 1)))
 TOTAL=$((CRIT + HIGH + MED + LOW))
 
-jq -r "${JQ_DEFS}"'
+jq -r --argjson use "${USE_SS}" "${JQ_DEFS}"'
   | $r[]
   | (if (.extra.severity | rank) >= 3 then "error" elif (.extra.severity | rank) == 2 then "warning" else "notice" end) as $kind
   | "::\($kind) file=\(.path | prop),line=\(.start.line),title=\("semgrep " + (.check_id | split(".") | last) | prop)::\(.extra.message | .[0:300] | esc)"' \
