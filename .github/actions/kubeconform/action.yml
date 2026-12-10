@@ -56,6 +56,7 @@ runs:
         SHA="${KUBECONFORM_SHA256:-${KNOWN[${KUBECONFORM_VERSION}/${ARCH}]:-}}"
         [ -n "${SHA}" ] || { echo "::error title=kubeconform::no recorded SHA-256 for kubeconform ${KUBECONFORM_VERSION} (${ARCH}); pass version-sha256"; exit 1; }
         curl -sSfL -o "${TMP}/kubeconform-linux-${ARCH}.tar.gz" "${BASE}/kubeconform-linux-${ARCH}.tar.gz"
+        [[ "${SHA}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::SHA must be 64 lower-case hex digits (no sha256: prefix)"; exit 1; }
         echo "${SHA}  ${TMP}/kubeconform-linux-${ARCH}.tar.gz" | sha256sum -c --quiet
         tar -xzf "${TMP}/kubeconform-linux-${ARCH}.tar.gz" -C "${TMP}" kubeconform
         # Installed to RUNNER_TEMP and invoked by absolute path; avoids GITHUB_PATH.

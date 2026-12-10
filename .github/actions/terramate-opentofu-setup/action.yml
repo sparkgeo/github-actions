@@ -52,6 +52,7 @@ runs:
         BASE="https://github.com/terramate-io/terramate/releases/download/v${VERSION}"
         TARBALL="terramate_${VERSION}_linux_${ARCH}.tar.gz"
         curl -sSfL -o "${TMP}/${TARBALL}" "${BASE}/${TARBALL}"
+        [[ "${SHA}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::SHA must be 64 lower-case hex digits (no sha256: prefix)"; exit 1; }
         echo "${SHA}  ${TMP}/${TARBALL}" | sha256sum -c --quiet
         tar -xzf "${TMP}/${TARBALL}" -C "${TMP}" terramate
         # On PATH for the steps below (and the caller's), as the upstream action

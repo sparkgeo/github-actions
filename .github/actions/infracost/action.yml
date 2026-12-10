@@ -106,6 +106,7 @@ runs:
         TARBALL="infracost-linux-${ARCH}.tar.gz"
         BASE="https://github.com/infracost/infracost/releases/download/v${INFRACOST_VERSION}"
         curl -sSfL --retry 3 -o "${TMP}/${TARBALL}" "${BASE}/${TARBALL}"
+        [[ "${SHA}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::SHA must be 64 lower-case hex digits (no sha256: prefix)"; exit 1; }
         echo "${SHA}  ${TMP}/${TARBALL}" | sha256sum -c --quiet
         tar -xzf "${TMP}/${TARBALL}" -C "${TMP}"
         # Installed to RUNNER_TEMP and invoked by absolute path; avoids GITHUB_PATH.

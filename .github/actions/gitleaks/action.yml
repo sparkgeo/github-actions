@@ -55,6 +55,7 @@ runs:
         [ -n "${SHA}" ] || { echo "::error title=gitleaks::no recorded SHA-256 for gitleaks ${GITLEAKS_VERSION} (${ARCH}); pass version-sha256"; exit 1; }
         TARBALL="gitleaks_${GITLEAKS_VERSION}_linux_${ARCH}.tar.gz"
         curl -sSfL -o "${TMP}/${TARBALL}" "${BASE}/${TARBALL}"
+        [[ "${SHA}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::SHA must be 64 lower-case hex digits (no sha256: prefix)"; exit 1; }
         echo "${SHA}  ${TMP}/${TARBALL}" | sha256sum -c --quiet
         tar -xzf "${TMP}/${TARBALL}" -C "${TMP}" gitleaks
         # Install to RUNNER_TEMP and invoke by absolute path in the next step;

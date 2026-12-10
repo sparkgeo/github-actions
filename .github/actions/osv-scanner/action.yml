@@ -66,6 +66,7 @@ runs:
         ASSET="osv-scanner_linux_${ARCH}"
         BASE="https://github.com/google/osv-scanner/releases/download/v${OSV_VERSION}"
         curl -sSfL -o "${TMP}/${ASSET}" "${BASE}/${ASSET}"
+        [[ "${SHA}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::SHA must be 64 lower-case hex digits (no sha256: prefix)"; exit 1; }
         echo "${SHA}  ${TMP}/${ASSET}" | sha256sum -c --quiet
         install "${TMP}/${ASSET}" "${RUNNER_TEMP}/osv-scanner"
 

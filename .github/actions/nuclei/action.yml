@@ -98,6 +98,7 @@ runs:
         [ -n "${SHA}" ] || { echo "::error title=nuclei::no recorded SHA-256 for nuclei ${VERSION} (${ARCH}); pass version-sha256"; exit 1; }
         ZIP="nuclei_${VERSION}_linux_${ARCH}.zip"
         curl -sSfL -o "${TMP}/${ZIP}" "${BASE}/${ZIP}"
+        [[ "${SHA}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::SHA must be 64 lower-case hex digits (no sha256: prefix)"; exit 1; }
         echo "${SHA}  ${TMP}/${ZIP}" | sha256sum -c --quiet
         unzip -q -o "${TMP}/${ZIP}" nuclei -d "${TMP}"
         # Installed to RUNNER_TEMP and invoked by absolute path; avoids GITHUB_PATH.
@@ -131,6 +132,7 @@ runs:
         DL="${RUNNER_TEMP}/nuclei-templates-archive"; mkdir -p "${DL}"
         TAR="nuclei-templates-${TVERSION}.tar.gz"
         [ -s "${DL}/${TAR}" ] || curl -sSfL -o "${DL}/${TAR}" "https://github.com/projectdiscovery/nuclei-templates/archive/refs/tags/v${TVERSION}.tar.gz"
+        [[ "${SHA}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::SHA must be 64 lower-case hex digits (no sha256: prefix)"; exit 1; }
         echo "${SHA}  ${DL}/${TAR}" | sha256sum -c --quiet
         rm -rf "${RUNNER_TEMP}/nuclei-templates"; mkdir -p "${RUNNER_TEMP}/nuclei-templates"
         tar -xzf "${DL}/${TAR}" -C "${RUNNER_TEMP}/nuclei-templates" --strip-components=1

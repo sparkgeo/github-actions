@@ -185,6 +185,10 @@ jobs:
           set -euo pipefail
           case "${RUNNER_ARCH}" in X64) ARCH=x86_64 ;; ARM64) ARCH=arm64 ;; *) echo "::error::unsupported runner architecture ${RUNNER_ARCH}"; exit 1 ;; esac
           VERSION="${TERRAMATE_VERSION#v}"
+          if [ "${VERSION}" = latest ]; then
+            echo "::error title=cost-diff-tofu::terramate-version 'latest' is not accepted; pin a version (and pass terramate-sha256 for a non-default one)"
+            exit 1
+          fi
           # Recorded from the release's checksums.txt and the GitHub asset
           # digest, both equal. That file is no longer used at run time: it
           # comes from the same place as the binary.
@@ -198,6 +202,7 @@ jobs:
           BASE="https://github.com/terramate-io/terramate/releases/download/v${VERSION}"
           TARBALL="terramate_${VERSION}_linux_${ARCH}.tar.gz"
           curl -sSfL --retry 3 -o "${TMP}/${TARBALL}" "${BASE}/${TARBALL}"
+          [[ "${SHA}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::SHA must be 64 lower-case hex digits (no sha256: prefix)"; exit 1; }
           echo "${SHA}  ${TMP}/${TARBALL}" | sha256sum -c --quiet
           tar -xzf "${TMP}/${TARBALL}" -C "${TMP}" terramate
           if [ -w /usr/local/bin ]; then install "${TMP}/terramate" /usr/local/bin/terramate

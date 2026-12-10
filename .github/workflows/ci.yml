@@ -996,17 +996,20 @@ jobs:
           TMP="$(mktemp -d)"
           BASE="https://github.com/terraform-linters/tflint/releases/download/v${TFLINT_VERSION}"
           curl -sSfL -o "${TMP}/tflint_linux_amd64.zip" "${BASE}/tflint_linux_amd64.zip"
+          [[ "${TFLINT_SHA256}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::TFLINT_SHA256 must be 64 lower-case hex digits (no sha256: prefix)"; exit 1; }
           echo "${TFLINT_SHA256}  ${TMP}/tflint_linux_amd64.zip" | sha256sum -c --quiet
           unzip -q "${TMP}/tflint_linux_amd64.zip" -d "${TMP}"
           install "${TMP}/tflint" "${RUNNER_TEMP}/tflint"
           BASE="https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}"
           ASSET="conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz"
           curl -sSfL -o "${TMP}/${ASSET}" "${BASE}/${ASSET}"
+          [[ "${CONFTEST_SHA256}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::CONFTEST_SHA256 must be 64 lower-case hex digits (no sha256: prefix)"; exit 1; }
           echo "${CONFTEST_SHA256}  ${TMP}/${ASSET}" | sha256sum -c --quiet
           tar -xzf "${TMP}/${ASSET}" -C "${TMP}" conftest
           install "${TMP}/conftest" "${RUNNER_TEMP}/conftest"
           curl -sSfL -o "${TMP}/checkov.zip" \
             "https://github.com/bridgecrewio/checkov/releases/download/${CHECKOV_VERSION}/checkov_linux_X86_64.zip"
+          [[ "${CHECKOV_SHA256}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::CHECKOV_SHA256 must be 64 lower-case hex digits (no sha256: prefix)"; exit 1; }
           echo "${CHECKOV_SHA256}  ${TMP}/checkov.zip" | sha256sum -c -
           unzip -j -q "${TMP}/checkov.zip" -d "${TMP}/bin"
           install "${TMP}/bin/checkov" "${RUNNER_TEMP}/checkov"
@@ -4848,6 +4851,27 @@ jobs:
         run: |
           [ "${OUTCOME}" = failure ] || { echo "::error title=gitleaks::a wrong version-sha256 did not fail the install (outcome ${OUTCOME})"; exit 1; }
 
+      # The right hash passed in version-sha256 is accepted (the override path).
+      - name: Correct version-sha256 is accepted
+        uses: ./.github/actions/gitleaks
+        with:
+          version-sha256: ${{ matrix.arch == 'arm64' && 'e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080' || '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb' }}
+
+      # A digest pasted with its sha256: prefix is refused before the check.
+      - id: prefixed-hash
+        name: sha256-prefixed version-sha256 (expected to fail)
+        continue-on-error: true
+        uses: ./.github/actions/gitleaks
+        with:
+          version-sha256: ${{ matrix.arch == 'arm64' && 'sha256:e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080' || 'sha256:551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb' }}
+
+      - name: Check the prefixed hash failed the install
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.prefixed-hash.outcome }}
+        run: |
+          [ "${OUTCOME}" = failure ] || { echo "::error title=gitleaks::a sha256:-prefixed version-sha256 did not fail the install (outcome ${OUTCOME})"; exit 1; }
+
       - id: unrecorded-version
         name: Version without a recorded hash (expected to fail)
         continue-on-error: true
@@ -4897,6 +4921,7 @@ jobs:
           BASE="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
           TARBALL="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           curl -sSfL -o "${TMP}/${TARBALL}" "${BASE}/${TARBALL}"
+          [[ "${GITLEAKS_SHA256}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::GITLEAKS_SHA256 must be 64 lower-case hex digits (no sha256: prefix)"; exit 1; }
           echo "${GITLEAKS_SHA256}  ${TMP}/${TARBALL}" | sha256sum -c --quiet
           tar -xzf "${TMP}/${TARBALL}" -C "${TMP}" gitleaks
           install "${TMP}/gitleaks" "${RUNNER_TEMP}/gitleaks"

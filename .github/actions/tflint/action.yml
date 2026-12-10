@@ -58,6 +58,7 @@ runs:
         SHA="${TFLINT_SHA256:-${KNOWN[${TFLINT_VERSION}/${ARCH}]:-}}"
         [ -n "${SHA}" ] || { echo "::error title=tflint::no recorded SHA-256 for tflint ${TFLINT_VERSION} (${ARCH}); pass version-sha256"; exit 1; }
         curl -sSfL -o "${TMP}/tflint_linux_${ARCH}.zip" "${BASE}/tflint_linux_${ARCH}.zip"
+        [[ "${SHA}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::SHA must be 64 lower-case hex digits (no sha256: prefix)"; exit 1; }
         echo "${SHA}  ${TMP}/tflint_linux_${ARCH}.zip" | sha256sum -c --quiet
         unzip -q "${TMP}/tflint_linux_${ARCH}.zip" -d "${TMP}"
         # Installed to RUNNER_TEMP and invoked by absolute path; avoids GITHUB_PATH.

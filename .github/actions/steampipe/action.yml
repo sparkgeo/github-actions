@@ -69,6 +69,7 @@ runs:
         BASE="https://github.com/turbot/steampipe/releases/download/v${STEAMPIPE_VERSION}"
         CURL=(curl -sSfL --connect-timeout 10 --max-time 300 --retry 3 --retry-all-errors)
         "${CURL[@]}" -o "${TMP}/${ASSET}" "${BASE}/${ASSET}"
+        [[ "${SHA}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::SHA must be 64 lower-case hex digits (no sha256: prefix)"; exit 1; }
         echo "${SHA}  ${TMP}/${ASSET}" | sha256sum -c --quiet
         tar -xzf "${TMP}/${ASSET}" -C "${TMP}" steampipe
         # Installed to RUNNER_TEMP and invoked by absolute path; avoids GITHUB_PATH.

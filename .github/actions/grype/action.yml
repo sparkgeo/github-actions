@@ -84,6 +84,7 @@ runs:
         [ -n "${SHA}" ] || { echo "::error title=grype::no recorded SHA-256 for grype ${GRYPE_VERSION} (${ARCH}); pass version-sha256"; exit 1; }
         TARBALL="grype_${GRYPE_VERSION}_linux_${ARCH}.tar.gz"
         curl -sSfL --retry 3 --max-time 120 -o "${TMP}/${TARBALL}" "${BASE}/${TARBALL}"
+        [[ "${SHA}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::SHA must be 64 lower-case hex digits (no sha256: prefix)"; exit 1; }
         echo "${SHA}  ${TMP}/${TARBALL}" | sha256sum -c --quiet
         tar -xzf "${TMP}/${TARBALL}" -C "${TMP}" grype
         # Install to RUNNER_TEMP and invoke by absolute path; avoids GITHUB_PATH.

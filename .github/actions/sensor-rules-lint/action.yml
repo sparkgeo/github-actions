@@ -52,6 +52,7 @@ runs:
         [ -n "${SHA}" ] || { echo "::error title=sensor-rules-lint::no recorded SHA-256 for kubeconform ${KUBECONFORM_VERSION} (${ARCH}); pass kubeconform-sha256"; exit 1; }
         BASE="https://github.com/yannh/kubeconform/releases/download/v${KUBECONFORM_VERSION}"
         curl -sSfL -o "${TMP}/kubeconform-linux-${ARCH}.tar.gz" "${BASE}/kubeconform-linux-${ARCH}.tar.gz"
+        [[ "${SHA}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::SHA must be 64 lower-case hex digits (no sha256: prefix)"; exit 1; }
         echo "${SHA}  ${TMP}/kubeconform-linux-${ARCH}.tar.gz" | sha256sum -c --quiet
         tar -xzf "${TMP}/kubeconform-linux-${ARCH}.tar.gz" -C "${TMP}" kubeconform
         install "${TMP}/kubeconform" "${RUNNER_TEMP}/kubeconform"

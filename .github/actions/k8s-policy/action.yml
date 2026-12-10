@@ -75,6 +75,7 @@ runs:
         [ -n "${SHA}" ] || { echo "::error title=k8s-policy::no recorded SHA-256 for conftest ${CONFTEST_VERSION} (${ARCH}); pass version-sha256"; exit 1; }
         ASSET="conftest_${CONFTEST_VERSION}_Linux_${ARCH}.tar.gz"
         curl -sSfL --retry 3 --max-time 120 -o "${TMP}/${ASSET}" "${BASE}/${ASSET}"
+        [[ "${SHA}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::SHA must be 64 lower-case hex digits (no sha256: prefix)"; exit 1; }
         echo "${SHA}  ${TMP}/${ASSET}" | sha256sum -c --quiet
         tar -xzf "${TMP}/${ASSET}" -C "${TMP}" conftest
         # Installed to RUNNER_TEMP and invoked by absolute path; avoids GITHUB_PATH.

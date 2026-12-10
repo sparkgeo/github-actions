@@ -161,6 +161,7 @@ runs:
         [ -n "${SHA}" ] || { echo "::error title=supplier-sbom::no recorded SHA-256 for syft ${SYFT_VERSION} (${ARCH}); pass syft-sha256"; exit 1; }
         TARBALL="syft_${SYFT_VERSION}_linux_${ARCH}.tar.gz"
         curl -sSfL --retry 3 --connect-timeout 10 --max-time 300 -o "${TMP}/${TARBALL}" "${BASE}/${TARBALL}"
+        [[ "${SHA}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::SHA must be 64 lower-case hex digits (no sha256: prefix)"; exit 1; }
         echo "${SHA}  ${TMP}/${TARBALL}" | sha256sum -c --quiet
         tar -xzf "${TMP}/${TARBALL}" -C "${TMP}" syft
         "${TMP}/syft" convert "${SBOM_PATH}" -q -o "cyclonedx-json=${RUNNER_TEMP}/supplier-input.cdx.json"

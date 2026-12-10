@@ -105,6 +105,7 @@ runs:
         BASE="https://github.com/boostsecurityio/poutine/releases/download/${VERSION}"
         TARBALL="poutine_Linux_${ARCH}.tar.gz"
         curl -sSfL -o "${TMP}/${TARBALL}" "${BASE}/${TARBALL}"
+        [[ "${SHA}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::SHA must be 64 lower-case hex digits (no sha256: prefix)"; exit 1; }
         echo "${SHA}  ${TMP}/${TARBALL}" | sha256sum -c --quiet
         tar -xzf "${TMP}/${TARBALL}" -C "${TMP}" poutine
         # Installed to RUNNER_TEMP and invoked by absolute path; avoids GITHUB_PATH.
@@ -190,6 +191,7 @@ runs:
         BASE="https://github.com/Legit-Labs/legitify/releases/download/${VERSION}"
         TARBALL="legitify_${VERSION#v}_linux_${ARCH}.tar.gz"
         curl -sSfL -o "${TMP}/${TARBALL}" "${BASE}/${TARBALL}"
+        [[ "${SHA}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::SHA must be 64 lower-case hex digits (no sha256: prefix)"; exit 1; }
         echo "${SHA}  ${TMP}/${TARBALL}" | sha256sum -c --quiet
         tar -xzf "${TMP}/${TARBALL}" -C "${TMP}" legitify
         OUT="${RUNNER_TEMP}/legitify.sarif"

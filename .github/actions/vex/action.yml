@@ -81,6 +81,7 @@ runs:
         BASE="https://github.com/openvex/vexctl/releases/download/v${VERSION}"
         BIN="vexctl-linux-${ARCH}"
         curl -sSfL --retry 3 --max-time 120 -o "${TMP}/${BIN}" "${BASE}/${BIN}"
+        [[ "${SHA}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::SHA must be 64 lower-case hex digits (no sha256: prefix)"; exit 1; }
         echo "${SHA}  ${TMP}/${BIN}" | sha256sum -c --quiet
         # Installed to RUNNER_TEMP and invoked by absolute path; avoids GITHUB_PATH.
         install "${TMP}/${BIN}" "${RUNNER_TEMP}/vexctl"
