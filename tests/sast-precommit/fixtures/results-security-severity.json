@@ -1,0 +1,76 @@
+{
+  "results": [
+    {
+      "check_id": "python.lang.security.audit.subprocess-shell-true.subprocess-shell-true",
+      "path": "tests/sast-precommit/fixtures/insecure/app.py",
+      "start": {
+        "line": 11,
+        "col": 39
+      },
+      "end": {
+        "line": 11
+      },
+      "extra": {
+        "severity": "WARNING",
+        "message": "Found 'subprocess' function 'call' with 'shell=True'. This is dangerous because this call will spawn the command using a shell process. Doing so propagates current shell settings and variables, which makes it much easier for a malicious actor to execute commands. Use 'shell=False' instead.",
+        "metadata": {
+          "category": "security",
+          "cwe": [
+            "CWE-78: Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')"
+          ],
+          "security-severity": "High"
+        }
+      }
+    },
+    {
+      "check_id": "python.lang.security.audit.subprocess-shell-true.subprocess-shell-true",
+      "path": "tests/sast-precommit/fixtures/insecure/app.py",
+      "start": {
+        "line": 16,
+        "col": 39
+      },
+      "end": {
+        "line": 11
+      },
+      "extra": {
+        "severity": "INFO",
+        "message": "Found 'subprocess' function 'call' with 'shell=True'. This is dangerous because this call will spawn the command using a shell process. Doing so propagates current shell settings and variables, which makes it much easier for a malicious actor to execute commands. Use 'shell=False' instead.",
+        "metadata": {
+          "category": "security",
+          "cwe": [
+            "CWE-78: Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')"
+          ],
+          "security-severity": "critical"
+        }
+      }
+    },
+    {
+      "check_id": "python.lang.security.audit.subprocess-shell-true.subprocess-shell-true",
+      "path": "tests/sast-precommit/fixtures/insecure/app.py",
+      "start": {
+        "line": 25,
+        "col": 39
+      },
+      "end": {
+        "line": 11
+      },
+      "extra": {
+        "severity": "ERROR",
+        "message": "Found 'subprocess' function 'call' with 'shell=True'. This is dangerous because this call will spawn the command using a shell process. Doing so propagates current shell settings and variables, which makes it much easier for a malicious actor to execute commands. Use 'shell=False' instead.",
+        "metadata": {
+          "category": "security",
+          "cwe": [
+            "CWE-78: Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')"
+          ],
+          "security-severity": "Low"
+        }
+      }
+    }
+  ],
+  "errors": [],
+  "paths": {
+    "scanned": [
+      "tests/sast-precommit/fixtures/insecure/app.py"
+    ]
+  }
+}

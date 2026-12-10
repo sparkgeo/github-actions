@@ -2567,6 +2567,95 @@ jobs:
           [ "${EMPTY_SCANNED}" = 0 ] || { echo "::error title=semgrep::scanned '${EMPTY_SCANNED}' on an empty directory (want 0)"; exit 1; }
           [ "${EMPTY_GATE}" = failure ] || { echo "::error title=semgrep::empty directory gate '${EMPTY_GATE}' (want failure)"; exit 1; }
 
+      # Opengrep engine (#314) with its default rules (pinned GitLab
+      # sast-rules): the same insecure fixture must reach high and fail the
+      # default gate. Checked before the next call overwrites results.json.
+      - name: Opengrep on the insecure fixture (report only)
+        id: og
+        uses: ./.github/actions/semgrep
+        with:
+          engine: opengrep
+          directory: tests/sast-precommit/fixtures/insecure
+          fail-on-severity: none
+          sarif-upload: false
+
+      - name: Opengrep outcomes
+        env:
+          REPORT: ${{ steps.og.outputs.max-severity }}/${{ steps.og.outputs.error-count }}
+          SCANNED: ${{ steps.og.outputs.scanned }}
+          ERRORS: ${{ steps.og.outputs.errors }}
+          JSON: ${{ steps.og.outputs.json }}
+        run: |
+          [ "${ERRORS}" = 0 ] || { echo "::error title=opengrep::errors '${ERRORS}' on the insecure fixture (want 0)"; exit 1; }
+          # The gate reads the GitLab rules' real rating from this field.
+          jq -e '[.results[].extra.metadata["security-severity"] // empty] | length > 0' "${JSON}" > /dev/null \
+            || { echo "::error title=opengrep::no result carries metadata.security-severity"; exit 1; }
+          if [[ ! "${REPORT}" =~ ^high/[1-9][0-9]*$ ]]; then
+            echo "::error title=opengrep::insecure fixture max-severity/error-count '${REPORT}' (want high/>=1)"; exit 1
+          fi
+          [ "${SCANNED}" -ge 1 ] || { echo "::error title=opengrep::scanned '${SCANNED}' on the insecure fixture (want >= 1)"; exit 1; }
+
+      - name: Opengrep default gate on the insecure fixture (expected to fail)
+        id: og-gate
+        continue-on-error: true
+        uses: ./.github/actions/semgrep
+        with:
+          engine: opengrep
+          directory: tests/sast-precommit/fixtures/insecure
+          sarif-upload: false
+
+      # Bad inputs fail before any scan (#314).
+      - name: Unknown engine (expected to fail)
+        id: og-bad-engine
+        continue-on-error: true
+        uses: ./.github/actions/semgrep
+        with:
+          engine: opengrepp
+          directory: tests/sast-precommit/fixtures/clean
+          sarif-upload: false
+
+      - name: Wrong opengrep-sha256 (expected to fail)
+        id: og-wrong-hash
+        continue-on-error: true
+        uses: ./.github/actions/semgrep
+        with:
+          engine: opengrep
+          opengrep-sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+          directory: tests/sast-precommit/fixtures/clean
+          sarif-upload: false
+
+      - name: sha256-prefixed opengrep-sha256 (expected to fail)
+        id: og-prefixed-hash
+        continue-on-error: true
+        uses: ./.github/actions/semgrep
+        with:
+          engine: opengrep
+          opengrep-sha256: "sha256:d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974"
+          directory: tests/sast-precommit/fixtures/clean
+          sarif-upload: false
+
+      - name: Registry pack with Opengrep (expected to fail)
+        id: og-registry
+        continue-on-error: true
+        uses: ./.github/actions/semgrep
+        with:
+          engine: opengrep
+          config: p/python
+          directory: tests/sast-precommit/fixtures/clean
+          sarif-upload: false
+
+      - name: Opengrep gate and input outcomes
+        env:
+          GATE: ${{ steps.og-gate.outcome }}
+          GATE_MAX: ${{ steps.og-gate.outputs.max-severity }}
+          OUTCOMES: >-
+            ${{ steps.og-bad-engine.outcome }} ${{ steps.og-wrong-hash.outcome }}
+            ${{ steps.og-prefixed-hash.outcome }} ${{ steps.og-registry.outcome }}
+        run: |
+          # The gate must fail on findings, not on an earlier broken step.
+          [ "${GATE}/${GATE_MAX}" = failure/high ] || { echo "::error title=opengrep::default gate on the insecure fixture was '${GATE}' with max-severity '${GATE_MAX}' (want failure/high)"; exit 1; }
+          [ "${OUTCOMES}" = "failure failure failure failure" ] || { echo "::error title=opengrep::bad engine, wrong hash, prefixed hash, registry pack outcomes '${OUTCOMES}' (want all failure)"; exit 1; }
+
   # Dogfood the reusable workflow at the PR head on the clean fixture.
   sast-precommit-workflow:
     name: SAST Pre-commit (workflow)
@@ -2598,6 +2687,41 @@ jobs:
           OUT: ${{ needs.sast-precommit-workflow.outputs.max-severity }}/${{ needs.sast-precommit-workflow.outputs.error-count }}
         run: |
           [ "${OUT}" = "none/0" ] || { echo "::error title=sast-precommit::max-severity/error-count '${OUT}' (want none/0)"; exit 1; }
+
+  # The reusable workflow with engine: opengrep (#314) on the clean fixture.
+  # Report only: sast-rules' subprocess-call audit rule rates any
+  # subprocess call with a variable argument High, so `subprocess.call(args)`
+  # in the clean fixture is one high finding under Opengrep.
+  sast-precommit-opengrep-workflow:
+    name: SAST Pre-commit (workflow, Opengrep)
+    uses: ./.github/workflows/sast-precommit.yml
+    permissions:
+      contents: read
+    with:
+      engine: opengrep
+      directory: tests/sast-precommit/fixtures/clean
+      fail-on-severity: none
+      sarif-upload: false
+      runs-on: blacksmith-2vcpu-ubuntu-2404
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  sast-precommit-opengrep-workflow-verify:
+    name: SAST Pre-commit (workflow outputs, Opengrep)
+    needs: sast-precommit-opengrep-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Workflow outputs (clean fixture, one subprocess-call audit finding)
+        env:
+          OUT: ${{ needs.sast-precommit-opengrep-workflow.outputs.max-severity }}/${{ needs.sast-precommit-opengrep-workflow.outputs.error-count }}
+        run: |
+          [ "${OUT}" = "high/1" ] || { echo "::error title=sast-precommit::Opengrep max-severity/error-count '${OUT}' (want high/1)"; exit 1; }
 
   # The codeql-gate script's unit tests, then the composite itself on the
   # insecure fixture: report-only must pass with a critical count, the default
