@@ -60,6 +60,20 @@ jobs:
           done
           exit "${bad}"
 
+      # The README index lists every workflow and composite action (#31).
+      - name: README index lists every workflow and composite
+        shell: bash
+        run: |
+          set -euo pipefail
+          bad=0
+          for f in .github/workflows/*.yml .github/workflows/*.yaml .github/actions/*/action.yml .github/actions/*/action.yaml; do
+            [ -f "${f}" ] || continue
+            if ! grep -qF "](${f})" README.md; then
+              echo "::error file=${f}::not linked from the README index; add a row with ](${f}) (#31)"; bad=1
+            fi
+          done
+          exit "${bad}"
+
   # Jobs whose composite downloads a per-CPU binary run on both Blacksmith
   # runner types (x64 and arm64), so a wrong asset name fails here first.
 
