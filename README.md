@@ -2405,22 +2405,6 @@ jobs:
   deploy:
     if: github.event_name == 'push'
     uses: sparkgeo/github-actions/.github/workflows/falco-deploy.yml@<SHA>
-### Runtime scanners and runtime relevance (Trivy Operator, Kubescape)
-
-SecOps plan Step 41 Standard (issue #179). `container-scan.yml` scans an image when it is built; Trivy Operator keeps scanning what is running, so an image that turns vulnerable a month later is still found. Kubescape's node agent records which packages each container loads: a CVE in a package never loaded is real but not urgent, and the Step 25 runtime-relevance modifier drops it one SLA row.
-
-```yaml
-# In the platform repo
-name: Runtime scanners
-on:
-  push:
-    branches: [main]
-  schedule:
-    - cron: '30 4 * * *'
-jobs:
-  deploy:
-    if: github.event_name == 'push'
-    uses: sparkgeo/github-actions/.github/workflows/runtime-scanners-deploy.yml@<SHA>
     permissions:
       contents: read
       id-token: write
@@ -2435,6 +2419,7 @@ jobs:
 Custom Falco rules may use the macros and lists from Falco's default `falco_rules.yaml` (for example `spawned_process`, `container`, `shell_binaries`); rules from the incubating or sandbox files are not loaded during the lint. CI installs each sensor on a kind cluster with the fixture rules, starts a shell in a workload (Falco) or reads its `/etc/shadow` (Tetragon), and requires the alert.
 
 Deleting a TracingPolicy file and deploying removes that policy from the cluster; the immediate kill switch is `kubectl delete tracingpolicy <name>`. The chart images come from the chart's defaults (tags), so the chart SHA-256 pins the manifests but not the image bytes; pin digests through `extra-values` where that matters.
+
 ### LLM endpoint scan (garak)
 
 SecOps plan Step 26 Standard (issue #105), for repositories that run an LLM-backed endpoint (chat, RAG, agent API). garak sends prompt-injection, jailbreak, encoding-bypass, data-leakage, package-hallucination and output-XSS probes and reports, per probe and detector, the share of responses that fell for it. Runs take minutes to hours, so call it nightly against staging. Before installing anything, the guard refuses a host with a `prod`, `prod<N>`, `production` or `live` label, or a `www.` host (override with `production-pattern`). It checks hosts in http(s) URLs and dotted host names anywhere in the config, and the target name; it cannot see a host the config takes from an environment variable, so keep production URLs out of the config.
@@ -2474,6 +2459,29 @@ jobs:
 ```
 
 A probe above `max-hit-rate` opens one issue per target (config and target name; label `garak-scan`; later failing runs comment on it, the first clean run closes it) and fails the run. Triage it like any finding: fix the prompt handling or record a time-boxed exception (#81). A run where no probe evaluated a single response (every reply empty or an error, for example a wrong key) fails instead of passing. Egress allowlist (#83): the endpoint's host, plus pypi.org, files.pythonhosted.org and download.pytorch.org (install), and huggingface.co and raw.githubusercontent.com (some probes fetch data). The scanner counts as an agent under the [security-agent rule](docs/ai-security-agent-rule.md): register it in the calling repository's `docs/ai-agents.md` (class `guardian`) with its own API key. CI runs the composite against a stub endpoint that echoes every prompt (over the threshold) and one that always refuses (under it).
+
+### Runtime scanners and runtime relevance (Trivy Operator, Kubescape)
+
+SecOps plan Step 41 Standard (issue #179). `container-scan.yml` scans an image when it is built; Trivy Operator keeps scanning what is running, so an image that turns vulnerable a month later is still found. Kubescape's node agent records which packages each container loads: a CVE in a package never loaded is real but not urgent, and the Step 25 runtime-relevance modifier drops it one SLA row.
+
+```yaml
+# In the platform repo
+name: Runtime scanners
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '30 4 * * *'
+jobs:
+  deploy:
+    if: github.event_name == 'push'
+    uses: sparkgeo/github-actions/.github/workflows/runtime-scanners-deploy.yml@<SHA>
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      actions-ref: <SHA>
+      cluster-name: prescient-prod
       aws-role-arn: arn:aws:iam::<account>:role/runtime-scanners-deploy
       aws-region: us-west-2
   export:

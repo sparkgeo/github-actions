@@ -43,10 +43,16 @@ jobs:
         run: |
           set -euo pipefail
           bad=0
-          for f in .github/workflows/*.yml; do
-            # The actions-ref input block runs to the next 6-space key; any default in it fails.
-            if awk '/^      actions-ref:$/{f=1;next} f&&/^      [A-Za-z0-9_-]+:/{f=0} f&&/^        default:/{found=1} END{exit !found}' "${f}"; then
-              echo "::error file=${f}::actions-ref has a default; make it required (#282)"; bad=1
+          for f in .github/workflows/*.yml .github/workflows/*.yaml; do
+            [ -f "${f}" ] || continue
+            # In the actions-ref input block (to the next line indented 6 or less): a
+            # default, or no required: true, fails.
+            if awk '/^      actions-ref:[[:space:]]*(#.*)?$/ { f = 1; seen = 1; next }
+                    f && !/^[[:space:]]*(#.*)?$/ && match($0, /^ */) && RLENGTH <= 6 { f = 0 }
+                    f && /^        default:/ { bad = 1 }
+                    f && /^        required:[[:space:]]*true([[:space:]]|$)/ { req = 1 }
+                    END { exit !(bad || (seen && !req)) }' "${f}"; then
+              echo "::error file=${f}::actions-ref must be required: true with no default (#282)"; bad=1
             fi
           done
           exit "${bad}"
