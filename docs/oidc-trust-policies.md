@@ -164,6 +164,140 @@ Attach the AWS managed `ReadOnlyAccess` policy alongside it for the provider's `
 
 `sts:GetCallerIdentity` needs no permission. `tag:GetResources` returns ARNs and tags only; the role cannot describe, list or modify the resources themselves. If a later query needs resource details (for example `aws_s3_bucket` for encryption state), add the matching `Describe*`/`Get*`/`List*` actions one at a time and record them here.
 
+## GCP
+
+### Composite action
+
+```yaml
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@<SHA>
+        with:
+          persist-credentials: false
+      - uses: sparkgeo/github-actions/.github/actions/gcp-oidc-auth@<SHA>
+        with:
+          workload-identity-provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service-account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+      # gcloud and the Google Cloud SDKs now use the short-lived credentials
+      - run: gcloud auth list
+```
+
+The action wraps `google-github-actions/auth` and impersonates the service account. Every token exchange and every `GenerateAccessToken` call is logged with the federated principal: `google.subject`, the job's `sub` claim (repo plus branch or environment). That ties each call to a repo and ref, and the timestamp narrows it to a run. The action also sets `X-Goog-Request-Reason` to `{owner/repo}-{run_id}`, but only on its own STS exchange. Its impersonation call and the later calls that gcloud and the SDKs make from the credentials file carry no reason. These are Data Access audit logs and are off by default (setup step 5).
+
+The action writes a `gha-creds-*.json` file into the workspace and deletes it when the job ends. Run `actions/checkout` before it, so checkout does not delete the file. Do not upload the workspace as an artifact. Do not use it as a Docker build context unless `.dockerignore` excludes `gha-creds-*.json`. The file holds no key, but it holds the job's OIDC request token. Until the job ends, anyone who reads it can request GitHub OIDC tokens for any audience, so for any cloud that trusts this repo, and exchange them for GCP tokens. A GCP token minted that way stays valid for up to an hour after the job ends.
+
+### Workload Identity pool and provider
+
+One pool and provider per project that CI deploys to. The provider's attribute condition admits only tokens from the sparkgeo organisation. It uses the organisation's numeric ID (`6663903`), which does not change if the organisation is renamed. A name could later be registered by someone else. The service account binding then names the repo and the branch or environment. Bindings on the `sub` claim use the repository name. A renamed repository loses access, and a new repository given the old name gains it; only org admins can create one. Bind on `attribute.repository_id` (the numeric ID) when that matters.
+
+```hcl
+resource "google_iam_workload_identity_pool" "github" {
+  project                   = var.project_id
+  workload_identity_pool_id = "github"
+  display_name              = "GitHub Actions"
+}
+
+resource "google_iam_workload_identity_pool_provider" "github" {
+  project                            = var.project_id
+  workload_identity_pool_id          = google_iam_workload_identity_pool.github.workload_identity_pool_id
+  workload_identity_pool_provider_id = "github"
+  display_name                       = "GitHub Actions"
+
+  attribute_mapping = {
+    "google.subject"          = "assertion.sub"
+    "attribute.repository"    = "assertion.repository"
+    "attribute.repository_id" = "assertion.repository_id"
+  }
+  # sparkgeo only. Never leave this out: without it any GitHub repository can
+  # exchange a token with this pool.
+  attribute_condition = "assertion.repository_owner_id == '6663903'"
+
+  oidc {
+    issuer_uri = "https://token.actions.githubusercontent.com"
+  }
+}
+
+resource "google_service_account" "deploy" {
+  project      = var.project_id
+  account_id   = "gh-deploy-APP" # 6 to 30 characters: [a-z0-9-], starting with a letter
+  display_name = "GitHub Actions deploy for sparkgeo/REPO_NAME"
+}
+
+# Only the main branch of one repository may impersonate the service account.
+resource "google_service_account_iam_member" "deploy_wif" {
+  service_account_id = google_service_account.deploy.name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "principal://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/subject/repo:sparkgeo/REPO_NAME:ref:refs/heads/main"
+}
+
+output "gcp_wif_provider" {
+  value = google_iam_workload_identity_pool_provider.github.name
+}
+```
+
+**Scope of the binding's `member`, from most to least restrictive:**
+
+| `member` | Allows |
+|---|---|
+| `principal://iam.googleapis.com/<POOL>/subject/repo:sparkgeo/app:ref:refs/heads/main` | Main branch only |
+| `principal://iam.googleapis.com/<POOL>/subject/repo:sparkgeo/app:environment:production` | Any job that names the `production` environment. Only as safe as the environment's protection rules: set deployment branches to `main` and add required reviewers ([below](#github-environments-and-environment-scoped-secrets)) |
+| `principalSet://iam.googleapis.com/<POOL>/attribute.repository_id/<REPO_ID>` | Any branch, pull request or environment of the repo (never use for production service accounts) |
+| `principalSet://iam.googleapis.com/<POOL>/*` | Any sparkgeo repo admitted by the provider — avoid |
+
+`<POOL>` is the pool's full name, `projects/<PROJECT_NUMBER>/locations/global/workloadIdentityPools/github`. `<REPO_ID>` comes from `gh api repos/sparkgeo/app --jq .id`. A job with `environment:` set presents the environment subject, not the branch one, so a `ref:refs/heads/main` binding does not admit it. Bind the subject the job actually presents. `google.subject` cannot be longer than 127 characters. A job whose `sub` claim is longer fails at the token exchange. If a repository or environment name is that long, map `google.subject` to a shorter claim and bind on it.
+
+### Required GCP setup (one-time per project)
+
+1. Enable the `iam.googleapis.com`, `iamcredentials.googleapis.com` and `sts.googleapis.com` APIs.
+2. Apply the Terraform above.
+3. Grant the service account only the roles the job needs (least privilege).
+4. Store the provider name and the service account email as repo or environment **variables** (not secrets; neither is sensitive):
+   ```
+   GCP_WIF_PROVIDER           = projects/123456789/locations/global/workloadIdentityPools/github/providers/github
+   GCP_DEPLOY_SERVICE_ACCOUNT = gh-deploy-app@my-project.iam.gserviceaccount.com
+   ```
+5. Enable Data Access audit logs: **Admin Read** for the Security Token Service API (`sts.googleapis.com`) and the IAM API (`iam.googleapis.com`), which logs the token exchange; **Data Read** for the IAM API, which logs `GenerateAccessToken` (the IAM Service Account Credentials API is logged through it).
+
+### Service account key inventory
+
+Every GCP service account JSON key stored as a GitHub secret is replaced by the composite above. An org admin builds the inventory. Record it, with a removal date for each key, in the private security tracker, never in this public repository. List the secret names that look like GCP keys (org, repo, environment and Dependabot secrets, archived repos included):
+
+```bash
+GCP='.secrets[].name | select(test("gcp|google|gcloud|gke|sa_key"; "i"))'
+for kind in actions dependabot; do
+  gh api --paginate "orgs/sparkgeo/${kind}/secrets" --jq "${GCP}" | sed "s|^|org ${kind} |"
+done
+gh repo list sparkgeo -L 1000 --json name --jq '.[].name' | while read -r r; do
+  for kind in actions dependabot; do
+    gh api --paginate "repos/sparkgeo/${r}/${kind}/secrets" --jq "${GCP}" < /dev/null | sed "s|^|${r} ${kind} |"
+  done
+  gh api --paginate "repos/sparkgeo/${r}/environments" --jq '.environments[].name' < /dev/null | while read -r e; do
+    enc="$(jq -rn --arg e "${e}" '$e | @uri')"
+    gh api --paginate "repos/sparkgeo/${r}/environments/${enc}/secrets" --jq "${GCP}" < /dev/null | sed "s|^|${r} env:${e} |"
+  done
+done
+```
+
+Archived repositories run no workflows, but their secrets stay stored: remove them too, or delete the key in GCP.
+
+A key can be stored under a name the pattern misses. Check the GCP side too: user-managed keys per project and service account.
+
+```bash
+gcloud projects list --format='value(projectId)' | while read -r p; do
+  gcloud iam service-accounts list --project "${p}" --format='value(email)' < /dev/null | while read -r sa; do
+    gcloud iam service-accounts keys list --iam-account "${sa}" --managed-by user \
+      --format='value(name.basename(), validAfterTime)' < /dev/null | sed "s|^|${p} ${sa} |"
+  done
+done
+```
+
+Once a project has no user-managed keys left, set the `iam.disableServiceAccountKeyCreation` organisation policy constraint on it, so no new key can be created.
+
 ## GitHub environments and environment-scoped secrets
 
 For production deployments, gate the job on a GitHub environment with protection rules:
@@ -204,4 +338,16 @@ Use this when onboarding a repo from static credentials to OIDC:
 [ ] Remove the static key secret from GitHub
 [ ] Disable/delete the IAM user the key belonged to
 [ ] Verify CloudTrail shows sts:AssumeRoleWithWebIdentity events (not IAM user events)
+```
+
+For GCP:
+
+```
+[ ] Find the service account JSON keys stored as repo/org/environment secrets (see Service account key inventory)
+[ ] Create the pool, provider and a service account binding scoped to the repo + branch/environment
+[ ] Set up GitHub environment protection rules (main only, required reviewers) for an environment binding
+[ ] Replace the key with the gcp-oidc-auth composite action
+[ ] Remove the key secret from GitHub
+[ ] Delete the key in GCP (gcloud iam service-accounts keys delete)
+[ ] Verify the audit logs show the federated principal (repo and ref), not the key
 ```
