@@ -5161,6 +5161,8 @@ jobs:
             echo "Pushed ${IMAGE}@${DIGEST}"
           done
 
+  # Needs the whole sbom matrix for its sbom-x64 artefact, so an arm64 SBOM
+  # failure skips this job too (the same coupling as the provenance job).
   provenance-image:
     name: Build Provenance Image
     needs: [provenance-image-push, sbom]
@@ -5247,9 +5249,15 @@ jobs:
           set -euo pipefail
           path="/orgs/${OWNER}/packages/container/${PACKAGE//\//%2F}/versions"
           cutoff="$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)"
-          gh api --paginate "${path}?per_page=100" --jq ".[] | select(.created_at < \"${cutoff}\") | .id" | while read -r id; do
-            gh api -X DELETE "${path}/${id}"
-            echo "deleted version ${id}"
+          # List every page first, then delete: deleting while paging shifts
+          # later pages. A failed delete warns; the next run retries it.
+          ids="$(gh api --paginate "${path}?per_page=100" --jq ".[] | select(.created_at < \"${cutoff}\") | .id")"
+          for id in ${ids}; do
+            if gh api -X DELETE "${path}/${id}" > /dev/null; then
+              echo "deleted version ${id}"
+            else
+              echo "::warning title=provenance::could not delete provenance-test version ${id}"
+            fi
           done
 
   # Sign and verify a throwaway image with cosign (Sigstore keyless) against a
