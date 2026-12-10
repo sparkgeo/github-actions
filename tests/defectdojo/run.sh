@@ -111,6 +111,11 @@ case "${1:-}" in
     [ "$(api "findings/?test=${semgrep_test}&ordering=line" | jq -r '[.results[].severity] | sort | join(",")')" = "High,Medium" ] || fail "semgrep severities"
     imp "${F}/semgrep.json" "Semgrep JSON Report" TEST_TITLE="semgrep ."
     [ "$(o created)" = "0" ] && [ "$(o untouched)" = "2" ] || fail "semgrep re-import: $(cat "${TMP}/out")"
+    jq '.results |= .[:1]' "${F}/semgrep.json" > "${TMP}/semgrep-fixed.json"
+    imp "${TMP}/semgrep-fixed.json" "Semgrep JSON Report" TEST_TITLE="semgrep ."
+    [ "$(o closed)" = "1" ] || fail "semgrep finding fixed: $(cat "${TMP}/out")"
+    imp "${F}/semgrep.json" "Semgrep JSON Report" TEST_TITLE="semgrep ."
+    [ "$(o reactivated)" = "1" ] && [ "$(o created)" = "0" ] || fail "semgrep finding back: $(cat "${TMP}/out")"
 
     echo "== a bad token fails with the HTTP status"
     # DRF token auth sends no WWW-Authenticate header, so an invalid token is a 403.

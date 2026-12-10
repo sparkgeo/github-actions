@@ -1466,6 +1466,7 @@ jobs:
     uses: sparkgeo/github-actions/.github/workflows/sast-precommit.yml@<SHA>
     permissions:
       contents: read
+      actions: read            # SARIF upload on private repositories
       security-events: write
     with:
       actions-ref: <SHA>
