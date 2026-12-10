@@ -60,6 +60,9 @@ inputs:
   sarif-upload:
     description: "Upload SARIF to the Security tab."
     default: "true"
+  scan:
+    description: "false installs nuclei (RUNNER_TEMP/nuclei) and the templates (RUNNER_TEMP/nuclei-templates) without scanning; dast-virtual-patch.yml then sends its single check itself (one template with nuclei, or a payload file with curl)."
+    default: "true"
 outputs:
   blocking-count:
     description: "Findings at or above fail-on-severity."
@@ -147,6 +150,7 @@ runs:
 
     - name: Scan
       id: scan
+      if: inputs.scan != 'false'
       shell: bash
       env:
         TARGET: ${{ inputs.target-url }}
@@ -199,7 +203,7 @@ runs:
         [ -s "${OUT}/nuclei.sarif" ] && echo "sarif=${OUT}/nuclei.sarif" >> "${GITHUB_OUTPUT}" || true
 
     - name: Upload SARIF
-      if: inputs.sarif-upload == 'true' && steps.scan.outputs.sarif != ''
+      if: inputs.scan != 'false' && inputs.sarif-upload == 'true' && steps.scan.outputs.sarif != ''
       uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
       with:
         sarif_file: ${{ steps.scan.outputs.sarif }}
@@ -208,6 +212,7 @@ runs:
 
     - name: Annotate and gate
       id: gate
+      if: inputs.scan != 'false'
       shell: bash
       env:
         RESULTS: ${{ steps.scan.outputs.results }}

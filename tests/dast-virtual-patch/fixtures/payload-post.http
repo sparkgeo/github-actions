@@ -1,0 +1,5 @@
+POST /upload?f=etc/passwd HTTP/1.1
+Host: example.invalid
+Content-Type: text/plain
+
+hello

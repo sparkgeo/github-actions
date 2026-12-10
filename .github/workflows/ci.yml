@@ -6431,6 +6431,107 @@ jobs:
           jq -e 'any(.[]; ."template-id" == "exposed-gitmodules")' "${RESULTS}" > /dev/null \
             || { echo "::error title=dast-nuclei::exposed-gitmodules not reported (high-count ${HIGH})"; exit 1; }
 
+  # Virtual-patch verification (issue #276): virtual-patch.sh's input
+  # checks, template refusals and payload-file path against stubs
+  # (tests/dast-virtual-patch/run.sh), then the nuclei template path with the
+  # real CVE-2008-6222 check (one GET, LFI in the query string): a vulnerable
+  # stub as origin and the same stub behind the OWASP ModSecurity Core Rule
+  # Set (paranoia level 1, blocking) as edge. Audit egress: github.com,
+  # Docker Hub (CRS image).
+  dast-virtual-patch:
+    name: DAST virtual patch
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      # owasp/modsecurity-crs 4.31.0 (nginx), published 2026-11-30.
+      CRS_IMAGE: owasp/modsecurity-crs:4.31.0-nginx-202611300311@sha256:f48431235be64282e6120e1f0270e0d9233153b7354463ded5ba86b4dd6c3021
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Script tests (stubs, no nuclei)
+        run: bash tests/dast-virtual-patch/run.sh
+
+      # Origins on 127.0.0.2, edges on 127.0.0.1: the script refuses one host
+      # for both. 8081 binds 0.0.0.0 so the CRS container reaches it.
+      - name: Start the stubs and the CRS edge
+        run: |
+          S=tests/dast-virtual-patch/fixtures/stub.py
+          python3 -I "${S}" 8081 vulnerable 0.0.0.0 > /dev/null 2>&1 &
+          python3 -I "${S}" 8082 vulnerable 127.0.0.1 > /dev/null 2>&1 &
+          python3 -I "${S}" 8083 patched 127.0.0.2 > /dev/null 2>&1 &
+          python3 -I "${S}" 8084 blockall 127.0.0.1 > /dev/null 2>&1 &
+          python3 -I "${S}" 8085 error 127.0.0.2 > /dev/null 2>&1 &
+          docker run -d --name crs -p 127.0.0.1:8080:8080 --add-host host.docker.internal:host-gateway \
+            -e BACKEND=http://host.docker.internal:8081 "${CRS_IMAGE}" > /dev/null
+          for _ in $(seq 60); do
+            up=true
+            for u in 127.0.0.1:8080 127.0.0.2:8081 127.0.0.1:8082 127.0.0.2:8083 127.0.0.1:8084 127.0.0.2:8085; do
+              curl -s -o /dev/null "http://${u}/" || up=false
+            done
+            [ "${up}" = false ] || exit 0
+            sleep 1
+          done
+          docker logs crs | tail -20
+          echo "::error title=dast-virtual-patch::the stubs or the CRS edge did not start"; exit 1
+
+      - name: Install nuclei and the templates
+        uses: ./.github/actions/nuclei
+        with:
+          target-url: http://127.0.0.2:8081
+          scan: "false"
+
+      # TEMPLATE_SHA256 is the SHA-256 of http/cves/2008/CVE-2008-6222.yaml in
+      # nuclei-templates v10.5.4, the copy reviewed for this test (one GET).
+      - name: Template path against the CRS edge
+        env:
+          TEMPLATE_SHA256: d6dd5cca0976c667df37afedf4cdbc8270de2694359fa8e450e5fc3191ce5363
+        run: |
+          set -euo pipefail
+          fail=0
+          # vp CVE ORIGIN EDGE [VAR=value ...]: sets status, verdict and msg; evidence in ${RUNNER_TEMP}/vp.
+          vp() {
+            local cve="$1" origin="$2" edge="$3"; shift 3
+            rm -rf "${RUNNER_TEMP}/vp"; : > "${RUNNER_TEMP}/vp.out"; status=0
+            env CVE="${cve}" ORIGIN_URL="${origin}" EDGE_URL="${edge}" BLOCK_STATUS=403 BLOCK_MARKER='403 Forbidden' \
+              TEMPLATES_DIR="${RUNNER_TEMP}/nuclei-templates" TEMPLATES_VERSION=10.5.4 NUCLEI="${RUNNER_TEMP}/nuclei" \
+              OUT_DIR="${RUNNER_TEMP}/vp" GITHUB_OUTPUT="${RUNNER_TEMP}/vp.out" "$@" \
+              bash .github/actions/nuclei/virtual-patch.sh || status=$?
+            verdict="$(sed -n 's/^verdict=//p' "${RUNNER_TEMP}/vp.out")"
+            msg="$(jq -r .message "${RUNNER_TEMP}/vp/virtual-patch-${cve}.json")"
+          }
+          check() { if [ "$2" = "$3" ]; then echo "ok: $1"; else echo "::error title=dast-virtual-patch::$1: expected $3, got $2"; fail=1; fi; }
+          ev() { jq -r "$1" "${RUNNER_TEMP}/vp/virtual-patch-CVE-2008-6222.json"; }
+          O=http://127.0.0.2:8081; E=http://127.0.0.1:8080
+
+          vp CVE-2008-6222 "${O}" "${E}"
+          check "CRS blocks the CVE-2008-6222 check" "${status}/${verdict}/${msg}" "0/blocked/virtual patch blocks CVE-2008-6222: the check matches the origin (200) and the edge answered 403"
+          check "evidence" "$(ev '[.check.kind, .check.id, .check.sha256, .origin.status, .edge."control-status", .edge.status, .edge."marker-matched"]|map(tostring)|join(" ")')" \
+            "template http/cves/2008/CVE-2008-6222.yaml ${TEMPLATE_SHA256} 200 200 403 true"
+          vp CVE-2008-6222 "${O}" "${E}" BLOCK_MARKER='Access denied by Cloudflare'
+          check "a block page without the marker is not-blocked" "${status}/${verdict}/${msg}" "1/not-blocked/virtual patch does not block CVE-2008-6222: the edge response (403) does not carry the block marker"
+          vp CVE-2008-6222 "${O}" http://127.0.0.1:8082
+          check "an edge without the WAF rule is not-blocked" "${status}/${verdict}/${msg}" "1/not-blocked/virtual patch does not block CVE-2008-6222: the check matches through the edge (status 200)"
+          vp CVE-2008-6222 "${O}" http://127.0.0.1:8084
+          check "an edge that blocks the runner is inconclusive" "${status}/${verdict}" "1/edge-blocks-everything"
+          vp CVE-2008-6222 http://127.0.0.2:8083 "${E}"
+          check "a patched origin reports patch landed" "${status}/${verdict}/$(ev .origin.status)" "1/origin-not-vulnerable/404"
+          vp CVE-2008-6222 http://127.0.0.2:8085 "${E}"
+          check "an origin answering 503 is origin-error" "${status}/${verdict}/${msg}" "1/origin-error/the origin answered the template check with 503: the origin run is inconclusive; check the origin, the virtual patch rule stays"
+          vp CVE-2008-6222 "${O}" "${E}" TEMPLATE_SHA256=0000000000000000000000000000000000000000000000000000000000000000
+          check "a template other than the reviewed one does not run" "${status}/${verdict}" "1/template-not-reviewed"
+          vp CVE-2099-99999 "${O}" "${E}"
+          check "a CVE with no template and no payload is no-check" "${status}/${verdict}" "1/no-check"
+          exit "${fail}"
+
   # ZAP API scan (issue #67): tests/dast-api/fixtures/app.py serves an
   # OpenAPI definition and one operation that answers a quote with a MySQL
   # syntax error, but only when X-Fixture-Token is sent. The live scan sends
