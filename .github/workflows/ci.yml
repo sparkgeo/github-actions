@@ -2985,7 +2985,8 @@ jobs:
           FX: ${{ steps.fixture.outcome }}|${{ steps.fixture.outputs.file-count }}|${{ steps.fixture.outputs.error-count }}
         run: |
           [ "${FX}" = "failure|7|5" ] || { echo "::error title=ai-inventory::fixture through the composite gave '${FX}' (want 'failure|7|5')"; exit 1; }
-          [ "${FILES}" = "0" ] || { echo "::error title=ai-inventory::this repository now carries ${FILES} agent configuration file(s); add rows to docs/ai-agents.md"; exit 1; }
+          # One file: llm-scan-garak.yml, covered by the garak row in docs/ai-agents.md.
+          [ "${FILES}" = "1" ] || { echo "::error title=ai-inventory::this repository now carries ${FILES} agent configuration file(s), want 1; add rows to docs/ai-agents.md"; exit 1; }
           [ "${ERRORS}" = "0" ] || exit 1
 
   # Dogfood ai-inventory-check.yml at the PR head on this repository.

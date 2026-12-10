@@ -1,7 +1,8 @@
 # Hash-locked install set for the garak composite (issue #105): garak, CPU-only
 # torch from the PyTorch index, and every transitive dependency. Installed into
 # a venv with `pip install --require-hashes --no-deps --only-binary=:all:
-# --no-binary=langdetect` (langdetect 1.0.9 ships only an sdist), so a new or
+# --no-binary=langdetect,ecoji` (langdetect 1.0.9 and ecoji 0.1.1 install from
+# their sdists), so a new or
 # re-uploaded release on either index cannot change what runs.
 # Regenerate (uv; Python 3.12 = ubuntu-24.04's python3) from a pyproject.toml
 # with dependencies ["garak==X.Y.Z", "torch==A.B.C+cpu"], torch sourced from an

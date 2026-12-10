@@ -73,10 +73,10 @@ runs:
         python3 -m venv "${RUNNER_TEMP}/garak-venv"
         # Every package is pinned and hashed, so the second index (CPU-only
         # torch: the CUDA wheels are gigabytes and probes run remote models)
-        # cannot substitute anything. Wheels only, except langdetect (sdist).
+        # cannot substitute anything. Wheels only, except langdetect and ecoji (sdists).
         "${RUNNER_TEMP}/garak-venv/bin/pip" install --quiet --disable-pip-version-check --retries 5 --timeout 60 \
           --extra-index-url https://download.pytorch.org/whl/cpu \
-          --only-binary=:all: --no-binary=langdetect --require-hashes --no-deps \
+          --only-binary=:all: --no-binary=langdetect,ecoji --require-hashes --no-deps \
           -r "${GITHUB_ACTION_PATH}/requirements.txt"
         "${RUNNER_TEMP}/garak-venv/bin/garak" --version
 
