@@ -57,7 +57,7 @@ outputs:
     description: "CRITICAL findings."
     value: ${{ steps.gate.outputs.critical-count }}
   json:
-    description: "Path of the semgrep JSON results; empty when the scan did not complete."
+    description: "Path of the semgrep JSON results; empty when the scan did not complete. A later call in the same job overwrites the file."
     value: ${{ steps.scan.outputs.json }}
   scanned:
     description: "Number of files semgrep scanned (-1 when its JSON does not say). 0 means the results say nothing about the tree."

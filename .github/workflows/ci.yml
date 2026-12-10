@@ -2453,8 +2453,29 @@ jobs:
           directory: tests/sast-precommit/fixtures/insecure
           sarif-upload: false
 
+      - name: Insecure fixture outcomes
+        env:
+          REPORT: ${{ steps.insecure.outputs.max-severity }}/${{ steps.insecure.outputs.error-count }}
+          GATE: ${{ steps.insecure-gate.outcome }}
+          JSON: ${{ steps.insecure.outputs.json }}
+          SCANNED: ${{ steps.insecure.outputs.scanned }}
+          ERRORS: ${{ steps.insecure.outputs.errors }}
+        run: |
+          if [ ! -s "${JSON}" ] || [ "$(jq '.results | length' "${JSON}")" -eq 0 ]; then
+            echo "::error title=semgrep::json output '${JSON}' is not the results file"; exit 1
+          fi
+          [ "${SCANNED}" -ge 1 ] || { echo "::error title=semgrep::scanned '${SCANNED}' on the insecure fixture (want >= 1)"; exit 1; }
+          [ "${ERRORS}" = 0 ] || { echo "::error title=semgrep::errors '${ERRORS}' on the insecure fixture (want 0)"; exit 1; }
+          if [[ ! "${REPORT}" =~ ^high/[1-9][0-9]*$ ]]; then
+            echo "::error title=semgrep::insecure fixture max-severity/error-count '${REPORT}' (want high/>=1)"; exit 1
+          fi
+          if [ "${GATE}" != "failure" ]; then
+            echo "::error title=semgrep::default gate on the insecure fixture was '${GATE}' (want failure)"; exit 1
+          fi
+
       # An empty tree scans nothing: the gate fails it, and sast-precommit.yml
-      # must not import its empty result into DefectDojo (#20).
+      # must not import its empty result into DefectDojo (#20). After the
+      # checks above: every scan in a job writes the same results file.
       - name: Make an empty directory
         run: mkdir -p semgrep-empty-tree
 
@@ -2466,29 +2487,13 @@ jobs:
           directory: semgrep-empty-tree
           sarif-upload: false
 
-      - name: Insecure fixture outcomes
+      - name: Empty directory outcomes
         env:
-          REPORT: ${{ steps.insecure.outputs.max-severity }}/${{ steps.insecure.outputs.error-count }}
-          GATE: ${{ steps.insecure-gate.outcome }}
-          JSON: ${{ steps.insecure.outputs.json }}
-          SCANNED: ${{ steps.insecure.outputs.scanned }}
           EMPTY_SCANNED: ${{ steps.empty.outputs.scanned }}
-          ERRORS: ${{ steps.insecure.outputs.errors }}
           EMPTY_GATE: ${{ steps.empty.outcome }}
         run: |
-          if [ ! -s "${JSON}" ] || [ "$(jq '.results | length' "${JSON}")" -eq 0 ]; then
-            echo "::error title=semgrep::json output '${JSON}' is not the results file"; exit 1
-          fi
-          [ "${EMPTY_GATE}" = failure ] || { echo "::error title=semgrep::empty directory gate '${EMPTY_GATE}' (want failure)"; exit 1; }
-          [ "${SCANNED}" -ge 1 ] || { echo "::error title=semgrep::scanned '${SCANNED}' on the insecure fixture (want >= 1)"; exit 1; }
           [ "${EMPTY_SCANNED}" = 0 ] || { echo "::error title=semgrep::scanned '${EMPTY_SCANNED}' on an empty directory (want 0)"; exit 1; }
-          [ "${ERRORS}" = 0 ] || { echo "::error title=semgrep::errors '${ERRORS}' on the insecure fixture (want 0)"; exit 1; }
-          if [[ ! "${REPORT}" =~ ^high/[1-9][0-9]*$ ]]; then
-            echo "::error title=semgrep::insecure fixture max-severity/error-count '${REPORT}' (want high/>=1)"; exit 1
-          fi
-          if [ "${GATE}" != "failure" ]; then
-            echo "::error title=semgrep::default gate on the insecure fixture was '${GATE}' (want failure)"; exit 1
-          fi
+          [ "${EMPTY_GATE}" = failure ] || { echo "::error title=semgrep::empty directory gate '${EMPTY_GATE}' (want failure)"; exit 1; }
 
   # Dogfood the reusable workflow at the PR head on the clean fixture.
   sast-precommit-workflow:
