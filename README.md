@@ -1499,6 +1499,48 @@ jobs:
 
 Make the gate jobs required checks on the deployment branches. DefectDojo imports run only from the default branch: `staging` and `prod` still gate, but code that exists only on those branches is not imported until it reaches the default branch. Not covered: SonarQube's maintainability metrics (code smells, duplication).
 
+### SAST scheduled rescan (#21)
+
+The pull request scans and the deployment gate run only when code changes. A weekly run on the default branch picks up new semgrep rules and CodeQL queries without a new commit, and re-imports the results into DefectDojo. Both workflows already import on `schedule`, so the rescan is a second caller with `fail-on-severity: none`: nobody waits on a scheduled run, so it fails only when a scan breaks (for example semgrep scanned no file), never on findings.
+
+```yaml
+# .github/workflows/sast-scheduled.yml  (in each consuming repo)
+name: SAST rescan
+on:
+  schedule:
+    - cron: '0 2 * * 1'   # Mondays 02:00 UTC
+  workflow_dispatch:
+jobs:
+  semgrep:
+    uses: sparkgeo/github-actions/.github/workflows/sast-precommit.yml@<SHA>
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    with:
+      actions-ref: <SHA>
+      fail-on-severity: none
+      defectdojo: true
+    secrets:
+      DEFECTDOJO_URL: ${{ secrets.DEFECTDOJO_URL }}
+      DEFECTDOJO_TOKEN: ${{ secrets.DEFECTDOJO_TOKEN }}
+  codeql:   # same licence condition as the deployment gate
+    uses: sparkgeo/github-actions/.github/workflows/sast-scan.yml@<SHA>
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    with:
+      actions-ref: <SHA>
+      fail-on-severity: none
+      defectdojo: true
+    secrets:
+      DEFECTDOJO_URL: ${{ secrets.DEFECTDOJO_URL }}
+      DEFECTDOJO_TOKEN: ${{ secrets.DEFECTDOJO_TOKEN }}
+```
+
+Give the rescan the same `directory`, `config` and `sarif-category` as the deployment gate, so both import into the same DefectDojo tests (`<sarif-category> <directory>`, `codeql <language>`). A finding that a rule update adds appears in DefectDojo as new on the next re-import; a rule that stops matching closes its findings. The trend views and SLA set-up are in [docs/gate-policy.md](docs/gate-policy.md#defectdojo-hand-off).
+
 ### Tagging standard
 
 Every cloud resource and Kubernetes workload carries five tags or labels: `owner`, `project`, `environment`, `data-class` and `exposure` (SecOps plan Step 31, issue #114). The standard lives in [`policies/tags/standard.yml`](policies/tags/standard.yml) and is explained in [`docs/tagging-standard.md`](docs/tagging-standard.md); `tags.rego` reads that file; the other enforcement points mirror it, and `tests/tagging/run.sh` fails when a mirror's tag keys drift from it.
