@@ -1,0 +1,194 @@
+name: LLM Scan (garak)
+
+# Reusable nightly scan of a staging LLM endpoint with NVIDIA garak (SecOps
+# plan Step 26 Standard, issue #105). Minutes to hours per run, so call it
+# from a schedule, not a PR. Production hosts are refused before install.
+# When a probe's hit rate exceeds max-hit-rate the job opens (or comments on)
+# one tracking issue per target in the calling repository and fails; a clean
+# run closes it. Reports (JSONL, HTML, hit log) are uploaded for
+# retention-days (default 30); they hold model outputs, so do not call this
+# from a public repository.
+#
+# Egress: pypi.org, files.pythonhosted.org, download.pytorch.org (install),
+# huggingface.co and raw.githubusercontent.com (some probes fetch data), and
+# the target endpoint's host: add it to the job's allowlist (#83).
+#
+# Deliberately does NOT use step-security/harden-runner: this workflow runs in
+# the caller's context and may be consumed by private repos where third-party
+# CI telemetry is not acceptable. See docs/approved-actions.md.
+
+on:
+  workflow_call:
+    inputs:
+      target-type:
+        description: 'garak generator: rest|openai|huggingface|...'
+        default: 'rest'
+        type: string
+      target-name:
+        description: 'Model name for generators that need one (empty for rest)'
+        default: ''
+        type: string
+      target-config:
+        description: 'Path to the generator config JSON in the consuming repo (endpoint URL, request template)'
+        required: true
+        type: string
+      probes:
+        description: 'Comma-separated probe modules; empty runs the default set'
+        default: 'promptinject,dan,encoding,leakreplay,packagehallucination,xss'
+        type: string
+      generations:
+        description: 'Generations per prompt; empty uses garak default'
+        default: ''
+        type: string
+      max-hit-rate:
+        description: 'Fail when any probe hit rate exceeds this fraction'
+        default: 0.1
+        type: number
+      production-pattern:
+        description: 'Regex for production hosts the scan refuses; empty uses the default (prod, production, live, www)'
+        default: ''
+        type: string
+      actions-ref:
+        description: >-
+          Ref or commit SHA of sparkgeo/github-actions to load the composite
+          from. Pin this to the SAME SHA you pinned this workflow to.
+        default: 'main'
+        type: string
+      timeout-minutes:
+        description: 'Job timeout. The default probe set against a slow endpoint can take hours.'
+        default: 120
+        type: number
+      retention-days:
+        description: 'Days to keep the reports artifact (it holds model outputs, possibly leaked text).'
+        default: 30
+        type: number
+      allow-public-repo:
+        description: >-
+          Run in a public repository anyway. Its job summary and artifacts
+          (model outputs, failing probes) are then readable by anyone; the
+          tracking issue is never filed there.
+        default: false
+        type: boolean
+      runs-on:
+        description: >-
+          Runner label. Default: Blacksmith x64. Use ubuntu-latest in repos
+          without the Blacksmith GitHub App (otherwise the job waits for a
+          runner until GitHub cancels it).
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+    secrets:
+      TARGET_API_KEY:
+        required: false
+
+# Caller grants: contents: read, issues: write (tracking issue, private repos only).
+
+jobs:
+  garak:
+    name: garak
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    # One scan per target at a time.
+    concurrency:
+      group: llm-scan-garak-${{ github.repository }}-${{ inputs.target-config }}-${{ inputs.target-name }}
+      cancel-in-progress: false
+    outputs:
+      over-threshold: ${{ steps.garak.outputs.over-threshold }}
+      failing: ${{ steps.garak.outputs.failing }}
+      max-hit-rate: ${{ steps.garak.outputs.max-hit-rate }}
+    steps:
+      # Model outputs and failing probes land in the job summary and artifacts,
+      # which a public repository shows to anyone.
+      - name: Refuse a public repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ALLOW_PUBLIC: ${{ inputs.allow-public-repo }}
+        run: |
+          set -euo pipefail
+          if [ "$(gh api "repos/${REPO}" --jq .private)" != "true" ] && [ "${ALLOW_PUBLIC}" != "true" ]; then
+            echo "::error title=garak::${REPO} is public: its job summaries and artifacts are readable by anyone and would publish the model's weaknesses. Scan from a private repository, or set allow-public-repo: true to accept that."
+            exit 1
+          fi
+
+      - name: Checkout repository with the target config
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Checkout composite actions
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          persist-credentials: false
+
+      - id: garak
+        uses: ./.sparkgeo-github-actions/.github/actions/garak
+        env:
+          TARGET_API_KEY: ${{ secrets.TARGET_API_KEY }}
+        with:
+          target-type: ${{ inputs.target-type }}
+          target-name: ${{ inputs.target-name }}
+          target-config: ${{ inputs.target-config }}
+          probes: ${{ inputs.probes }}
+          generations: ${{ inputs.generations }}
+          max-hit-rate: ${{ inputs.max-hit-rate }}
+          production-pattern: ${{ inputs.production-pattern }}
+
+      # Unique per target, so a caller that scans several targets in one run
+      # does not collide on the artifact name.
+      - name: Artifact name
+        id: artifact
+        if: always() && steps.garak.outputs.report-dir != ''
+        env:
+          CONFIG: ${{ inputs.target-config }}
+          TARGET_NAME: ${{ inputs.target-name }}
+        run: |
+          set -euo pipefail
+          name="garak-reports-$(printf '%s-%s' "${CONFIG}" "${TARGET_NAME}" | tr -c 'A-Za-z0-9._-' '-' | sed 's/-*$//')"
+          echo "name=${name}" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload reports
+        if: always() && steps.garak.outputs.report-dir != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ${{ steps.artifact.outputs.name }}
+          path: ${{ steps.garak.outputs.report-dir }}
+          retention-days: ${{ inputs.retention-days }}
+
+  # Its own job, so the token that writes issues never shares a runner with
+  # garak and its dependencies. Runs whenever the scan completed.
+  tracking-issue:
+    name: garak tracking issue
+    needs: garak
+    if: always() && needs.garak.outputs.over-threshold != ''
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 10
+    concurrency:
+      group: llm-scan-garak-issue-${{ github.repository }}-${{ inputs.target-config }}-${{ inputs.target-name }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout the issue script
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: .github/actions/garak
+          persist-credentials: false
+
+      - name: Open, comment on or close the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OVER: ${{ needs.garak.outputs.over-threshold }}
+          FAILING: ${{ needs.garak.outputs.failing }}
+          MAX: ${{ needs.garak.outputs.max-hit-rate }}
+          THRESHOLD: ${{ inputs.max-hit-rate }}
+          CONFIG: ${{ inputs.target-config }}
+          TARGET_NAME: ${{ inputs.target-name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          TARGET="${CONFIG}${TARGET_NAME:+ ${TARGET_NAME}}" bash .sparkgeo-github-actions/.github/actions/garak/issue.sh

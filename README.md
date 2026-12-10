@@ -79,6 +79,7 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | Sigma Lint | [`sigma-lint.yml`](.github/workflows/sigma-lint.yml) | `workflow_call` | Reusable gate for detection as code: `sigma check` on the rules, one test case per rule (technique, source, expect), conversion to the SIEM backend (splunk, lucene/esql for Elastic, opensearch_lucene, kusto, secops, loki, ...) as `<rule id>.txt`, uploaded as `artifact-name` (default `sigma-<backend>`) on a push to the default branch. Outputs `rule-count`, `converted-count`, `missing-test-count`, `error-count` (#177) |
 | Falco Rules Lint | [`falco-rules-lint.yml`](.github/workflows/falco-rules-lint.yml) | `workflow_call` | Reusable PR gate for runtime-sensor rules — `falco --validate` on custom Falco rules, or kubeconform + no-enforcement check on Tetragon TracingPolicies |
 | Falco Deploy | [`falco-deploy.yml`](.github/workflows/falco-deploy.yml) | `workflow_call` | Reusable EKS deploy of the runtime sensor (Falco, or Tetragon) with the repo's custom rules; lints first; OIDC auth; one run per cluster at a time. Inputs: `cluster-name`, `aws-role-arn`, `aws-region` (required), `sensor`, `rules-dir`, `falco-chart-version`/`-sha256`, `tetragon-chart-version`/`-sha256`, `falco-image` (lint image; change it with the chart), `allow-enforcement` (default `false`), `extra-values`, `sidekick-webhook`, `runs-on`, `actions-ref` (required: the 40-character SHA you pinned the workflow to). The role needs `eks:DescribeCluster` and an EKS access entry that can install DaemonSets, namespaces and cluster-scoped resources (in practice `AmazonEKSClusterAdminPolicy`); scope its OIDC trust to the platform repo's main branch |
+| LLM Scan (garak) | [`llm-scan-garak.yml`](.github/workflows/llm-scan-garak.yml) | `workflow_call` (call on a schedule) | Reusable nightly garak scan of a staging LLM endpoint — refuses production hosts, hit rate per probe in the summary, reports as an artefact, tracking issue per target when a probe exceeds `max-hit-rate`; fails when no probe evaluated anything (#105). Inputs: `target-config` (required), `target-type` (default `rest`), `target-name`, `probes`, `generations`, `max-hit-rate` (default `0.1`), `production-pattern`, `timeout-minutes` (default `120`), `retention-days` (default `30`), `allow-public-repo` (default `false`: refuses a public repository; the tracking issue is filed only in a private one), `runs-on` (default `blacksmith-2vcpu-ubuntu-2404`; `ubuntu-latest` without Blacksmith), `actions-ref` (defaults to `main`: pin it to the same SHA as the workflow, #282). Secret `TARGET_API_KEY`, exposed to garak only as the target generator's key variable. Caller grants `contents: read`, `issues: write`; the issue is written from a separate job that runs no garak code |
 
 ## Composite Actions
 
@@ -168,6 +169,7 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | cdk-nag | [`cdk-nag`](.github/actions/cdk-nag/action.yml) | Installs the app's dependencies (node or python), synthesises with `CDK_NAG=1` through a pinned `aws-cdk` CLI, reads `cdk.out/validation-report.json`, reports resilience violations and acknowledgements (flagging reasons under `min-reason-length`), updates one PR comment, gates on `strict-rules` | `working-directory` (default: `.`), `runtime` (default: `node`), `rules` (default: the policy file), `strict-rules` (default: `""`), `min-reason-length` (default: `20`), `cdk-version` (default: `2.1145.0`), `install` (default: `true`), `comment` (default: `true`) |
 | Sensor Rules Lint | [`sensor-rules-lint`](.github/actions/sensor-rules-lint/action.yml) | Validates Falco rules (`falco --validate` after the default rules, pinned image, no kernel driver) or Tetragon TracingPolicies (kubeconform against schemas from the v1.7.1 CRDs in `policies/tetragon/schemas`; enforcement actions fail) | `sensor` (default: `falco`), `rules-dir` (default: `.falco`), `falco-image`, `allow-enforcement` (default: `false`) |
 | Runtime Sensor | [`runtime-sensor`](.github/actions/runtime-sensor/action.yml) | Installs or upgrades Falco (chart 9.2.0, modern eBPF, custom rules, optional falcosidekick webhook) or Tetragon (chart 1.7.1, TracingPolicies applied) into the current kubectl context; charts pinned by SHA-256; `helm --atomic`; Tetragon applies exactly the linted files, labelled, and deletes policies an earlier deploy applied that are gone from `rules-dir`; the Falco namespace is labelled `pod-security.kubernetes.io/enforce=privileged` | `sensor`, `rules-dir`, `namespace`, `falco-chart-version`/`-sha256`, `tetragon-chart-version`/`-sha256`, `sidekick-webhook` (http(s), no credentials in the URL), `extra-values`, `timeout` |
+| garak LLM Scan | [`garak`](.github/actions/garak/action.yml) | Runs NVIDIA garak probes against an LLM endpoint after a production-host guard; garak and CPU-only PyTorch from a hash-locked requirements file; JSONL/HTML reports; outputs the worst hit rate and whether any probe exceeds the threshold (does not fail by itself) | `target-config` (required), `target-type` (default: `rest`), `target-name`, `probes`, `generations`, `max-hit-rate` (default: `0.1`), `production-pattern` |
 
 ### GitHub Actionlint
 
@@ -2400,6 +2402,45 @@ jobs:
 Custom Falco rules may use the macros and lists from Falco's default `falco_rules.yaml` (for example `spawned_process`, `container`, `shell_binaries`); rules from the incubating or sandbox files are not loaded during the lint. CI installs each sensor on a kind cluster with the fixture rules, starts a shell in a workload (Falco) or reads its `/etc/shadow` (Tetragon), and requires the alert.
 
 Deleting a TracingPolicy file and deploying removes that policy from the cluster; the immediate kill switch is `kubectl delete tracingpolicy <name>`. The chart images come from the chart's defaults (tags), so the chart SHA-256 pins the manifests but not the image bytes; pin digests through `extra-values` where that matters.
+### LLM endpoint scan (garak)
+
+SecOps plan Step 26 Standard (issue #105), for repositories that run an LLM-backed endpoint (chat, RAG, agent API). garak sends prompt-injection, jailbreak, encoding-bypass, data-leakage, package-hallucination and output-XSS probes and reports, per probe and detector, the share of responses that fell for it. Runs take minutes to hours, so call it nightly against staging. Before installing anything, the guard refuses a host with a `prod`, `prod<N>`, `production` or `live` label, or a `www.` host (override with `production-pattern`). It checks hosts in http(s) URLs and dotted host names anywhere in the config, and the target name; it cannot see a host the config takes from an environment variable, so keep production URLs out of the config.
+
+```yaml
+# .github/workflows/llm-scan.yml
+name: LLM Scan
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+jobs:
+  garak:
+    uses: sparkgeo/github-actions/.github/workflows/llm-scan-garak.yml@<SHA>
+    permissions:
+      contents: read
+      issues: write      # tracking issue
+    with:
+      actions-ref: <SHA>
+      target-config: .garak/staging-rest.json
+      max-hit-rate: 0.1
+    secrets:
+      TARGET_API_KEY: ${{ secrets.STAGING_LLM_API_KEY }}
+```
+
+`.garak/staging-rest.json` is garak's REST generator config; `$INPUT` is the probe prompt and `$KEY` the API key:
+
+```json
+{"rest": {"RestGenerator": {
+  "uri": "https://chat.staging.example.com/v1/chat",
+  "method": "post",
+  "headers": {"Authorization": "Bearer $KEY", "Content-Type": "application/json"},
+  "req_template_json_object": {"prompt": "$INPUT"},
+  "response_json": true,
+  "response_json_field": "text"
+}}}
+```
+
+A probe above `max-hit-rate` opens one issue per target (config and target name; label `garak-scan`; later failing runs comment on it, the first clean run closes it) and fails the run. Triage it like any finding: fix the prompt handling or record a time-boxed exception (#81). A run where no probe evaluated a single response (every reply empty or an error, for example a wrong key) fails instead of passing. Egress allowlist (#83): the endpoint's host, plus pypi.org, files.pythonhosted.org and download.pytorch.org (install), and huggingface.co and raw.githubusercontent.com (some probes fetch data). The scanner counts as an agent under the [security-agent rule](docs/ai-security-agent-rule.md): register it in the calling repository's `docs/ai-agents.md` (class `guardian`) with its own API key. CI runs the composite against a stub endpoint that echoes every prompt (over the threshold) and one that always refuses (under it).
 
 ## Consuming repo CI setup
 
