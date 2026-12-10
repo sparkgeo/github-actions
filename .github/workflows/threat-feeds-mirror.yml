@@ -172,11 +172,14 @@ jobs:
                 echo "::warning title=threat-feeds advisories::could not fetch ${path} or its signature"; misses=$((misses + 1))
               elif ! gpgerr="$("${CSAFV}" verify "${GPGH}" "${out}.raw" "${out}.raw.asc" 2>&1)"; then
                 echo "::warning title=threat-feeds advisories::signature check failed for ${path}: ${gpgerr}"; misses=$((misses + 1)); badsig=$((badsig + 1))
-              # The signature covers the bytes, not the path: the document must name itself.
-              elif ! jq -e --arg name "$(basename "${path}" .json)" '(.document.tracking.id | ascii_downcase) == $name' "${out}.raw" > /dev/null; then
-                echo "::warning title=threat-feeds advisories::${path} is signed but its tracking.id names another advisory"; misses=$((misses + 1)); badsig=$((badsig + 1))
               elif jq --arg changed "${changed}" '{changed: $changed, csaf: .}' "${out}.raw" > "${out}"; then
                 got=$((got + 1)); misses=0
+                # The signature covers the bytes, not the path. CISA misnames some
+                # files (va-26-342-02.json holds VA-26-341-02), so a mismatch is a
+                # warning; normalize.py reads the id from the document itself.
+                if ! jq -e --arg name "$(basename "${path}" .json)" '(.document.tracking.id | ascii_downcase) == $name' "${out}.raw" > /dev/null; then
+                  echo "::warning title=threat-feeds advisories::${path} holds $(jq -r '.document.tracking.id' "${out}.raw"), not the advisory its name says"
+                fi
               else
                 echo "::warning title=threat-feeds advisories::could not parse ${path}"; rm -f "${out}"; misses=$((misses + 1))
               fi
