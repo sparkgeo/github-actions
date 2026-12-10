@@ -43,6 +43,38 @@ jobs:
         run: |
           set -euo pipefail
           bad=0
+          # An empty actions-ref (e.g. an unset variable) would check out the
+          # default branch. Every ref: line that reads inputs.actions-ref must be
+          # exactly the canonical fallback, a name git rejects as a ref (#311).
+          # ${open}: the expression delimiter written so actionlint skips it.
+          open='$'
+          canon="ref: ${open}{{ inputs.actions-ref || 'actions-ref is empty' }}"
+          check_refs() {
+            local rc=0 hit line text
+            while IFS= read -r hit; do
+              line="${hit%%:*}"; text="${hit#*:}"
+              text="${text#"${text%%[![:space:]]*}"}"; text="${text%%[[:space:]]#*}"
+              text="${text%"${text##*[![:space:]]}"}"
+              if [ "${text}" != "${canon}" ]; then
+                echo "::error file=${1},line=${line}::the actions-ref checkout ref must be exactly: ${canon} (#311)"; rc=1
+              fi
+            done < <(grep -nE '^[[:space:]]*ref:.*inputs\.actions-ref' "${1}" || true)
+            return "${rc}"
+          }
+          # Self-test: the check must reject a bare ref and a moving fallback,
+          # and accept the canonical line with a trailing comment.
+          t="$(mktemp)"
+          for bad_line in "ref: ${open}{{ inputs.actions-ref }}" "ref: ${open}{{ inputs.actions-ref || 'main' }}"; do
+            printf '          %s\n' "${bad_line}" > "${t}"
+            if check_refs "${t}" > /dev/null; then echo "::error::guard self-test accepted: ${bad_line}"; bad=1; fi
+          done
+          printf '          %s  # pinned\n' "${canon}" > "${t}"
+          check_refs "${t}" || { echo "::error::guard self-test rejected the canonical ref"; bad=1; }
+          # This repo's own callers: a pull_request-only value is empty on
+          # push, schedule and dispatch, so it needs the github.sha fallback.
+          while IFS=: read -r line _; do
+            echo "::error file=.github/workflows/ci.yml,line=${line}::actions-ref from github.event.pull_request.head.sha needs || github.sha (#311)"; bad=1
+          done < <(grep -nE '^[[:space:]]*actions-ref:.*github\.event\.pull_request\.head\.sha[[:space:]]*\}\}' .github/workflows/ci.yml || true)
           for f in .github/workflows/*.yml .github/workflows/*.yaml; do
             [ -f "${f}" ] || continue
             # In the actions-ref input block (to the next line indented 6 or less): a
@@ -57,20 +89,7 @@ jobs:
             if [ "${verdict}" = bad ]; then
               echo "::error file=${f}::actions-ref must be required: true with no default (#282)"; bad=1
             fi
-            # An empty actions-ref (e.g. an unset variable) would check out the
-            # default branch. Every ref: line that reads inputs.actions-ref must be
-            # exactly the canonical fallback, a name git rejects as a ref (#311).
-            # ${open}: the expression delimiter written so actionlint skips it.
-            open='$'
-            canon="ref: ${open}{{ inputs.actions-ref || 'actions-ref is empty' }}"
-            while IFS= read -r hit; do
-              line="${hit%%:*}"; text="${hit#*:}"
-              text="${text#"${text%%[![:space:]]*}"}"; text="${text%%[[:space:]]#*}"
-              text="${text%"${text##*[![:space:]]}"}"
-              if [ "${text}" != "${canon}" ]; then
-                echo "::error file=${f},line=${line}::the actions-ref checkout ref must be exactly: ${canon} (#311)"; bad=1
-              fi
-            done < <(grep -nE '^[[:space:]]*ref:.*inputs\.actions-ref' "${f}" || true)
+            check_refs "${f}" || bad=1
           done
           exit "${bad}"
 
