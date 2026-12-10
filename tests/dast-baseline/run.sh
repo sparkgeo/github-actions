@@ -82,4 +82,30 @@ echo 'not json' > "${WORK}/broken.json"
 status=0; python3 -I "${GATE}" --report "${WORK}/broken.json" > /dev/null 2> "${WORK}/err" || status=$?
 check "an unreadable report fails with an error, not a traceback" "$(grep -c 'cannot read the ZAP report' "${WORK}/err")/$(grep -c Traceback "${WORK}/err")/${status}" "1/0/1"
 
+gate --fail-on-severity low --target http://127.0.0.1:8080/about.html
+check "--target counts the whole origin, as ZAP scans the host" "$(count medium)/$(count low)" "3/6"
+gate --fail-on-severity low --target HTTP://127.0.0.1:8080
+check "--target compares scheme and host case-insensitively" "$(count medium)/$(count low)" "3/6"
+gate --fail-on-severity low --target http://127.0.0.1:808
+check "--target with no site at its origin fails: nothing there was scanned" \
+  "${status}/$(grep -c '^::error title=ZAP baseline::the report has no site at http://127.0.0.1:808 ' "${WORK}/err")" "1/1"
+
+# Whole-session report (zap-api-scan.py): High alerts on the target, on another host, and on a port that shares the prefix.
+python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1]))
+hi=lambda u: {"pluginid": "40018", "name": "SQL Injection", "riskcode": "3", "instances": [{"uri": u}]}
+r["site"][0]["alerts"].append(hi("http://127.0.0.1:8080/api?q=1"))
+r["site"].append({"@name": "http://other.example", "alerts": [hi("http://other.example/x")]})
+r["site"].append({"@name": "http://127.0.0.1:80803", "alerts": [hi("http://127.0.0.1:80803/x")]})
+json.dump(r, open(sys.argv[2], "w"))' "${FIX}/zap-report.json" "${WORK}/session.json"
+sessgate() { status=0; python3 -I "${GATE}" --report "${WORK}/session.json" "$@" > "${WORK}/out" 2> "${WORK}/err" || status=$?; }
+sessgate --fail-on-severity high --target http://127.0.0.1:8080
+check "--target: the target's High alert blocks; other hosts and the :80803 prefix do not count" \
+  "$(count high)/$(count blocking)/${status}/$(grep -c '80803\|other.example' "${WORK}/err")" "1/1/1/0"
+sessgate --fail-on-severity high
+check "without --target the whole session counts" "$(count high)/$(count blocking)" "3/3"
+
+GITHUB_STEP_SUMMARY="${WORK}/title-summary" sessgate --fail-on-severity medium --target http://127.0.0.1:8080 --title 'ZAP API scan, v1'
+check "--title names errors, warnings and the summary heading, escaped" \
+  "$(grep -c '^::error title=ZAP API scan%2C v1::' "${WORK}/err")/$(grep -c '^::warning title=ZAP API scan%2C v1::' "${WORK}/err")/$(grep -c '^### ZAP API scan, v1 (fail-on-severity: medium)' "${WORK}/title-summary")" "4/6/1"
+
 exit "${fail}"
