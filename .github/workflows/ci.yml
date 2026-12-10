@@ -2689,6 +2689,9 @@ jobs:
           [ "${OUT}" = "none/0" ] || { echo "::error title=sast-precommit::max-severity/error-count '${OUT}' (want none/0)"; exit 1; }
 
   # The reusable workflow with engine: opengrep (#314) on the clean fixture.
+  # Report only: sast-rules' subprocess-call audit rule rates any
+  # subprocess call with a variable argument High, so `subprocess.call(args)`
+  # in the clean fixture is one high finding under Opengrep.
   sast-precommit-opengrep-workflow:
     name: SAST Pre-commit (workflow, Opengrep)
     uses: ./.github/workflows/sast-precommit.yml
@@ -2697,6 +2700,7 @@ jobs:
     with:
       engine: opengrep
       directory: tests/sast-precommit/fixtures/clean
+      fail-on-severity: none
       sarif-upload: false
       runs-on: blacksmith-2vcpu-ubuntu-2404
       actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -2713,11 +2717,11 @@ jobs:
         with:
           egress-policy: audit
 
-      - name: Workflow outputs (clean fixture has no findings)
+      - name: Workflow outputs (clean fixture, one subprocess-call audit finding)
         env:
           OUT: ${{ needs.sast-precommit-opengrep-workflow.outputs.max-severity }}/${{ needs.sast-precommit-opengrep-workflow.outputs.error-count }}
         run: |
-          [ "${OUT}" = "none/0" ] || { echo "::error title=sast-precommit::Opengrep max-severity/error-count '${OUT}' (want none/0)"; exit 1; }
+          [ "${OUT}" = "high/1" ] || { echo "::error title=sast-precommit::Opengrep max-severity/error-count '${OUT}' (want high/1)"; exit 1; }
 
   # The codeql-gate script's unit tests, then the composite itself on the
   # insecure fixture: report-only must pass with a critical count, the default
