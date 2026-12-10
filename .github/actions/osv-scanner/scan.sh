@@ -37,5 +37,10 @@ if [ "${empty}" -eq 1 ]; then
   echo '{"results":[]}' > "${JSON}"
   SARIF=""
 fi
-echo "sarif=${SARIF}" >> "${GITHUB_OUTPUT}"
-echo "json=${JSON}" >> "${GITHUB_OUTPUT}"
+scanned=true
+[ "${empty}" -eq 0 ] || scanned=false
+{
+  echo "sarif=${SARIF}"
+  echo "json=${JSON}"
+  echo "scanned=${scanned}"
+} >> "${GITHUB_OUTPUT}"

@@ -35,6 +35,9 @@ outputs:
   json:
     description: "Path of the osv-scanner JSON findings file."
     value: ${{ steps.scan.outputs.json }}
+  scanned:
+    description: "false when no package sources were found (the json file then holds no results); true otherwise."
+    value: ${{ steps.scan.outputs.scanned }}
 runs:
   using: "composite"
   steps:
