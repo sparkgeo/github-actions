@@ -66,7 +66,7 @@ on:
           Ref or commit SHA of sparkgeo/github-actions to load the trivy-image
           composite from. Pin this to the SAME SHA you pinned
           container-scan.yml to, so the whole workflow is immutable (#282).
-        default: 'main'
+        required: true
         type: string
       runs-on:
         description: >-

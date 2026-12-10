@@ -56,9 +56,9 @@ on:
       actions-ref:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the composite
-          from. Pin this to the SAME SHA you pinned asset-inventory.yml to;
-          the default `main` floats (#282).
-        default: 'main'
+          from. Pin this to the SAME SHA you pinned asset-inventory.yml to.
+          Required (#282).
+        required: true
         type: string
     outputs:
       resource-count:

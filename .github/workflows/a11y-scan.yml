@@ -74,9 +74,9 @@ on:
       actions-ref:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the composite
-          from. Pin this to the SAME SHA you pinned a11y-scan.yml to; the
-          default main floats (#282).
-        default: 'main'
+          from. Pin this to the SAME SHA you pinned a11y-scan.yml to. Required
+          (#282).
+        required: true
         type: string
       runs-on:
         description: 'Runner label; use ubuntu-latest without Blacksmith'
@@ -129,7 +129,7 @@ jobs:
 
       # Load the composite action at actions-ref into a fixed path, then
       # invoke it locally. Immutable only when the caller pins actions-ref to
-      # a SHA; the default main floats (#282).
+      # a SHA.
       - name: Checkout axe composite action
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:

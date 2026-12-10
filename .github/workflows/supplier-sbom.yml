@@ -66,7 +66,7 @@ on:
           Ref or commit SHA of sparkgeo/github-actions to load the
           supplier-sbom composite from. Pin this to the SAME SHA you pinned
           supplier-sbom.yml to, so the whole workflow is immutable.
-        default: 'main'
+        required: true
         type: string
     secrets:
       DTRACK_API_KEY:

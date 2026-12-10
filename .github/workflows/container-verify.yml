@@ -40,7 +40,7 @@ on:
           Ref or commit SHA of sparkgeo/github-actions to load the cosign
           composite from. Pin this to the SAME SHA you pinned this workflow
           to, so the whole workflow is immutable (#282).
-        default: 'main'
+        required: true
         type: string
       runs-on:
         description: >-
@@ -73,8 +73,7 @@ jobs:
       identity: ${{ steps.cosign.outputs.identity }}
     steps:
       # Load the composite action at actions-ref into a fixed path, then invoke
-      # it locally. Immutable only when the caller pins actions-ref to a SHA;
-      # the default main floats (#282).
+      # it locally. Immutable only when the caller pins actions-ref to a SHA.
       - name: Checkout cosign composite action
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:

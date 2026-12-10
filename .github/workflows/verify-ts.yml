@@ -63,8 +63,8 @@ on:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the composites
           from. Pin this to the SAME SHA you pinned verify-ts.yml to, so the
-          whole workflow is immutable; the default main floats (#282).
-        default: 'main'
+          whole workflow is immutable. Required (#282).
+        required: true
         type: string
     outputs:
       ts-errors-changed:
@@ -108,7 +108,7 @@ jobs:
 
       # Load the composite actions at the caller-pinned ref into a fixed path,
       # then invoke them locally. Immutable only when the caller pins
-      # actions-ref to a SHA; the default main floats (#282).
+      # actions-ref to a SHA.
       - name: Checkout verify composites
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:

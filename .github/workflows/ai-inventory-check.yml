@@ -26,10 +26,10 @@ on:
         type: string
       actions-ref:
         description: >-
-          Ref or commit SHA of sparkgeo/github-actions to load the composite
-          and the pattern list from. Pin this to the SAME SHA you pinned
-          ai-inventory-check.yml to; the default main floats (#282).
-        default: 'main'
+          Ref or commit SHA of sparkgeo/github-actions to load the composite and
+          the pattern list from. Pin this to the SAME SHA you pinned
+          ai-inventory-check.yml to. Required (#282).
+        required: true
         type: string
       runs-on:
         description: 'Runner label; use ubuntu-latest without Blacksmith'
@@ -69,7 +69,7 @@ jobs:
 
       # Load the composite action and the bundled pattern list at actions-ref
       # into a fixed path, then invoke it locally. Immutable only when the
-      # caller pins actions-ref to a SHA; the default main floats (#282).
+      # caller pins actions-ref to a SHA.
       - name: Checkout ai-inventory composite action
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:

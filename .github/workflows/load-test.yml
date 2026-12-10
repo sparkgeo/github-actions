@@ -38,10 +38,10 @@ on:
         type: string
       actions-ref:
         description: >-
-          Ref or commit SHA of sparkgeo/github-actions to load the k6
-          composite from. Pin this to the SAME SHA you pinned load-test.yml
-          to; the default main floats (#282).
-        default: 'main'
+          Ref or commit SHA of sparkgeo/github-actions to load the k6 composite
+          from. Pin this to the SAME SHA you pinned load-test.yml to. Required
+          (#282).
+        required: true
         type: string
       runs-on:
         description: 'Runner label. x64 only; use ubuntu-latest without Blacksmith'
@@ -88,8 +88,7 @@ jobs:
           persist-credentials: false
 
       # Load the composite action at actions-ref into a fixed path, then invoke
-      # it locally. Immutable only when the caller pins actions-ref to a SHA;
-      # the default main floats (#282).
+      # it locally. Immutable only when the caller pins actions-ref to a SHA.
       - name: Checkout k6 composite action
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:

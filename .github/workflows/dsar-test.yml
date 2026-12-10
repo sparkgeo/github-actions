@@ -63,9 +63,9 @@ on:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the composite
           from. Pin this to the SAME SHA you pinned dsar-test.yml to, so the
-          whole workflow is immutable; the default main floats (#282). Use an
-          ephemeral runner: the test database has a fixed password.
-        default: 'main'
+          whole workflow is immutable. Required (#282). Use an ephemeral runner:
+          the test database has a fixed password.
+        required: true
         type: string
     outputs:
       failed:
