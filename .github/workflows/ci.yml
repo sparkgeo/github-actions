@@ -4260,6 +4260,95 @@ jobs:
           echo "downgraded=${DOWN}"
           [ "${DOWN}" = "0" ]
 
+  # Proxy registry (#231): unit checks, then a local Verdaccio and pypiserver with no
+  # upstream, the public registries blackholed in /etc/hosts, and real npm ci
+  # and pip install through the composite's config. Audit, not block: Docker
+  # Hub serves image blobs from rotating hosts, and the /etc/hosts blackhole is
+  # what makes a bypass fail here.
+  registry-config:
+    name: Registry Config
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Unit checks
+        env:
+          REQUIRE_CLIENTS: '1'
+        run: tests/registry-config/run.sh
+
+      - name: Start local proxies, publish fixtures, blackhole public registries
+        run: tests/registry-config/e2e.sh setup
+
+      - id: registry
+        uses: ./.github/actions/registry-config
+        with:
+          npm-url: http://localhost:4873/
+          pypi-url: http://localhost:8080/simple/
+          go-url: http://localhost:3000/
+          hf-url: http://localhost:8080/
+
+      - name: Install fixtures through the proxies
+        run: tests/registry-config/e2e.sh install
+
+      # Verdaccio and pypiserver are still running: the composite must not
+      # restart dockerd under them.
+      - id: docker-busy
+        uses: ./.github/actions/registry-config
+        with:
+          docker-mirror: http://localhost:5000
+
+      - name: Stop the proxies; invalid daemon.json fails without touching it; seed mirrors
+        env:
+          BUSY_CONFIGURED: ${{ steps.docker-busy.outputs.configured }}
+        run: |
+          set -euo pipefail
+          [ -z "${BUSY_CONFIGURED}" ]
+          docker rm -f verdaccio pypiserver > /dev/null
+          d=/etc/docker/daemon.json
+          orig="$(sudo cat "${d}" 2>/dev/null || true)"
+          [ -n "${orig//[[:space:]]/}" ] || orig='{}'
+          echo '{"registry-mirrors": [' | sudo tee "${d}" > /dev/null
+          if DOCKER_MIRROR=http://localhost:5000 bash .github/actions/registry-config/configure.sh; then
+            echo "accepted an invalid daemon.json"; exit 1
+          fi
+          [ "$(sudo cat "${d}")" = '{"registry-mirrors": [' ]
+          # Existing mirrors and other keys must survive; the new mirror goes first, once.
+          jq '."registry-mirrors" = ["https://old.example.invalid/", "http://localhost:5000"]' <<< "${orig}" | sudo tee "${d}" > /dev/null
+          jq -S 'del(."registry-mirrors")' <<< "${orig}" > "${RUNNER_TEMP}/daemon-keys.json"
+
+      - id: docker
+        uses: ./.github/actions/registry-config
+        with:
+          docker-mirror: http://localhost:5000
+
+      - name: Check outputs, GOPROXY and the Docker mirror
+        env:
+          CONFIGURED: ${{ steps.registry.outputs.configured }}
+          HF: ${{ steps.registry.outputs.hf-endpoint }}
+          DOCKER_CONFIGURED: ${{ steps.docker.outputs.configured }}
+        run: |
+          set -euo pipefail
+          [ "${CONFIGURED}" = "npm,pypi,go,huggingface" ]
+          [ "${HF}" = "http://localhost:8080/" ]
+          [ "${DOCKER_CONFIGURED}" = "docker" ]
+          [ "$(go env GOPROXY)" = "http://localhost:3000/" ]
+          mirrors="$(docker info --format '{{json .RegistryConfig.Mirrors}}')"
+          echo "mirrors=${mirrors}"
+          grep -q 'http://localhost:5000/' <<< "${mirrors}"
+          sudo cat /etc/docker/daemon.json
+          [ "$(sudo jq -c '."registry-mirrors"' /etc/docker/daemon.json)" = '["http://localhost:5000","https://old.example.invalid/"]' ]
+          sudo jq -S 'del(."registry-mirrors")' /etc/docker/daemon.json | diff - "${RUNNER_TEMP}/daemon-keys.json"
+
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
   # is its exit code, which needs continue-on-error + if:always; those are
