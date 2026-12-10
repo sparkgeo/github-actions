@@ -174,7 +174,7 @@ Each scan gate listed below maps its findings to one row of the SLA table (from 
 | SLA row | Definition (any one qualifies) | Production | Non-production (staging / dev) |
 |---|---|---|---|
 | **Secret / credential leak** | Any credential that may be live, in a repo, image, log, ticket or AI prompt | Revoke and rotate within 24 hours of detection; hard-blocked in pre-commit and CI by default | Same as production |
-| **Critical** | CVSS ≥ 9.0; or a SAST/DAST finding with a confirmed exploit path; at Advanced tier also EPSS ≥ 0.10 or a CISA KEV listing (issue #80) | 48 hours | 7 days |
+| **Critical** | CVSS ≥ 9.0; or a SAST/DAST finding with a confirmed exploit path; at Advanced tier also EPSS ≥ 0.10, a CISA KEV listing or NIST LEV ≥ 0.5 (issue #80, [gate-policy.md](docs/gate-policy.md#likelihood-override-epss-kev-lev)) | 48 hours | 7 days |
 | **High** | CVSS 7.0–8.9; or reachable SAST/DAST finding with significant impact; or cloud/cluster misconfiguration exposing data or admin surfaces | 7 days | 30 days |
 | **Medium** | CVSS 4.0–6.9; or High findings downgraded after reachability analysis | 30 days | 90 days |
 | **Low** | CVSS < 4.0; informational; hardening recommendations | 90 days or next scheduled maintenance | Tracked, no SLA |
