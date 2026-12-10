@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # DefectDojo hand-off checks (issue #185).
-#   run.sh skip         import.sh with no URL/token: skipped, imported=false
+#   run.sh skip         import.sh guards, no network: URL or token unset
+#                       skips (imported=false), bad URL, file or environment
+#                       fails before any request
 #   run.sh integration  against tests/defectdojo/docker-compose.yml (started
 #                       by the CI job): SARIF import, identical re-import
-#                       deduplicates, fixed re-import closes, Trivy import,
-#                       root-cause tags on findings, SLA setup script
+#                       deduplicates, fixed re-import closes, the finding
+#                       coming back is reactivated, a test title keeps its own
+#                       test, Trivy import, root-cause tags, bad token, SLA
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "${HERE}/../.." && pwd)"
@@ -23,15 +26,36 @@ imp() {  # <file> <scan type> [VAR=value ...]: runs import.sh, outputs in $TMP/o
     MIN_SEVERITY=Info CLOSE_OLD=true PUSH_JIRA=false "$@" bash "${IMPORT}"
 }
 o() { grep "^$1=" "${TMP}/out" | cut -d= -f2-; }
+imp_as() { local DD_URL="$1" DD_TOKEN="$2"; shift 2; imp "$@"; }  # <url> <token> <imp args>
+must_fail() {  # <message> <expected error text> <command...>: fails unless the command fails with that text
+  local msg="$1" want="$2"; shift 2
+  if "$@" > "${TMP}/err" 2>&1; then fail "${msg}: succeeded"; fi
+  grep -qF -- "${want}" "${TMP}/err" || fail "${msg}: $(cat "${TMP}/err")"
+}
 api() { curl -sS --fail-with-body -H "Authorization: Token ${DD_TOKEN}" "${URL}/api/v2/$1"; }
 
 case "${1:-}" in
   skip)
     DD_URL='' DD_TOKEN='' imp "${F}/findings.sarif" SARIF > /dev/null
     [ "$(o imported)" = "false" ] || fail "unconfigured import did not skip"
-    if DD_URL=http://dd.example.com DD_TOKEN=x imp "${F}/findings.sarif" SARIF > /dev/null 2>&1; then
-      fail "plain http to a remote host accepted"
-    fi
+    # One of the two set: skipped with a warning, no request.
+    DD_URL="${URL}" DD_TOKEN='' imp "${F}/findings.sarif" SARIF > "${TMP}/err"
+    [ "$(o imported)" = "false" ] || fail "URL without token did not skip"
+    grep -q 'only one of DEFECTDOJO_URL and DEFECTDOJO_TOKEN' "${TMP}/err" || fail "no half-configured warning"
+    DD_URL='' DD_TOKEN=x imp "${F}/findings.sarif" SARIF > /dev/null
+    [ "$(o imported)" = "false" ] || fail "token without URL did not skip"
+    # These fail before any request (port 1 would refuse a connection anyway).
+    must_fail "plain http to a remote host" "must be https" \
+      imp_as http://dd.example.com x "${F}/findings.sarif" SARIF
+    must_fail "localhost userinfo pointing at a remote host" "must be https" \
+      imp_as 'http://localhost:x@dd.example.com/' x "${F}/findings.sarif" SARIF
+    : > "${TMP}/empty.sarif"
+    must_fail "missing findings file" "is missing or empty" \
+      imp_as http://localhost:1 x "${TMP}/absent.sarif" SARIF
+    must_fail "empty findings file" "is missing or empty" \
+      imp_as http://localhost:1 x "${TMP}/empty.sarif" SARIF
+    must_fail "unknown environment" "environment must be" \
+      imp_as http://localhost:1 x "${F}/findings.sarif" SARIF ENVIRONMENT=prod
     echo "skip checks passed"
     ;;
   integration)
@@ -56,6 +80,17 @@ case "${1:-}" in
     [ "$(o closed)" = "1" ] || fail "fixed re-import: $(cat "${TMP}/out")"
     [ "$(api "findings/?test=${test_id}&active=true" | jq .count)" = "1" ] || fail "active findings after fix"
 
+    echo "== FX002 back in the file is reactivated, not left closed"
+    imp "${F}/findings.sarif" SARIF
+    [ "$(o reactivated)" = "1" ] && [ "$(o created)" = "0" ] || fail "regressed re-import: $(cat "${TMP}/out")"
+    [ "$(api "findings/?test=${test_id}&active=true" | jq .count)" = "2" ] || fail "active findings after regression"
+
+    echo "== a test title gets its own test; its import closes nothing in the other"
+    imp "${F}/findings-fixed.sarif" SARIF TEST_TITLE="Second tool"
+    titled_test="$(o test-id)"
+    [ "${titled_test}" != "${test_id}" ] || fail "titled import shared test ${test_id}"
+    [ "$(api "findings/?test=${test_id}&active=true" | jq .count)" = "2" ] || fail "titled import closed findings of test ${test_id}"
+
     echo "== Trivy import lands in its own test with the root-cause tags"
     imp "${F}/trivy.json" "Trivy Scan" TAGS="base-image:sha256:1111111111111111111111111111111111111111111111111111111111111111"
     [ "$(o created)" = "1" ] || fail "trivy: $(cat "${TMP}/out")"
@@ -65,6 +100,11 @@ case "${1:-}" in
     grep -q 'base-image:sha256:1111' <<< "${tags}" || fail "finding tags: ${tags}"
     grep -q 'env:staging' <<< "${tags}" || fail "env tag missing: ${tags}"
     [ "$(api "findings/?test=${trivy_test}" | jq -r '.results[0].severity')" = "High" ] || fail "trivy severity"
+    [ "$(api "findings/?test=${test_id}&active=true" | jq .count)" = "2" ] || fail "Trivy import closed SARIF findings"
+
+    echo "== a bad token fails with the HTTP status"
+    must_fail "bad token" "returned HTTP 401" \
+      imp_as "${URL}" not-a-token "${F}/findings.sarif" SARIF
 
     echo "== SLA setup assigns the non-production configuration"
     bash "${ROOT}/docs/defectdojo-sla-setup.sh" non-production ci-fixture

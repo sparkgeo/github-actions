@@ -3,15 +3,18 @@ description: |
   Hands a findings file to DefectDojo, the cross-repository findings queue
   (SecOps plan Step 25 Standard, issue #185): `POST /api/v2/reimport-scan/`
   with auto_create_context, so the first import creates the product,
-  engagement and test and later imports deduplicate against them. Findings
-  missing from a new file are closed (close-old-findings); risk-accepted
-  findings stay accepted. Root-cause tags (base-image:<digest>,
-  iac-module:<path>, dependency:<name>) go on the test and its findings.
+  engagement and test and later imports deduplicate against them. A test is
+  picked by engagement, scan type and test title: give each tool and each
+  scanned directory its own test-title. Findings missing from a new file are
+  closed (close-old-findings), a closed finding that comes back is
+  reactivated, and risk-accepted findings stay accepted. Tags passed in
+  `tags` (root-cause tags such as base-image:<digest>, iac-module:<path>,
+  dependency:<name>) go on the test and its findings.
 
   DEFECTDOJO_URL and DEFECTDOJO_TOKEN unset: skipped with a summary line,
   so Baseline repositories are unaffected. Pass the adjusted file when the
   epss-kev-override (#80) or runtime-relevance (#179) composites ran. Egress:
-  the DefectDojo host only (#83). See docs/gate-policy.md "DefectDojo".
+  the DefectDojo host only (#83). See docs/gate-policy.md#defectdojo-hand-off.
 inputs:
   file:
     description: "Findings file to import."
@@ -19,6 +22,9 @@ inputs:
   scan-type:
     description: "DefectDojo parser name: SARIF, Trivy Scan, Anchore Grype, OSV Scan, Checkov Scan, ZAP Scan, Nuclei Scan, Gitleaks Scan, Semgrep JSON Report, ..."
     required: true
+  test-title:
+    description: "Test title: one per tool and scanned directory, so one import never closes another's findings. Empty: the latest test of this scan type in the engagement."
+    default: ""
   product:
     description: "DefectDojo product."
     default: ${{ github.event.repository.name }}
@@ -62,6 +68,9 @@ outputs:
   closed:
     description: "Findings closed by this import."
     value: ${{ steps.import.outputs.closed }}
+  reactivated:
+    description: "Closed findings reopened because they are back in the file."
+    value: ${{ steps.import.outputs.reactivated }}
   untouched:
     description: "Findings already known and unchanged."
     value: ${{ steps.import.outputs.untouched }}
@@ -76,6 +85,7 @@ runs:
         DD_TOKEN: ${{ inputs.token }}
         FILE: ${{ inputs.file }}
         SCAN_TYPE: ${{ inputs.scan-type }}
+        TEST_TITLE: ${{ inputs.test-title }}
         PRODUCT: ${{ inputs.product }}
         PRODUCT_TYPE: ${{ inputs.product-type }}
         ENGAGEMENT: ${{ inputs.engagement }}

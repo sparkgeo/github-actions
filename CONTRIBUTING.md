@@ -39,7 +39,8 @@ Every PR that adds or modifies a workflow or composite action must satisfy all o
     them inside the composite. Never add a second severity input under another name.
 [ ] A scan workflow that produces findings offers `defectdojo` (default false) and
     the optional DEFECTDOJO_URL / DEFECTDOJO_TOKEN secrets, and re-imports the file
-    the gate read with the defectdojo-import composite (docs/gate-policy.md).
+    the gate read with the defectdojo-import composite (docs/gate-policy.md):
+    its own `test-title`, default-branch runs only, never a partial file.
 
 [ ] External threat intelligence (IOC lists, exploit scores, exploited-CVE catalogues)
     is read from the daily mirror through the threat-feeds composite, never fetched

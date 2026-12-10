@@ -10,10 +10,14 @@
 # Creates or updates the two SLA configurations by name, then assigns the
 # named one to each product. Re-running is safe.
 set -euo pipefail
+shopt -s inherit_errexit  # a failed API call inside $(...) stops the script
 
 tier="${1:?production or non-production}"; shift
 [ "$#" -gt 0 ] || { echo "name at least one product" >&2; exit 2; }
 : "${DD_URL:?}" "${DD_TOKEN:?}"
+if [[ ! "${DD_URL}" =~ ^https:// && ! "${DD_URL}" =~ ^http://(localhost|127\.0\.0\.1)(:[0-9]+)?(/|$) ]]; then
+  echo "DD_URL must be https (http only for localhost)" >&2; exit 2
+fi
 TMP="$(mktemp -d)"
 trap 'rm -rf "${TMP}"' EXIT
 printf 'Authorization: Token %s\n' "${DD_TOKEN}" > "${TMP}/auth"
@@ -42,7 +46,9 @@ case "${tier}" in
   *) echo "tier must be production or non-production" >&2; exit 2 ;;
 esac
 for p in "$@"; do
-  id="$(api GET "products/?name=$(jq -rn --arg p "${p}" '$p|@uri')" | jq -r '.results[0].id // empty')"
+  # ?name= is a partial match: pick the product whose name is exactly ${p}.
+  id="$(api GET "products/?limit=1000&name=$(jq -rn --arg p "${p}" '$p|@uri')" \
+    | jq -r --arg p "${p}" '[.results[] | select(.name == $p)][0].id // empty')"
   [ -n "${id}" ] || { echo "product '${p}' not found (import once first)" >&2; exit 1; }
   api PATCH "products/${id}/" "$(jq -nc --argjson s "${sla}" '{sla_configuration: $s}')" > /dev/null
   echo "${p}: SLA configuration ${sla} (${tier})"

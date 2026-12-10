@@ -1,6 +1,7 @@
 # Minimal DefectDojo 3.3.300 for the defectdojo-import integration test
 # (issue #185): upstream's docker-compose.yml without the build sections and
 # celerybeat, images from Docker Hub pinned by digest. Test-only credentials.
+# Bump defectdojo-nginx and defectdojo-django together, to the same release.
 services:
   nginx:
     image: docker.io/defectdojo/defectdojo-nginx@sha256:2804d871ed730caae7c8c524dbb663eb4c500dec48ce92a2773cf880e3389e1d  # 3.3.300

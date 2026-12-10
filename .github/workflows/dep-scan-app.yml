@@ -57,7 +57,7 @@ on:
         default: 'latest'
         type: string
       defectdojo:
-        description: 'Re-import the findings into DefectDojo (needs the DEFECTDOJO_URL and DEFECTDOJO_TOKEN secrets; skipped when they are unset)'
+        description: 'Re-import the findings into DefectDojo from default-branch runs (needs the DEFECTDOJO_URL and DEFECTDOJO_TOKEN secrets; skipped when they are unset or on pull requests)'
         default: false
         type: boolean
       defectdojo-environment:
@@ -201,14 +201,28 @@ jobs:
           fail-on-severity: ${{ inputs.fail-on-severity }}
           fail-on-malicious: ${{ inputs.fail-on-malicious }}
 
-      # DefectDojo hand-off (#185): runs even when the gate failed, so the
-      # queue always has the latest findings; skipped when the secrets are unset.
+      # DefectDojo hand-off (#185). Imports only from the default branch (push,
+      # schedule or dispatch there): a pull request scans part of the history
+      # or a changed tree, and its import would close the default branch's
+      # findings. Runs after a failed gate so the queue gets the findings, but
+      # not when the findings file is missing. continue-on-error: a DefectDojo
+      # outage or a bad token warns without failing the scan's check.
       - name: Re-import into DefectDojo
-        if: ${{ always() && inputs.defectdojo }}
+        # With epss-override on, only the adjusted file is imported: falling back
+        # to the raw file would change severities, and with them DefectDojo's
+        # OSV hash, closing and recreating findings. A scan that found no
+        # package sources is not imported either: it would close every finding.
+        if: >-
+          ${{ !cancelled() && inputs.defectdojo
+          && (github.event_name == 'schedule' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+          && steps.osv.outputs.scanned == 'true'
+          && (!inputs.epss-override || steps.override.outcome == 'success') }}
+        continue-on-error: true
         uses: ./.sparkgeo-github-actions/.github/actions/defectdojo-import
         with:
           file: ${{ inputs.epss-override && steps.override.outputs.findings-file || steps.osv.outputs.json }}
           scan-type: OSV Scan
+          test-title: osv-scanner ${{ inputs.directory }}
           environment: ${{ inputs.defectdojo-environment }}
           url: ${{ secrets.DEFECTDOJO_URL }}
           token: ${{ secrets.DEFECTDOJO_TOKEN }}
