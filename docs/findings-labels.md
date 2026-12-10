@@ -74,6 +74,33 @@ gh issue list --label security-finding --state open -L 500 --json number,title,c
   | "\(.number)\t\($age) days open\t\(if ($out | length) == 0 then "no outcome" else ($out | join(",")) end)\t\(.title)"'
 ```
 
+Validated deprioritisation (the plan's KPI, #277): of the Critical and High findings closed in the quarter without a code fix, the share moved by evidence (`outcome:mitigate` or `outcome:monitor`: a prevented validation run, a control decomposition, a tested virtual patch, a reachability or VEX statement, #232) against `outcome:accept`. Set the quarter in `FROM` and `TO`:
+
+```bash
+FROM=2026-10-01 TO=2026-12-31
+gh issue list --state closed -L 1000 \
+  --search "label:security-finding closed:${FROM}..${TO} -label:outcome:fix" \
+  --json number,labels --jq '
+[ .[]
+  | [.labels[].name] as $l
+  | ([$l[] | select(startswith("outcome:"))][0] // "none") as $o
+  # Mitigate moves the sla:* label one row lower, so a Critical or High
+  # finding closed as Mitigate now carries sla:high or sla:medium.
+  | select(any($l[]; . == "sla:critical" or . == "sla:high")
+           or ($o == "outcome:mitigate" and any($l[]; . == "sla:medium")))
+  | $o ]
+| reduce .[] as $o ({}; .[$o] += 1)
+| ((.["outcome:mitigate"] // 0) + (.["outcome:monitor"] // 0)) as $ev
+| (.["outcome:accept"] // 0) as $acc
+| ($ev + $acc) as $tot
+| . + {evidence_share: (if $tot > 0 then "\($ev * 100 / $tot | floor)%" else "n/a" end),
+       accept_share: (if $tot > 0 then "\($acc * 100 / $tot | floor)%" else "n/a" end)}'
+```
+
+The output counts closed findings per outcome (`none` is a finding closed without an outcome label: fix it), plus `evidence_share` and `accept_share`. Target: the evidence share rises quarter on quarter, and Accept stays below 20% of the total at Standard and above. Baseline records the numbers with no target.
+
+Label search sees only the labels a finding has now. A severity downgrade on a finding that is not closed does not show in it; read the label events in the issue's timeline: `gh api repos/{owner}/{repo}/issues/<number>/timeline --jq '.[] | select(.event == "labeled" or .event == "unlabeled") | [.created_at, .event, .label.name] | @tsv'`.
+
 Approved exceptions by expiry date, soonest first, read from the template's "Requested exception expiry" field:
 
 ```bash
