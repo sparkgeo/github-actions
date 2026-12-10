@@ -1,0 +1,146 @@
+name: DAST API
+
+# Reusable API DAST gate (SecOps plan Step 5 Standard; issue #67): the ZAP
+# API scan imports the OpenAPI, SOAP or GraphQL definition and exercises
+# every documented operation, including authenticated ones when AUTH_HEADER
+# is set. Active rules send attack payloads: call it only against preview,
+# ephemeral or staging environments. Fails at or above fail-on-severity;
+# reports are uploaded as an artefact (14 days) unless upload-report is false. For an API started inside the job
+# (no preview environment), use the zap-api composite in your own job; see
+# the README.
+#
+# Deliberately does NOT use step-security/harden-runner: this workflow runs in
+# the caller's context and may be consumed by private repos where third-party
+# CI telemetry is not acceptable. The hosts it reaches: ghcr.io (the ZAP
+# image), target-url and spec-url.
+
+on:
+  workflow_call:
+    inputs:
+      target-url:
+        description: 'Base URL of the running API (the endpoint for GraphQL)'
+        required: true
+        type: string
+      spec-url:
+        description: 'URL or repo path of the OpenAPI/SOAP definition (required for those), or of the GraphQL schema (optional)'
+        default: ''
+        type: string
+      spec-format:
+        description: 'openapi|soap|graphql'
+        default: 'openapi'
+        type: string
+      fail-on-severity:
+        description: 'docs/gate-policy.md level that fails the job: critical|high|medium|low|none (ZAP High = high)'
+        default: 'high'
+        type: string
+      rules-file:
+        description: 'Path to a ZAP rules TSV in the consuming repo (PASS/IGNORE/INFO/WARN/FAIL/OUTOFSCOPE per rule)'
+        default: ''
+        type: string
+      safe-mode:
+        description: 'Passive rules only (no attack payloads)'
+        default: false
+        type: boolean
+      runs-on:
+        description: 'Runner label; use ubuntu-latest in a repo without the Blacksmith app'
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      timeout-minutes:
+        description: 'Job timeout'
+        default: 30
+        type: number
+      max-scan-minutes:
+        description: 'Minutes after which ZAP stops the active scan and reports what it found (0 = no limit); keep it below timeout-minutes'
+        default: 20
+        type: number
+      upload-report:
+        description: 'Upload the reports as an artefact (kept 14 days). They list target URLs and evidence: set false in a public repository unless the findings may be public'
+        default: true
+        type: boolean
+      report-name:
+        description: 'Artefact name for the reports; set a distinct one when a run calls this workflow more than once'
+        default: 'zap-api-report'
+        type: string
+      actions-ref:
+        description: >-
+          Ref or commit SHA of sparkgeo/github-actions to load the zap-api
+          composite from. Pin this to the SAME SHA you pinned dast-api.yml to,
+          so the whole workflow is immutable.
+        default: 'main'
+        type: string
+    secrets:
+      AUTH_HEADER:
+        description: 'Optional "Header-Name: value" injected into every request to the target'
+        required: false
+    outputs:
+      blocking-count:
+        description: 'Alerts that failed the job'
+        value: ${{ jobs.zap.outputs.blocking-count }}
+
+# No permissions block: a reusable workflow inherits the caller job's granted
+# permissions. The caller grants `contents: read`.
+jobs:
+  zap:
+    name: ZAP API scan
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    # Scans of the same API and definition from the same caller workflow and ref queue (two
+    # definitions or report names in one run do not share a group): cancelling an active
+    # scan part-way through its attack payloads can leave the target in a half-written state.
+    concurrency:
+      group: dast-api-${{ github.repository }}-${{ github.workflow }}-${{ github.ref }}-${{ inputs.target-url }}-${{ inputs.spec-url }}-${{ inputs.report-name }}
+      cancel-in-progress: false
+    outputs:
+      blocking-count: ${{ steps.zap.outputs.blocking-count }}
+    steps:
+      - name: Checkout repository under test (definition and rules files)
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+          dissociate: true  # the composite checkout below shares the Blacksmith git mirror
+
+      # Load the composite action at the caller's actions-ref into a fixed
+      # path, then invoke it locally. Immutable only when actions-ref is a
+      # commit SHA (the Outcome step warns otherwise). zap-api uses the
+      # zap-baseline gate, so both directories are checked out.
+      - name: Checkout zap-api composite action
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: |
+            .github/actions/zap-api
+            .github/actions/zap-baseline
+          persist-credentials: false
+
+      - id: zap
+        uses: ./.sparkgeo-github-actions/.github/actions/zap-api
+        with:
+          target-url: ${{ inputs.target-url }}
+          spec-url: ${{ inputs.spec-url }}
+          spec-format: ${{ inputs.spec-format }}
+          fail-on-severity: ${{ inputs.fail-on-severity }}
+          rules-file: ${{ inputs.rules-file }}
+          auth-header: ${{ secrets.AUTH_HEADER }}
+          safe-mode: ${{ inputs.safe-mode }}
+          max-scan-minutes: ${{ inputs.max-scan-minutes }}
+          report-dir: ${{ runner.temp }}/zap-api-report
+
+      - name: Upload ZAP reports
+        if: always() && inputs.upload-report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ${{ inputs.report-name }}
+          path: ${{ runner.temp }}/zap-api-report/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Outcome
+        if: ${{ always() }}
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          if ! [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning title=dast-api::actions-ref ${ACTIONS_REF} is not a commit SHA, so the scan code can change under this pin; set it to the SHA dast-api.yml is pinned to"
+          fi

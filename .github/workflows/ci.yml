@@ -5385,3 +5385,79 @@ jobs:
           [ "${OUTCOME}" = "failure" ] || { echo "::error title=dast-nuclei::the exposed .gitmodules did not fail the gate (${OUTCOME})"; exit 1; }
           jq -e 'any(.[]; ."template-id" == "exposed-gitmodules")' "${RESULTS}" > /dev/null \
             || { echo "::error title=dast-nuclei::exposed-gitmodules not reported (high-count ${HIGH})"; exit 1; }
+
+  # ZAP API scan (issue #67): tests/dast-api/fixtures/app.py serves an
+  # OpenAPI definition and one operation that answers a quote with a MySQL
+  # syntax error, but only when X-Fixture-Token is sent. The live scan sends
+  # the header through auth-header and must report SQL Injection (High) and
+  # fail the gate. Audit egress: ghcr.io (ZAP image).
+  dast-api:
+    name: DAST API
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Start the fixture API
+        env:
+          FIXTURE_TOKEN: ci-fixture-token
+        run: |
+          python3 tests/dast-api/fixtures/app.py 8082 > /dev/null 2>&1 &
+          for _ in $(seq 30); do curl -sf http://127.0.0.1:8082/openapi.json > /dev/null && exit 0; sleep 1; done
+          echo "::error title=dast-api::fixture API did not start"; exit 1
+
+      - name: SOAP endpoints must be at target-url
+        run: |
+          python3 -I .github/actions/zap-api/soap_check.py http://127.0.0.1:8082 tests/dast-api/fixtures/service.wsdl
+          if python3 -I .github/actions/zap-api/soap_check.py http://127.0.0.1:8083 tests/dast-api/fixtures/service.wsdl; then
+            echo "::error title=dast-api::a WSDL naming another endpoint was accepted"; exit 1
+          fi
+
+      - name: The SQL injection needs the header
+        run: |
+          code="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8082/api/items?name=%27")"
+          [ "${code}" = "401" ] || { echo "::error title=dast-api::the fixture answered ${code} without the header, expected 401"; exit 1; }
+
+      - id: badheader
+        uses: ./.github/actions/zap-api
+        continue-on-error: true
+        with:
+          target-url: http://127.0.0.1:8082
+          spec-url: tests/dast-api/fixtures/openapi.json
+          auth-header: "Bad Header value"
+          report-dir: ${{ runner.temp }}/zap-api-bad
+
+      - id: live
+        uses: ./.github/actions/zap-api
+        continue-on-error: true
+        with:
+          target-url: http://127.0.0.1:8082
+          spec-url: tests/dast-api/fixtures/openapi.json
+          auth-header: "X-Fixture-Token: ci-fixture-token"
+          report-dir: ${{ runner.temp }}/zap-api-report
+
+      - name: Assert the live scan
+        env:
+          OUTCOME: ${{ steps.live.outcome }}
+          BAD: ${{ steps.badheader.outcome }}
+          HIGH: ${{ steps.live.outputs.high-count }}
+          BLOCKING: ${{ steps.live.outputs.blocking-count }}
+          OUT: ${{ runner.temp }}/zap-api-report
+        run: |
+          set -euo pipefail
+          [ "${BAD}" = "failure" ] || { echo "::error title=dast-api::a malformed auth-header was accepted (${BAD})"; exit 1; }
+          [ "${OUTCOME}" = "failure" ] || { echo "::error title=dast-api::the SQL injection did not fail the gate (${OUTCOME})"; exit 1; }
+          if [ "${HIGH:-0}" -lt 1 ] || [ "${BLOCKING:-0}" -lt 1 ]; then
+            echo "::error title=dast-api::the gate counted high=${HIGH:-none}, blocking=${BLOCKING:-none}; expected the SQL injection"; exit 1
+          fi
+          jq -e '[.site[].alerts[] | select(.pluginid == "40018" and .riskcode == "3")] | length > 0' "${OUT}/zap.json" > /dev/null \
+            || { echo "::error title=dast-api::SQL Injection not reported; was the auth header sent?"; exit 1; }

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Minimal WSDL for the SOAP endpoint check in CI (no service answers it). -->
+<definitions xmlns="http://schemas.xmlsoap.org/wsdl/" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"
+             targetNamespace="urn:fixture" name="Fixture">
+  <service name="FixtureService">
+    <port name="FixturePort" binding="FixtureBinding">
+      <soap:address location="http://127.0.0.1:8082/soap"/>
+    </port>
+  </service>
+</definitions>

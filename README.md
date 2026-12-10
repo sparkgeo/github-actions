@@ -52,6 +52,7 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | Lint Helm | [`lint-helm.yml`](.github/workflows/lint-helm.yml) | `workflow_call` | Reusable kubeconform gate — renders Helm charts / Kustomize overlays and validates against Kubernetes API schemas; blocks on schema errors |
 | DAST Baseline | [`dast-baseline.yml`](.github/workflows/dast-baseline.yml) | `workflow_call` | Reusable passive DAST gate: ZAP baseline scan of a running preview or staging URL; fails at or above `fail-on-severity`; per-repo ZAP rules file; HTML/JSON/Markdown reports as an artefact (#65). Inputs `target-url` (required), `rules-file`, `fail-on-severity` (default `high`), `spider-minutes` (default 1), `report-name` (default `zap-baseline-report`), `upload-report` (default `true`), `runs-on` (default `blacksmith-2vcpu-ubuntu-2404`), `timeout-minutes` (default 20), `actions-ref` (default `main`, #282; pin to the same SHA). Output `blocking-count`. Caller grants `contents: read` |
 | DAST Nuclei | [`dast-nuclei.yml`](.github/workflows/dast-nuclei.yml) | `workflow_call` | Reusable nuclei gate: pinned templates (CVEs, misconfigurations, exposures by default) against a running preview or staging URL; rate-limited; SARIF to the Security tab; fails at or above `fail-on-severity` (#66). Inputs: `target-url` (required), `templates`, `tags`, `fail-on-severity` (default `high`), `rate-limit` (default 50), `concurrency` (default 10), `version` (default `3.11.1`), `templates-version` (default `10.5.4`), `sarif-upload` (default `true`), `runs-on`, `timeout-minutes` (default 30), `actions-ref`; secret `SCAN_HEADERS`; output `blocking-count` |
+| DAST API | [`dast-api.yml`](.github/workflows/dast-api.yml) | `workflow_call` | Reusable API DAST gate: ZAP API scan driven by an OpenAPI, SOAP or GraphQL definition, with an optional `AUTH_HEADER` secret for authenticated operations; active rules, so non-production only; fails at or above `fail-on-severity`; reports as an artefact (#67). Inputs: `target-url` (required), `spec-url` (required for openapi and soap), `spec-format` (default `openapi`), `fail-on-severity` (default `high`), `rules-file`, `safe-mode` (default `false`), `max-scan-minutes` (default 20), `runs-on`, `timeout-minutes` (default 30), `upload-report` (default `true`), `report-name` (default `zap-api-report`), `actions-ref`; secret `AUTH_HEADER`; output `blocking-count` |
 | Supplier SBOM Intake | [`supplier-sbom.yml`](.github/workflows/supplier-sbom.yml) | `workflow_call` | Reusable vendor-delivery intake: validates the vendor's SBOM (SPDX converted to CycloneDX) or builds one from the delivered binary with cve-bin-tool, keeps it as an artefact, and in a separate job uploads it with the vendor's VEX to Dependency-Track when the variable `DTRACK_URL` and the secret `DTRACK_API_KEY` are set (#233, [docs/sbom.md](docs/sbom.md)). Inputs `supplier`, `version` (required), `sbom-path`, `artefact-path`, `vex-path`, `vex-trust` (default `review`), `dtrack-parent` (default `Suppliers`), `runs-on` (default `blacksmith-2vcpu-ubuntu-2404`), `timeout-minutes` (default 30), `actions-ref` (default `main`, #282; pin to the same SHA). Secret `DTRACK_API_KEY` (optional). Outputs `component-count`, `unidentified-count`, `uploaded`. Caller grants `contents: read` |
 | Pipeline and Platform Posture | [`pipeline-posture.yml`](.github/workflows/pipeline-posture.yml) | `workflow_call` | Reusable weekly poutine scan of pipeline definitions (this repository or the whole org), optional Legitify scan of platform settings (off by default, unmaintained); SARIF to the Security tab; report-only by default (#234). Inputs: `scope`, `run-legitify`, `fail-on-severity` (default `none`; poutine error = high, warning = medium, note = low), `poutine-version`, `sarif-upload`, `runs-on` (default `blacksmith-2vcpu-ubuntu-2404`; `ubuntu-latest` without Blacksmith), `timeout-minutes` (default `60`), `actions-ref` (default `main`, #282; pin to the same SHA as the workflow). Secret: `POSTURE_TOKEN`. Output: `error-count` |
 | End-of-Life Check | [`eol-check.yml`](.github/workflows/eol-check.yml) | `workflow_call` | Reusable endoflife.date check (meant for a quarterly schedule): detects Python, Node.js, Go, Dockerfile base-image and `.tool-versions` versions; a runtime past end of life opens or updates one issue in a private repo (`security-finding`, `sla:high` in production, `end-of-life`), one within `warn-days` is a warning (#230). Inputs: `products`, `working-directory`, `warn-days` (default `90`), `production` (default `true`), `open-issues` (default `true`), `runs-on` (default `blacksmith-2vcpu-ubuntu-2404`; `ubuntu-latest` without Blacksmith), `timeout-minutes` (default `15`), `actions-ref` (pin to the same SHA as the workflow). Outputs: `eol-count`, `warn-count`, `unknown-count` |
@@ -100,6 +101,7 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | Kubeconform | [`kubeconform`](.github/actions/kubeconform/action.yml) | Renders Helm charts (`helm template`) and Kustomize overlays (`kustomize build`) and validates output against Kubernetes API schemas. Installs a checksum-verified kubeconform binary | `version` (default: `0.8.0`), `charts-dir` (default: `charts`), `kustomize-dir` (default: `""`), `kubernetes-version` (default: `1.32.0`), `ignore-missing-schemas` (default: `false`) |
 | ZAP Baseline | [`zap-baseline`](.github/actions/zap-baseline/action.yml) | Runs the digest-pinned ZAP image's `zap-baseline.py` with `--network host` (localhost targets work); annotates every alert; gates on ZAP risk; the rules file IGNOREs, downgrades (PASS/INFO/WARN), forces (FAIL) or scopes (OUTOFSCOPE) single rules | `target-url` (required), `rules-file` (default: `""`), `fail-on-severity` (default: `high`), `spider-minutes` (default: `1`), `report-dir` (default: `zap-report`), `image` (default: ZAP 2.17.0 by digest). Outputs `high-count`, `medium-count`, `low-count`, `info-count`, `blocking-count`, `report-dir` |
 | Nuclei | [`nuclei`](.github/actions/nuclei/action.yml) | Installs checksum-verified nuclei and a pinned, checksum-verified nuclei-templates release (cached by version); scans with rate limiting and interactsh off by default; SARIF upload; annotates and gates on severity | `target-url` (required), `templates` (default: `cves,misconfiguration,exposures`), `tags` (default: `""`), `fail-on-severity` (default: `high`), `rate-limit` (default: `50`), `concurrency` (default: `10`), `interactsh` (default: `false`), `headers` (default: `""`), `version` (default: `3.11.1`), `templates-version` (default: `10.5.4`), `sarif-upload` (default: `true`) |
+| ZAP API | [`zap-api`](.github/actions/zap-api/action.yml) | Runs `zap-api-scan.py` from the same pinned ZAP image against a definition (URL or repo path) with the server overridden to `target-url`; auth header passed by environment variable and scoped to the target host; reuses the baseline gate and rules-file semantics | `target-url` (required), `spec-url`, `spec-format` (default: `openapi`), `fail-on-severity` (default: `high`), `rules-file`, `auth-header`, `safe-mode` (default: `false`), `max-scan-minutes` (default: `20`), `report-dir` (default: `zap-api-report`), `image`. Outputs `high-count`, `medium-count`, `low-count`, `info-count`, `blocking-count`, `report-dir` |
 | Supplier SBOM | [`supplier-sbom`](.github/actions/supplier-sbom/action.yml) | SPDX to CycloneDX with checksum-verified syft, or an SBOM from a binary with cve-bin-tool (marked as generated by us); CycloneDX schema check; warns on components with no version or purl/CPE; optional Dependency-Track upload of the SBOM and a CycloneDX VEX | `supplier`, `version` (required), `sbom-path`, `artefact-path`, `vex-path`, `output-dir` (default: `supplier-sbom`), `dtrack-url`, `dtrack-api-key`, `dtrack-parent` (default: `Suppliers`), `vex-trust` (default: `review`), `syft-version` (default: `1.54.1`). Outputs `sbom`, `component-count`, `unidentified-count`, `uploaded` |
 | Pipeline Posture | [`pipeline-posture`](.github/actions/pipeline-posture/action.yml) | Installs checksum-verified poutine (and Legitify when enabled) from release binaries; `poutine analyze_local` or `analyze_org`; per-rule job summary naming the zizmor audit that covers the same flaw; SARIF under the categories `poutine` and `legitify` | `scope` (default: `repo`), `fail-on-severity` (default: `none`), `run-legitify` (default: `false`), `token` (default: `""`), `poutine-version` (default: `v1.1.6`), `legitify-version` (default: `v1.0.11`), `sarif-upload` (default: `true`) |
 | End-of-Life Check | [`eol-check`](.github/actions/eol-check/action.yml) | Detects runtime versions from `.python-version`, `pyproject.toml` `requires-python`, `.nvmrc`, `package.json` `engines.node`, `go.mod` `go`, Dockerfile `FROM` tags and `.tool-versions`; compares each with its endoflife.date cycle; retries, caches responses and fails open when the API is unreachable; opens or updates one issue per end-of-life cycle (private repos only) | `working-directory` (default: `.`), `products` (default: `""`), `warn-days` (default: `90`), `production` (default: `true`), `open-issues` (default: `true`), `github-token` (default: `github.token`) |
@@ -950,6 +952,58 @@ jobs:
 A full run of the default directories sends several thousand requests, so lower `rate-limit` for a fragile environment. Run only against environments you own; the weekly active scan (#68) is the place for heavier settings.
 
 `tests/dast-nuclei/run.sh` checks the gate against a recorded export. The `dast-nuclei` CI job serves `tests/dast-nuclei/fixtures/site`, which deliberately exposes a `.gitmodules` file, and asserts that the high-severity `exposed-gitmodules` template finds it and fails the gate.
+
+### DAST API (ZAP API scan)
+
+Most Sparkgeo services are APIs (STAC, tile servers, ingest), so a crawler sees almost none of their surface. The ZAP API scan imports the OpenAPI, SOAP or GraphQL definition and exercises every documented operation (SecOps plan Step 5 Standard: authenticated scanning and API security testing). It runs **active** rules that send attack payloads, so point it only at preview, ephemeral or staging environments; `safe-mode: true` limits it to passive rules.
+
+Against a preview environment:
+
+```yaml
+jobs:
+  zap-api:
+    permissions:
+      contents: read
+    uses: sparkgeo/github-actions/.github/workflows/dast-api.yml@<SHA>
+    with:
+      target-url: https://pr-${{ github.event.number }}.preview.example.com
+      spec-url: openapi.yaml            # repo path, or the URL the service publishes
+      fail-on-severity: high
+      actions-ref: <SHA>
+      # runs-on: ubuntu-latest          # in a repo without the Blacksmith app
+    secrets:
+      AUTH_HEADER: ${{ secrets.PREVIEW_API_AUTH_HEADER }}   # e.g. "Authorization: Bearer <token>"
+```
+
+**No preview environment.** Start the service inside the job and call the `zap-api` composite from that same job. A reusable workflow cannot add services to its own job, so this pattern uses the composite directly. ZAP runs with `--network host`, so `localhost` reaches the service:
+
+```yaml
+jobs:
+  zap-api:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@<SHA>
+        with:
+          persist-credentials: false
+      - name: Start the API and its database
+        run: |
+          docker compose -f compose.ci.yaml up -d --wait
+      - uses: sparkgeo/github-actions/.github/actions/zap-api@<SHA>
+        with:
+          target-url: http://localhost:8000
+          spec-url: http://localhost:8000/openapi.json
+          auth-header: ${{ secrets.CI_API_AUTH_HEADER }}
+```
+
+A `services:` container on the job works the same way when the API ships as an image. ZAP stops the active scan after `max-scan-minutes` (default 20) and still writes its reports, so the gate runs; keep the job's `timeout-minutes` above it. The reusable workflow's job timeout defaults to 30 minutes, and it queues a second scan of the same API from the same workflow and ref rather than cancelling the running one, because a cancelled active scan can leave half-written test data behind.
+
+**Authentication.** `AUTH_HEADER` (or the composite's `auth-header`) is a `Header-Name: value` pair. It reaches ZAP through the `ZAP_AUTH_HEADER` environment variables, never the command line. It is masked in logs and sent only to hosts whose name contains the target's host name (ZAP's own match: `10.0.0.1` also matches `10.0.0.12`), on any port. A definition fetched from a host such as `api.example.com.s3.amazonaws.com` for target `api.example.com` gets the header too: keep `spec-url` on the target, in the repository, or on a host whose name does not contain the target's. Login flows that need more than a static header (form login, OAuth code flow) are not covered; mint a token in an earlier step and pass it as the header.
+
+**Gate and rules file.** These work as for the baseline scan: ZAP risk against `fail-on-severity`, and a ZAP rules file (checked before the scan) to IGNORE, downgrade (PASS/INFO/WARN), FAIL or scope (OUTOFSCOPE) single rules. Any rules file also makes `zap-api-scan.py` run every active rule (its Default Policy) instead of its smaller API-Minimal policy, so scans take longer. The API scan's JSON report covers every host in the ZAP session, such as the host a remote definition was fetched from. Only alerts at `target-url`'s origin count, as in ZAP's own summary; scheme and host case and default ports are normalised, and `:8082` does not match `:80823`. A report with nothing at that origin fails the job, because nothing there was scanned. This matters for SOAP: ZAP scans the endpoints the WSDL names, not `target-url`, so before the scan the action fails when a WSDL endpoint, or a WSDL URL, is not at `target-url`'s origin. A WSDL URL is fetched from the runner for that check, without the auth header. Reports are an artefact kept 14 days; in a public repository set `upload-report: false` unless the findings may be public.
+
+The `dast-api` CI job starts `tests/dast-api/fixtures/app.py`. Its one operation answers a quote with a MySQL syntax error, but only when the `X-Fixture-Token` header is present. The job scans it with that header and asserts that ZAP reports SQL Injection (High) and fails the gate. The job first checks that the operation answers 401 without the header, so the finding proves the header was sent. It also checks that a malformed `auth-header` fails before ZAP starts.
 
 ### Supplier SBOM Intake (cve-bin-tool, Dependency-Track)
 
