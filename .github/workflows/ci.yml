@@ -5112,6 +5112,136 @@ jobs:
             echo "::error title=provenance::verification passed with the wrong signer workflow"; exit 1
           fi
 
+  # Image mode of build-provenance (#285): push a tiny image to GHCR, attest
+  # it by digest (provenance and SBOM pushed to the registry as OCI
+  # referrers), then verify from the registry. Pushes packages, so push to
+  # main only, never on PRs. A second image with no attestation must fail
+  # verification. Old versions are pruned in provenance-image-prune.
+  provenance-image-push:
+    name: Build Provenance Image (push)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write      # push the test images to GHCR
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+      other-digest: ${{ steps.push.outputs.other-digest }}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Push the attested and the unattested image
+        id: push
+        env:
+          GH_ACTOR: ${{ github.actor }}
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ghcr.io/${{ github.repository }}/provenance-test
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          echo "${GH_TOKEN}" | docker login ghcr.io --username "${GH_ACTOR}" --password-stdin
+          # The run id makes each digest new; the source label links the
+          # package to this repository, so the job token may manage it.
+          for kind in attested other; do
+            BUILD="$(mktemp -d)"
+            printf '%s %s\n' "${GITHUB_RUN_ID}" "${kind}" > "${BUILD}/id.txt"
+            printf 'FROM scratch\nLABEL org.opencontainers.image.source=%s\nCOPY id.txt /\n' "${SOURCE}" > "${BUILD}/Dockerfile"
+            docker build -q -t "${IMAGE}:${kind}-${GITHUB_RUN_ID}" "${BUILD}"
+            docker push -q "${IMAGE}:${kind}-${GITHUB_RUN_ID}"
+            DIGEST="$(docker inspect --format '{{index .RepoDigests 0}}' "${IMAGE}:${kind}-${GITHUB_RUN_ID}")"
+            key=digest; [ "${kind}" = attested ] || key=other-digest
+            echo "${key}=${DIGEST#*@}" >> "${GITHUB_OUTPUT}"
+            echo "Pushed ${DIGEST}"
+          done
+
+  provenance-image:
+    name: Build Provenance Image
+    needs: [provenance-image-push, sbom]
+    permissions:
+      contents: read
+      id-token: write      # Sigstore keyless signing
+      attestations: write  # store the attestation against this repo
+      packages: write      # push the attestations to GHCR as referrers
+    uses: ./.github/workflows/build-provenance.yml
+    with:
+      subject-digest: ${{ needs.provenance-image-push.outputs.digest }}
+      subject-name: ghcr.io/${{ github.repository }}/provenance-test
+      # The repo SBOM, not the image's: this job tests the attestation path.
+      sbom-artifact: sbom-x64
+      sbom-file: sbom.cyclonedx.json
+
+  provenance-image-verify:
+    name: Build Provenance Image Verify
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    needs: [provenance-image-push, provenance-image]
+    permissions:
+      contents: read
+      packages: read       # pull the attestation bundles from GHCR
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Verify provenance and SBOM from the registry
+        env:
+          GH_ACTOR: ${{ github.actor }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SIGNER: ${{ github.repository }}/.github/workflows/build-provenance.yml
+          SUBJECT: oci://ghcr.io/${{ github.repository }}/provenance-test@${{ needs.provenance-image-push.outputs.digest }}
+          OTHER: oci://ghcr.io/${{ github.repository }}/provenance-test@${{ needs.provenance-image-push.outputs.other-digest }}
+        run: |
+          set -euo pipefail
+          echo "${GH_TOKEN}" | docker login ghcr.io --username "${GH_ACTOR}" --password-stdin
+          args=(--repo "${REPO}" --signer-workflow "${SIGNER}" --bundle-from-oci --source-ref "${GITHUB_REF}")
+          gh attestation verify "${SUBJECT}" "${args[@]}"
+          gh attestation verify "${SUBJECT}" "${args[@]}" --predicate-type https://cyclonedx.org/bom
+          # Pin the calling workflow: --signer-workflow names only build-provenance.yml.
+          callers="$(gh attestation verify "${SUBJECT}" "${args[@]}" \
+            --format json --jq '.[].verificationResult.signature.certificate.buildConfigURI')"
+          if ! grep -qx "https://github.com/${REPO}/.github/workflows/ci.yml@${GITHUB_REF}" <<< "${callers}"; then
+            echo "::error title=provenance::no image attestation from ci.yml at ${GITHUB_REF}"; exit 1
+          fi
+          # A digest nothing attested must fail.
+          if gh attestation verify "${OTHER}" "${args[@]}"; then
+            echo "::error title=provenance::an unattested image digest passed verification"; exit 1
+          fi
+
+  # Keep the provenance-test package small: delete all but the 20 newest
+  # versions (each run adds two images and their attestation referrers).
+  provenance-image-prune:
+    name: Build Provenance Image Prune
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    needs: provenance-image-verify
+    permissions:
+      packages: write      # delete old package versions
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Delete old provenance-test versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+          PACKAGE: ${{ github.event.repository.name }}/provenance-test
+        run: |
+          set -euo pipefail
+          path="/orgs/${OWNER}/packages/container/${PACKAGE//\//%2F}/versions"
+          # Newest first; skip the 20 newest.
+          gh api --paginate "${path}?per_page=100" --jq '.[].id' | tail -n +21 | while read -r id; do
+            gh api -X DELETE "${path}/${id}"
+            echo "deleted version ${id}"
+          done
+
   # Sign and verify a throwaway image with cosign (Sigstore keyless) against a
   # registry running on the runner, then run the verify checks under
   # tests/cosign against a public Chainguard image. Keyless signing needs the
