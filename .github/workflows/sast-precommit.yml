@@ -136,7 +136,8 @@ jobs:
         with:
           file: ${{ steps.semgrep.outputs.json }}
           scan-type: Semgrep JSON Report
-          test-title: semgrep ${{ inputs.directory }}
+          # The SARIF category tells two calls on one directory apart.
+          test-title: ${{ inputs.sarif-category }} ${{ inputs.directory }}
           environment: ${{ inputs.defectdojo-environment }}
           url: ${{ secrets.DEFECTDOJO_URL }}
           token: ${{ secrets.DEFECTDOJO_TOKEN }}

@@ -1415,7 +1415,7 @@ repos:
 
 **Install.** semgrep publishes no standalone binary, so the composite installs from PyPI with `pip install --require-hashes --no-deps` against `.github/actions/semgrep/requirements.txt`, a complete hash-locked set of semgrep and its dependencies. The lock overrides semgrep's `mcp==1.29.0` pin with a patched mcp; the header of the file gives the `uv pip compile` command to regenerate it. Bumps come from the central Renovate runner (#86).
 
-**DefectDojo (#20).** `defectdojo: true` re-imports the semgrep JSON from default-branch runs as the DefectDojo test `semgrep <directory>` (scan type `Semgrep JSON Report`: ERROR is High, WARNING is Medium), also after a failed gate, never from pull requests. Pass the two secrets as for [Dependency Scan (App)](#dependency-scan--app-osv-scanner).
+**DefectDojo (#20).** `defectdojo: true` re-imports the semgrep JSON from default-branch runs as the DefectDojo test `<sarif-category> <directory>` (default `semgrep .`; give each call on one directory its own `sarif-category`) (scan type `Semgrep JSON Report`: ERROR is High, WARNING is Medium), also after a failed gate, never from pull requests. Pass the two secrets as for [Dependency Scan (App)](#dependency-scan--app-osv-scanner).
 
 ### SAST Scan (CodeQL)
 
@@ -1449,7 +1449,7 @@ jobs:
 
 **Private repositories.** CodeQL's licence allows automated analysis (CI) only on open-source codebases (an OSI-approved licence); a private, non-open-source repository needs GitHub Code Security (GitHub Advanced Security), which also covers the Code Scanning upload. Without it, use `sast-precommit.yml` for SAST; #314 tracks Opengrep as the open-source option.
 
-**DefectDojo (#20).** `defectdojo: true` re-imports each language's SARIF from default-branch runs as its own DefectDojo test, `codeql <language>` (scan type `SARIF`), so one language's import never closes another's findings. A leg whose analysis failed imports nothing. Same secrets as the other gates (see [Dependency Scan (App)](#dependency-scan--app-osv-scanner)).
+**DefectDojo (#20).** `defectdojo: true` re-imports each language's SARIF from default-branch runs as its own DefectDojo test, `codeql <language>` (scan type `SARIF`), so one language's import never closes another's findings. A separate job imports one language at a time, because parallel first imports would race to create the DefectDojo product and engagement; a language whose analysis failed imports nothing. Call `sast-scan.yml` once per repository: two calls would share the `codeql <language>` tests and close each other's findings. Same secrets as the other gates (see [Dependency Scan (App)](#dependency-scan--app-osv-scanner)).
 
 ### SAST deployment-branch gate (#20)
 
@@ -1496,7 +1496,7 @@ jobs:
       coverage-threshold: 80
 ```
 
-Make the gate jobs required checks on the deployment branches. DefectDojo imports run only from the default branch; `staging` and `prod` still gate, but their findings reach DefectDojo through the default branch's runs. Not covered: SonarQube's maintainability metrics (code smells, duplication).
+Make the gate jobs required checks on the deployment branches. DefectDojo imports run only from the default branch: `staging` and `prod` still gate, but code that exists only on those branches is not imported until it reaches the default branch. Not covered: SonarQube's maintainability metrics (code smells, duplication).
 
 ### Tagging standard
 
