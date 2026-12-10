@@ -59,10 +59,8 @@ secretGroup = 1
 tags = ["pii", "structured"]
 
     [[rules.allowlists]]
-    description = "Sequences, the Service Canada example, RGB colour triples, HTTP status triples and numbers with a 000 group (thousands separators)"
+    description = "Sequences, the Service Canada example, RGB colour triples and numbers with a 000 group (thousands separators)"
     regexes = [
-      # Three common HTTP status codes in a row (test tables such as "200 200 403").
-      '''^(?:(?:20[0-46]|30[1-478]|40[0-9]|41[0-8]|42[2-9]|431|451|50[0-4]) ?){3}$''',
       '''^123[ -]456[ -]789$''',
       '''^(?:1\d\d|2[0-4]\d|25[0-5]) (?:1\d\d|2[0-4]\d|25[0-5]) (?:1\d\d|2[0-4]\d|25[0-5])$''',
       '''(?:^|[ -])000(?:[ -]|$)''',

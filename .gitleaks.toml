@@ -7,3 +7,12 @@ useDefault = true
 [[allowlists]]
 description = "Synthetic PII fixtures of the anonymisation test (#123); the values are made up"
 paths = ['''^tests/anonymise/''']
+
+# "200 200 403" is an HTTP status triple in the dast-virtual-patch CI table
+# (#320), not a SIN. Only that exact value, only in this repo, so the shared
+# PII-CA_SIN rule stays strict for every caller. Not scoped to ci.yml: earlier
+# commits on other branches hold the same value in other files, and the
+# full-history scan reads every branch.
+[[allowlists]]
+description = "HTTP status triple 200 200 403 (#320), not a SIN"
+regexes = ['''^200 200 403$''']
