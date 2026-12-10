@@ -4458,6 +4458,33 @@ jobs:
           fi
           exit 1
 
+      # A schema-valid policy the agent rejects must fail the deploy, and the
+      # redeploy must delete shadow-read, which is no longer in rules-dir.
+      - name: Deploy a policy the agent rejects
+        id: rejected
+        if: matrix.sensor == 'tetragon'
+        continue-on-error: true
+        uses: ./.github/actions/runtime-sensor
+        with:
+          sensor: tetragon
+          rules-dir: tests/runtime-sensor/fixtures/tetragon-rejected
+
+      - name: The rejection failed the deploy and the removed policy is gone
+        if: matrix.sensor == 'tetragon'
+        env:
+          OUTCOME: ${{ steps.rejected.outcome }}
+        run: |
+          set -euo pipefail
+          if [ "${OUTCOME}" != failure ]; then
+            echo "::error::deploying a policy the agent rejects ended '${OUTCOME}', expected failure"
+            exit 1
+          fi
+          if kubectl get tracingpolicy shadow-read > /dev/null 2>&1; then
+            echo "::error::shadow-read is still in the cluster after it left rules-dir"
+            exit 1
+          fi
+          kubectl get tracingpolicy shadow-read-post -o jsonpath='{.metadata.labels}'
+
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
   # is its exit code, which needs continue-on-error + if:always; those are
