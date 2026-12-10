@@ -1499,6 +1499,36 @@ jobs:
 
 Make the gate jobs required checks on the deployment branches. DefectDojo imports run only from the default branch: `staging` and `prod` still gate, but code that exists only on those branches is not imported until it reaches the default branch. Not covered: SonarQube's maintainability metrics (code smells, duplication).
 
+### SAST scheduled rescan (#21)
+
+The pull request scans and the deployment gate run only when code changes. A weekly run on the default branch picks up new semgrep rules and CodeQL queries without a new commit, and re-imports the results into DefectDojo. Both workflows already import on `schedule`, so the rescan is a schedule on the deployment gate workflow above, not a second workflow: the same inputs mean the same DefectDojo tests (`<sarif-category> <directory>`, `codeql <language>`), and `sast-scan.yml` stays one call per repository. Change the gate example's trigger, threshold and concurrency:
+
+```yaml
+on:
+  push:
+    branches: [main, staging, prod]
+  schedule:
+    - cron: '0 2 * * 1'   # Mondays 02:00 UTC, default branch
+  workflow_dispatch:
+# One run per branch at a time, queued rather than cancelled: a rescan and a
+# push gate on main import into the same DefectDojo tests.
+concurrency:
+  group: deploy-gate-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  semgrep:
+    # ... as above, with:
+    with:
+      actions-ref: <SHA>
+      # Report only on the schedule: nobody waits on it.
+      fail-on-severity: ${{ github.event_name == 'schedule' && 'none' || 'high' }}
+      defectdojo: true
+  codeql:
+    # ... same fail-on-severity expression
+```
+
+With `fail-on-severity: none` a scheduled run fails only when a scan step itself breaks. A semgrep scan that covered no file or reported errors passes but is not imported, and says so in a warning: read the run's warnings. A finding that a rule update adds appears in DefectDojo as new on the next re-import; a rule that stops matching closes its findings. In a public repository GitHub disables `schedule` triggers after 60 days without repository activity, which is the case this rescan is for: `gh workflow enable deploy-gate.yml` turns it back on. The trend views and SLA set-up are in [docs/gate-policy.md](docs/gate-policy.md#defectdojo-hand-off).
+
 ### Tagging standard
 
 Every cloud resource and Kubernetes workload carries five tags or labels: `owner`, `project`, `environment`, `data-class` and `exposure` (SecOps plan Step 31, issue #114). The standard lives in [`policies/tags/standard.yml`](policies/tags/standard.yml) and is explained in [`docs/tagging-standard.md`](docs/tagging-standard.md); `tags.rego` reads that file; the other enforcement points mirror it, and `tests/tagging/run.sh` fails when a mirror's tag keys drift from it.
