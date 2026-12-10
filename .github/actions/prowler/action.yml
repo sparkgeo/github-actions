@@ -1,0 +1,54 @@
+name: "Prowler"
+description: |
+  Runs one prowler cloud posture scan in the pinned prowlercloud/prowler
+  image (issue #78) with the credentials already in the job environment
+  (pair with aws-oidc-auth). Writes CSV, OCSF JSON and HTML reports, plus the
+  compliance CSV when `compliance` is set, to `output-dir`. Failed checks do
+  not fail this step (prowler runs with --ignore-exit-code-3); a prowler
+  error does, and so do credentials that expired during the scan (checked
+  with the aws CLI afterwards). Gate and SARIF: report.py next to this file.
+  The logic is in scan.sh, which tests/prowler/run.sh runs with DRY_RUN=1.
+
+  Set at most one of `compliance` and `services`: prowler refuses both
+  together. Neither runs every check.
+inputs:
+  provider:
+    description: "Cloud provider. Only 'aws' for now."
+    default: "aws"
+  compliance:
+    description: "Space-, comma- or newline-separated prowler compliance keys (e.g. cis_7.0_aws soc2_aws)"
+    default: ""
+  services:
+    description: "Space-, comma- or newline-separated prowler services (e.g. bedrock sagemaker)"
+    default: ""
+  regions:
+    description: "Space-, comma- or newline-separated regions. Empty: every enabled region."
+    default: ""
+  output-dir:
+    description: "Directory for the reports (created)"
+    required: true
+  report-name:
+    description: "Report file name without extension: starts with a letter or digit, then letters, digits, ., _ or -; the OCSF file is <output-dir>/<report-name>.ocsf.json"
+    required: true
+  image:
+    description: "prowler image, pinned by digest"
+    default: "docker.io/prowlercloud/prowler:5.53.0@sha256:33c2e70cd610aa02d74df35f1db22f9e1f92d2a457599f01423e7ecd965a16dc"
+outputs:
+  ocsf:
+    description: "Path of the OCSF JSON report"
+    value: ${{ steps.scan.outputs.ocsf }}
+runs:
+  using: "composite"
+  steps:
+    - name: Run prowler
+      id: scan
+      shell: bash
+      env:
+        PROVIDER: ${{ inputs.provider }}
+        COMPLIANCE: ${{ inputs.compliance }}
+        SERVICES: ${{ inputs.services }}
+        REGIONS: ${{ inputs.regions }}
+        OUT: ${{ inputs.output-dir }}
+        NAME: ${{ inputs.report-name }}
+        IMAGE: ${{ inputs.image }}
+      run: '"${GITHUB_ACTION_PATH}/scan.sh"'

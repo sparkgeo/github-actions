@@ -231,6 +231,7 @@ Each scan gate listed below maps its findings to one row of the SLA table (from 
 | `container-scan.yml` (PR #143) | trivy image | Image CVE; secret baked into an image | trivy severity (CVSS) to the matching row; any secret is the **Secret** row. |
 | `container-lint.yml` (PR #142) | hadolint | Dockerfile misconfiguration | `error` **High**, `warning` **Medium**, `info`/`style` **Low**. An unpinned base image blocks the PR regardless. |
 | `iac-scan.yml` (PR #141) | checkov | IaC misconfiguration | checkov reports no severities without a cloud API key; every finding is **High**. |
+| `cspm-scan.yml` | prowler | Live cloud account misconfiguration (CIS and compliance packs; Bedrock and SageMaker with `ai-services`) | prowler severity: `critical` **Critical**, `high` **High**, `medium` **Medium**, `low` **Low**; `informational` is reported only. Triage rule, not applied by the gate or the import: when a finding exposes data or an admin surface and prowler rates it below **High**, raise it to **High** in DefectDojo. |
 | `k8s-scan.yml` (PR #150) | trivy config / fs / image | Helm/Kustomize misconfiguration; secret in a chart; image CVE | trivy severity to the matching row; any secret is the **Secret** row. |
 | `k8s-policy.yml` | conftest | Org policy violation (registry, pinning, resources, root, privileged) | Every `deny` is **High**. It blocks the PR; an exception needs a `data-path` override or the exception process below. |
 | `sast-precommit.yml` (PR #144) | semgrep | Code pattern | `ERROR` **High**, `WARNING` **Medium**, `INFO` **Low**. |

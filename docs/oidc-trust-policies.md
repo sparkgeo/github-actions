@@ -144,6 +144,42 @@ Every same-repo pull request can assume this role, and `tofu plan` runs the pull
 
 Attach the AWS managed `ReadOnlyAccess` policy alongside it for the provider's `Describe*`, `Get*` and `List*` calls; the explicit deny wins over it. A stack whose plan reads a secret or parameter value through a data source fails to plan under this role: pass the value another way, or allow that one ARN. If the state is encrypted with a customer-managed KMS key, add that key's ARN to `NotResource`. The workflows plan with `-lock=false`, so the role never needs `dynamodb:PutItem`; with S3 native locking (`use_lockfile = true`) the lock-table statement is not needed at all.
 
+### Audit role (read-only, for cspm-scan.yml)
+
+`cspm-scan.yml` (issue #78) runs prowler with one role per account. Scope the standard trust policy above to the private repository that runs the schedule, and to its default branch: `repo:sparkgeo/PRIVATE_REPO:ref:refs/heads/main`. Scheduled runs use that branch. Do not widen the trust to `pull_request` or other branches.
+
+That trust admits any workflow on the default branch, not only the scan. Keep the private repository for scans, and protect its default branch: required review, no direct pushes. For a tighter binding, [customise the repository's OIDC subject claim](https://docs.github.com/en/actions/security-for-github-actions/security-hardening-your-deployments/about-security-hardening-with-openid-connect#customizing-the-subject-claims-for-an-organization-or-repository) to include `job_workflow_ref` and trust that value. The trust then names the `cspm-scan.yml` ref, so it changes with every `actions-ref` bump.
+
+`cspm-scan.yml` fetches credentials twice, once per prowler run, for `role-duration-seconds` (default 3600) each. A run that outlasts them fails as incomplete. Raise the role's maximum session duration with the input when a run needs longer.
+
+Attach the AWS managed `SecurityAudit` and `ViewOnlyAccess` (`arn:aws:iam::aws:policy/job-function/ViewOnlyAccess`) policies. Add prowler's additions policy from the pinned release, [`permissions/prowler-additions-policy.json` at 5.53.0](https://github.com/prowler-cloud/prowler/blob/5.53.0/permissions/prowler-additions-policy.json), for the reads those two lack. Re-check it when the image in the `prowler` composite is bumped. Then add this deny:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DenyWritesAndDataPlaneReads",
+      "Effect": "Deny",
+      "Action": [
+        "securityhub:BatchImportFindings",
+        "lambda:GetFunction", "lambda:GetLayerVersion",
+        "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer",
+        "logs:FilterLogEvents", "logs:GetLogEvents",
+        "s3:GetObject", "s3:GetObjectVersion",
+        "secretsmanager:GetSecretValue",
+        "ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath",
+        "kms:Decrypt",
+        "dynamodb:GetItem", "dynamodb:Query", "dynamodb:Scan", "dynamodb:BatchGetItem"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
+```
+
+`securityhub:BatchImportFindings` is the additions policy's only write: the workflow does not send findings to Security Hub. The rest are data-plane reads. The additions policy grants some of them so that prowler can look for secrets in Lambda code, container images and log events. Denying them keeps the role from reading code (functions and layers), images, logs or data. prowler then reports those few secret checks as errors, not findings. Lift the deny for one action only when the account owner accepts that the audit role, and anyone who can run the private repository's default branch, can read that content. Some metadata reads still return secrets that a team stored in configuration: Lambda environment variables (`lambda:ListFunctions`, `lambda:GetFunctionConfiguration`), ECS task definitions (`ecs:DescribeTaskDefinition`), CodeBuild project environments (`codebuild:BatchGetProjects`), EC2 user data (`ec2:DescribeInstanceAttribute`), CloudFormation templates (`cloudformation:GetTemplate`), SSM documents (`ssm:GetDocument`) and Glue connections (`glue:GetConnections`). prowler's secret checks read exactly these, and a secret found there is the finding, so they stay allowed. Treat the role's sessions as able to see those values: they reach only the runner and are not written to the reports, which hold the check result, not the secret. Remove an action from your copy of the policies if the account owner prefers to lose that check.
+
 ### Asset drift role (read-only)
 
 [`docs/examples/asset-drift.yml`](examples/asset-drift.yml) (issue #117) assumes one role per account to read every tagged resource through the Resource Groups Tagging API. The role needs no write permission of any kind; attach this policy and the standard trust policy above, scoped to the private repository that runs the drift schedule and to its default branch (scheduled runs use it; do not widen the trust to `pull_request` or other branches):

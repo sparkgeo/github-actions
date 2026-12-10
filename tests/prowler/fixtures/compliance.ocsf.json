@@ -1,0 +1,247 @@
+[
+ {
+  "message": "s3_bucket_public_access on arn:aws:s3:::bucket-a",
+  "metadata": {
+   "event_code": "s3_bucket_public_access"
+  },
+  "severity": "Critical",
+  "status": "New",
+  "status_code": "FAIL",
+  "status_detail": "s3_bucket_public_access: arn:aws:s3:::bucket-a in us-west-2",
+  "finding_info": {
+   "uid": "u1",
+   "title": "s3 bucket public access",
+   "desc": "desc"
+  },
+  "remediation": {
+   "desc": "Fix it.",
+   "references": [
+    "https://docs.example.invalid/x"
+   ]
+  },
+  "resources": [
+   {
+    "uid": "arn:aws:s3:::bucket-a",
+    "region": "us-west-2",
+    "name": "bucket-a"
+   }
+  ],
+  "cloud": {
+   "provider": "aws",
+   "region": "us-west-2",
+   "account": {
+    "uid": "111122223333"
+   }
+  }
+ },
+ {
+  "message": "iam_root_mfa_enabled on arn:aws:iam::111122223333:root",
+  "metadata": {
+   "event_code": "iam_root_mfa_enabled"
+  },
+  "severity": "High",
+  "status": "Suppressed",
+  "status_code": "FAIL",
+  "status_detail": "iam_root_mfa_enabled: arn:aws:iam::111122223333:root in global",
+  "finding_info": {
+   "uid": "u2",
+   "title": "iam root mfa enabled",
+   "desc": "desc"
+  },
+  "remediation": {
+   "desc": "Fix it.",
+   "references": [
+    "https://docs.example.invalid/x"
+   ]
+  },
+  "resources": [
+   {
+    "uid": "arn:aws:iam::111122223333:root",
+    "region": "global",
+    "name": "root"
+   }
+  ],
+  "cloud": {
+   "provider": "aws",
+   "region": "global",
+   "account": {
+    "uid": "111122223333"
+   }
+  }
+ },
+ {
+  "message": "ec2_sg_open_ssh on arn:aws:ec2:us-west-2:111122223333:security-group/sg-1",
+  "metadata": {
+   "event_code": "ec2_sg_open_ssh"
+  },
+  "severity": "High",
+  "status": "New",
+  "status_code": "PASS",
+  "status_detail": "ec2_sg_open_ssh: arn:aws:ec2:us-west-2:111122223333:security-group/sg-1 in us-west-2",
+  "finding_info": {
+   "uid": "u3",
+   "title": "ec2 sg open ssh",
+   "desc": "desc"
+  },
+  "remediation": {
+   "desc": "Fix it.",
+   "references": [
+    "https://docs.example.invalid/x"
+   ]
+  },
+  "resources": [
+   {
+    "uid": "arn:aws:ec2:us-west-2:111122223333:security-group/sg-1",
+    "region": "us-west-2",
+    "name": "security-group/sg-1"
+   }
+  ],
+  "cloud": {
+   "provider": "aws",
+   "region": "us-west-2",
+   "account": {
+    "uid": "111122223333"
+   }
+  }
+ },
+ {
+  "message": "ec2_sg_default_restrict on arn:aws:ec2:us-west-2:111122223333:security-group/sg-1",
+  "metadata": {
+   "event_code": "ec2_sg_default_restrict"
+  },
+  "severity": "Medium",
+  "status": "New",
+  "status_code": "FAIL",
+  "status_detail": "ec2_sg_default_restrict: arn:aws:ec2:us-west-2:111122223333:security-group/sg-1 in us-west-2",
+  "finding_info": {
+   "uid": "u4",
+   "title": "ec2 sg default restrict",
+   "desc": "desc"
+  },
+  "remediation": {
+   "desc": "Fix it.",
+   "references": [
+    "https://docs.example.invalid/x"
+   ]
+  },
+  "resources": [
+   {
+    "uid": "arn:aws:ec2:us-west-2:111122223333:security-group/sg-1",
+    "region": "us-west-2",
+    "name": "security-group/sg-1"
+   }
+  ],
+  "cloud": {
+   "provider": "aws",
+   "region": "us-west-2",
+   "account": {
+    "uid": "111122223333"
+   }
+  }
+ },
+ {
+  "message": "ec2_sg_default_restrict on arn:aws:ec2:ca-central-1:111122223333:security-group/sg-1",
+  "metadata": {
+   "event_code": "ec2_sg_default_restrict"
+  },
+  "severity": "Medium",
+  "status": "New",
+  "status_code": "FAIL",
+  "status_detail": "ec2_sg_default_restrict: arn:aws:ec2:ca-central-1:111122223333:security-group/sg-1 in ca-central-1",
+  "finding_info": {
+   "uid": "u5",
+   "title": "ec2 sg default restrict",
+   "desc": "desc"
+  },
+  "remediation": {
+   "desc": "Fix it.",
+   "references": [
+    "https://docs.example.invalid/x"
+   ]
+  },
+  "resources": [
+   {
+    "uid": "arn:aws:ec2:ca-central-1:111122223333:security-group/sg-1",
+    "region": "ca-central-1",
+    "name": "security-group/sg-1"
+   }
+  ],
+  "cloud": {
+   "provider": "aws",
+   "region": "ca-central-1",
+   "account": {
+    "uid": "111122223333"
+   }
+  }
+ },
+ {
+  "message": "cloudtrail_insights on arn:aws:cloudtrail:us-west-2:111122223333:trail/t|x",
+  "metadata": {
+   "event_code": "cloudtrail_insights"
+  },
+  "severity": "Low",
+  "status": "New",
+  "status_code": "FAIL",
+  "status_detail": "cloudtrail_insights: arn:aws:cloudtrail:us-west-2:111122223333:trail/t|x in us-west-2",
+  "finding_info": {
+   "uid": "u6",
+   "title": "cloudtrail insights",
+   "desc": "desc"
+  },
+  "remediation": {
+   "desc": "Fix it.",
+   "references": [
+    "https://docs.example.invalid/x"
+   ]
+  },
+  "resources": [
+   {
+    "uid": "arn:aws:cloudtrail:us-west-2:111122223333:trail/t|x",
+    "region": "us-west-2",
+    "name": "trail/t|x"
+   }
+  ],
+  "cloud": {
+   "provider": "aws",
+   "region": "us-west-2",
+   "account": {
+    "uid": "111122223333"
+   }
+  }
+ },
+ {
+  "message": "account_contact_info on 111122223333",
+  "metadata": {
+   "event_code": "account_contact_info"
+  },
+  "severity": "Informational",
+  "status": "New",
+  "status_code": "FAIL",
+  "status_detail": "account_contact_info: 111122223333 in global",
+  "finding_info": {
+   "uid": "u7",
+   "title": "account contact info",
+   "desc": "desc"
+  },
+  "remediation": {
+   "desc": "Fix it.",
+   "references": [
+    "https://docs.example.invalid/x"
+   ]
+  },
+  "resources": [
+   {
+    "uid": "111122223333",
+    "region": "global",
+    "name": "111122223333"
+   }
+  ],
+  "cloud": {
+   "provider": "aws",
+   "region": "global",
+   "account": {
+    "uid": "111122223333"
+   }
+  }
+ }
+]
