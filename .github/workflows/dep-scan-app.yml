@@ -56,6 +56,14 @@ on:
         description: 'Threat-feeds snapshot to read: latest, or a date (YYYY-MM-DD) to reproduce an earlier run'
         default: 'latest'
         type: string
+      defectdojo:
+        description: 'Re-import the findings into DefectDojo from default-branch runs (needs the DEFECTDOJO_URL and DEFECTDOJO_TOKEN secrets; skipped when they are unset or on pull requests)'
+        default: false
+        type: boolean
+      defectdojo-environment:
+        description: 'DefectDojo environment for the import: production, staging, development or test'
+        default: 'production'
+        type: string
       actions-ref:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the osv-scanner
@@ -64,6 +72,11 @@ on:
         default: 'main'
         type: string
 
+    secrets:
+      DEFECTDOJO_URL:
+        required: false
+      DEFECTDOJO_TOKEN:
+        required: false
 # No permissions block: a reusable workflow inherits the caller job's granted
 # permissions. The caller grants `contents: read` (always) and adds
 # `security-events: write` only when it wants SARIF upload. See README.
@@ -187,3 +200,29 @@ jobs:
           tool: osv-scanner
           fail-on-severity: ${{ inputs.fail-on-severity }}
           fail-on-malicious: ${{ inputs.fail-on-malicious }}
+
+      # DefectDojo hand-off (#185). Imports only from the default branch (push,
+      # schedule or dispatch there): a pull request scans part of the history
+      # or a changed tree, and its import would close the default branch's
+      # findings. Runs after a failed gate so the queue gets the findings, but
+      # not when the findings file is missing. continue-on-error: a DefectDojo
+      # outage or a bad token warns without failing the scan's check.
+      - name: Re-import into DefectDojo
+        # With epss-override on, only the adjusted file is imported: falling back
+        # to the raw file would change severities, and with them DefectDojo's
+        # OSV hash, closing and recreating findings. A scan that found no
+        # package sources is not imported either: it would close every finding.
+        if: >-
+          ${{ !cancelled() && inputs.defectdojo
+          && (github.event_name == 'schedule' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+          && steps.osv.outputs.scanned == 'true'
+          && (!inputs.epss-override || steps.override.outcome == 'success') }}
+        continue-on-error: true
+        uses: ./.sparkgeo-github-actions/.github/actions/defectdojo-import
+        with:
+          file: ${{ inputs.epss-override && steps.override.outputs.findings-file || steps.osv.outputs.json }}
+          scan-type: OSV Scan
+          test-title: osv-scanner ${{ inputs.directory }}
+          environment: ${{ inputs.defectdojo-environment }}
+          url: ${{ secrets.DEFECTDOJO_URL }}
+          token: ${{ secrets.DEFECTDOJO_TOKEN }}

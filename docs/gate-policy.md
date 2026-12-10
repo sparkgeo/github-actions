@@ -177,3 +177,53 @@ raised on LEV and nothing is downgraded.
 
 The SARIF uploaded to the Security tab keeps the tool's own scores; the job
 summary lists every finding that moved and why.
+
+## DefectDojo hand-off
+
+The gate decides whether a pull request merges; DefectDojo (Step 25 Standard)
+is where the findings wait to be fixed. One queue across repositories, a
+deadline that starts at triage, and the same CVE from trivy, grype and
+osv-scanner deduplicated. The `defectdojo-import` composite re-imports a
+findings file with `POST /api/v2/reimport-scan/`; `dep-scan-app.yml` and
+`secrets-scan.yml` call it behind `defectdojo: true`, and every new scan
+workflow does the same.
+
+Only default-branch runs (push, schedule, dispatch) import. A pull request
+scans a commit range or a changed tree, so its import would close findings
+that are still open on the default branch.
+
+| Setting | Value |
+|---|---|
+| Product / engagement / test | the repository name / `ci` / one test per tool and scanned directory, picked by scan type and `test-title` and created on first import (`auto_create_context`). `secrets-scan.yml` uses `TruffleHog`, `dep-scan-app.yml` uses `osv-scanner <directory>`; a new workflow picks its own title |
+| Re-import | deduplicates against that test only; findings of that test missing from the new file are closed (`close_old_findings`): the **Fix** outcome. A closed finding that comes back is reactivated |
+| Partial or empty file | never imported: the step is skipped when the scanner wrote no file, when osv-scanner found no package sources, and when `epss-override` is on but the override did not run (the raw file has other severities, and DefectDojo hashes OSV findings on severity). A file with zero results from a scan that ran is a real Fix of everything in the test |
+| Severity | the file as the gate saw it: the `epss-kev-override` output when `epss-override` is on, so the queue carries the adjusted row and the `override` annotations |
+| Environment | `production` or `staging` etc. as the DefectDojo environment and an `env:` tag |
+| Not configured | `DEFECTDOJO_URL` or `DEFECTDOJO_TOKEN` unset: skipped with a summary line (a warning when only one is set) |
+| Failure | a DefectDojo outage or a rejected token warns (`continue-on-error`) and does not fail the scan's check |
+| Token | a DefectDojo API user that can create products in the `Sparkgeo` product type (`auto_create_context`) and nothing more; one user per product type at most. Keep the secrets in a GitHub environment limited to the default branch, so a branch workflow cannot read them |
+
+**Root-cause tags.** Pass `tags` to the composite so one change can close
+many findings, and order the fix queue by findings removed per change. The
+two wired workflows do not pass tags yet: their findings carry only the
+`env:` tag.
+
+| Tag | Use for |
+|---|---|
+| `base-image:<digest>` | every container finding inherited from one base image |
+| `iac-module:<path>` | every IaC finding from one shared module |
+| `dependency:<name>` | every finding fixed by bumping one package |
+| `chokepoint:<id>` | the permission, group or credential most attack paths run through (Step 40) |
+
+**SLA.** DefectDojo counts SLA in whole days. `docs/defectdojo-sla-setup.sh`
+creates two SLA configurations from the table above, "Sparkgeo production"
+(critical 2 days, high 7, medium 30, low 90) and "Sparkgeo non-production"
+(7, 30, 90, 90), and assigns one to each named product. Secrets have no row
+there: they are hard-blocked in CI and rotated at once.
+
+**Decision outcomes (#81).** Fix is recorded by the re-import that no longer
+reports the finding. Mitigate, Monitor and Accept are DefectDojo risk
+acceptances with the evidence note and an expiry; DefectDojo keeps
+risk-accepted, false-positive and out-of-scope findings as they are on
+re-import.
+
