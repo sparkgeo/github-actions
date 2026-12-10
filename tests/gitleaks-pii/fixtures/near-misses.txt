@@ -6,6 +6,7 @@ phone_no_plus = 6045550199
 card_15_visa = 4000 1234 5678 901
 id_path = "80-90-91-92-93-105-162-161-165-171"
 rgb = 255 255 255
+http_statuses = "template x.yaml 200 200 403 true"
 population = 450 000 000
 long_group = 1 450 000 000
 semver = 1.0.0+20130313144700
