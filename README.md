@@ -1415,7 +1415,7 @@ repos:
 
 **Install.** semgrep publishes no standalone binary, so the composite installs from PyPI with `pip install --require-hashes --no-deps` against `.github/actions/semgrep/requirements.txt`, a complete hash-locked set of semgrep and its dependencies. The lock overrides semgrep's `mcp==1.29.0` pin with a patched mcp; the header of the file gives the `uv pip compile` command to regenerate it. Bumps come from the central Renovate runner (#86).
 
-**DefectDojo (#20).** `defectdojo: true` re-imports the semgrep JSON from default-branch runs as the DefectDojo test `<sarif-category> <directory>` (default `semgrep .`; give each call on one directory its own `sarif-category`) (scan type `Semgrep JSON Report`: ERROR is High, WARNING is Medium), also after a failed gate, never from pull requests. Pass the two secrets as for [Dependency Scan (App)](#dependency-scan--app-osv-scanner).
+**DefectDojo (#20).** `defectdojo: true` re-imports the semgrep JSON from default-branch runs as the DefectDojo test `<sarif-category> <directory>` (default `semgrep .`; give each call on one directory its own `sarif-category`). A scan that covered no file or reported errors (for example a per-file timeout) is not imported, because the re-import would close findings it did not see. DefectDojo deduplicates semgrep findings on rule, file, line and CWE, so moving code closes the old finding and opens a new one (scan type `Semgrep JSON Report`: ERROR is High, WARNING is Medium), also after a failed gate, never from pull requests. Pass the two secrets as for [Dependency Scan (App)](#dependency-scan--app-osv-scanner).
 
 ### SAST Scan (CodeQL)
 
@@ -1471,7 +1471,7 @@ jobs:
     with:
       actions-ref: <SHA>
       fail-on-severity: high
-      defectdojo: true
+      defectdojo: true   # imports from the default branch only; staging/prod gate without importing
     secrets:
       DEFECTDOJO_URL: ${{ secrets.DEFECTDOJO_URL }}
       DEFECTDOJO_TOKEN: ${{ secrets.DEFECTDOJO_TOKEN }}

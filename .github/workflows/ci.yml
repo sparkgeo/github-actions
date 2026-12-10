@@ -2472,10 +2472,12 @@ jobs:
           JSON: ${{ steps.insecure.outputs.json }}
           SCANNED: ${{ steps.insecure.outputs.scanned }}
           EMPTY_SCANNED: ${{ steps.empty.outputs.scanned }}
+          ERRORS: ${{ steps.insecure.outputs.errors }}
         run: |
           [ -s "${JSON}" ] && [ "$(jq '.results | length' "${JSON}")" -gt 0 ] || { echo "::error title=semgrep::json output '${JSON}' is not the results file"; exit 1; }
           [ "${SCANNED}" -ge 1 ] || { echo "::error title=semgrep::scanned '${SCANNED}' on the insecure fixture (want >= 1)"; exit 1; }
           [ "${EMPTY_SCANNED}" = 0 ] || { echo "::error title=semgrep::scanned '${EMPTY_SCANNED}' on an empty directory (want 0)"; exit 1; }
+          [ "${ERRORS}" = 0 ] || { echo "::error title=semgrep::errors '${ERRORS}' on the insecure fixture (want 0)"; exit 1; }
           if [[ ! "${REPORT}" =~ ^high/[1-9][0-9]*$ ]]; then
             echo "::error title=semgrep::insecure fixture max-severity/error-count '${REPORT}' (want high/>=1)"; exit 1
           fi
