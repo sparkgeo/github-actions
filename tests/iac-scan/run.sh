@@ -15,9 +15,9 @@ check() {  # <description> <command...>: counts a failure when the command fails
   if "$@"; then echo "ok   $d"; else echo "FAIL $d"; fails=$((fails+1)); fi
 }
 T="$(mktemp -d)"
-run() {  # <results json> <fail-on> [directory] [frameworks] -> rc in $rc, log in $T/log, outputs in $T/out
+run() {  # <results json> <fail-on> [directory] -> rc in $rc, log in $T/log, outputs in $T/out
   : > "$T/out"
-  GITHUB_OUTPUT="$T/out" RESULTS_JSON="$1" FAIL_ON="$2" DIRECTORY="${3:-infra}" FRAMEWORKS="${4:-}" bash "$GATE" > "$T/log" 2>&1; rc=$?
+  GITHUB_OUTPUT="$T/out" RESULTS_JSON="$1" FAIL_ON="$2" DIRECTORY="${3:-infra}" bash "$GATE" > "$T/log" 2>&1; rc=$?
 }
 out() { grep "^$1=" "$T/out" | cut -d= -f2-; }
 annots() { grep -cE '^::(warning|error) file=' "$T/log"; }
@@ -132,51 +132,31 @@ for f in blank bad missing; do
   run "$T/$f.json" none
   check "$f output fails closed" test "$rc" -ne 0
 done
-# API-key runs (#284): checkov attaches a severity; the gate honours it.
-# Null or an unknown value counts as high.
-sev() { jq --arg s "$1" '.results.failed_checks |= (.[:1] | map(.severity = (if $s == "null" then null else $s end))) | .summary.failed = 1' "$FX/results-insecure.json" > "$T/sev.json"; }
-sev CRITICAL; run "$T/sev.json" critical
-check "CRITICAL blocks at critical" test "$rc" -eq 1
-check "severity shown in the title" grep -q '^::error file=infra/.*title=checkov CKV_[A-Z0-9_]* (critical)::' "$T/log"
-check "no never-blocks notice on a rated run" bash -c "! grep -q '^::notice' '$T/log'"
-sev LOW; run "$T/sev.json" high
-check "LOW passes at high" test "$rc" -eq 0
-check "LOW below the threshold is a warning" grep -q '^::warning file=infra/' "$T/log"
-run "$T/sev.json" low
-check "LOW blocks at low" test "$rc" -eq 1
-sev MEDIUM; run "$T/sev.json" high
-check "MEDIUM passes at high" test "$rc" -eq 0
-run "$T/sev.json" medium
-check "MEDIUM blocks at medium" test "$rc" -eq 1
-sev INFO; run "$T/sev.json" high
-check "unknown severity counts as high" test "$rc" -eq 1
-jq '.results.failed_checks |= (.[:2] | .[0].severity = "LOW" | .[1].severity = "HIGH") | .summary.failed = 2' "$FX/results-insecure.json" > "$T/mixed.json"
-run "$T/mixed.json" high
-check "mixed: HIGH blocks at high" test "$rc" -eq 1
-check "mixed: LOW still a warning" grep -q '^::warning file=infra/.*(low)::' "$T/log"
-
-# helm and kustomize need their binary; without it checkov drops the
-# framework silently (#284). A chart or overlay with no report blocks.
-mkdir -p "$T/repo/chart" "$T/repo/overlay"
-touch "$T/repo/chart/Chart.yaml" "$T/repo/overlay/kustomization.yaml"
-run "$FX/results-clean.json" high "$T/repo" "terraform,helm"
-check "helm asked, chart present, no helm report: blocks" test "$rc" -eq 1
-check "helm asked, no report: says why" grep -q '^::error title=checkov::frameworks asks for helm' "$T/log"
-run "$FX/results-clean.json" none "$T/repo" "terraform, helm"
-check "helm missing: passes at none" test "$rc" -eq 0
-check "helm missing: warns at none" grep -q '^::warning title=checkov::frameworks asks for helm' "$T/log"
-jq '[., (.check_type = "helm")]' "$FX/results-clean.json" > "$T/helm.json"
-run "$T/helm.json" high "$T/repo" "terraform,helm"
-check "helm report present: passes" test "$rc" -eq 0
-run "$FX/results-clean.json" high "$T/repo/chart/.." "terraform,kustomize"
-check "kustomize asked, overlay present, no report: blocks" test "$rc" -eq 1
-run "$T/empty.json" high "$T/repo/overlay" kustomize
-check "kustomize, bare summary: blocks" test "$rc" -eq 1
-run "$T/empty.json" high "$T/repo/chart/.." terraform
-check "framework not asked: no coverage check" test "$rc" -eq 0
-mkdir -p "$T/tf"
-run "$T/empty.json" high "$T/tf" helm
+# tools.sh (#284): a requested helm or kustomize framework with a chart or
+# overlay but no binary on PATH fails; hidden directories are ignored.
+TOOLS="$ROOT/.github/actions/checkov/tools.sh"
+BASH_BIN="$(command -v bash)"
+mkdir -p "$T/bin" "$T/repo/chart" "$T/repo/overlay" "$T/repo/.hidden/c" "$T/tf"
+ln -s "$(command -v find)" "$T/bin/find"
+touch "$T/repo/chart/Chart.yaml" "$T/repo/overlay/Kustomization" "$T/repo/.hidden/c/Chart.yaml"
+tools() {  # <frameworks> <directory> [extra PATH dir] -> rc in $rc, log in $T/log
+  PATH="$T/bin${3:+:$3}" FRAMEWORKS="$1" DIRECTORY="$2" "$BASH_BIN" "$TOOLS" > "$T/log" 2>&1; rc=$?
+}
+tools "terraform,helm" "$T/repo"
+check "helm asked, chart, no helm: fails" test "$rc" -eq 1
+check "helm missing: says why" grep -q '^::error title=checkov::frameworks asks for helm' "$T/log"
+tools "terraform, kustomize" "$T/repo"
+check "kustomize asked, Kustomization file, no kustomize: fails" test "$rc" -eq 1
+tools "terraform" "$T/repo"
+check "neither asked: passes" test "$rc" -eq 0
+tools "helm" "$T/tf"
 check "helm asked, no chart: passes" test "$rc" -eq 0
+mkdir -p "$T/hidden-only/.sparkgeo-github-actions/x"; touch "$T/hidden-only/.sparkgeo-github-actions/x/Chart.yaml"
+tools "helm" "$T/hidden-only"
+check "chart only in a hidden directory: passes" test "$rc" -eq 0
+mkdir -p "$T/fake"; printf '#!/bin/sh\n' > "$T/fake/helm"; chmod +x "$T/fake/helm"
+tools "helm" "$T/repo" "$T/fake"
+check "helm on PATH: passes" test "$rc" -eq 0
 rm -rf "$T"
 
 echo "$fails failure(s)"

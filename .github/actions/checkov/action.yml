@@ -7,12 +7,12 @@ description: |
   Installs the pinned checkov release binary and verifies it against the
   sha256 recorded here (the project publishes no checksum file). Produces
   SARIF (optionally uploaded to the Security tab) and one annotation per
-  failed check. Gate semantics follow docs/gate-policy.md: a finding counts
-  at the severity checkov gives it (only with a Prisma Cloud API key) and as
-  `high` when it gives none, so without a key `fail-on-severity: high`
-  (default) blocks on any finding; `none` reports only. A requested `helm`
-  or `kustomize` framework that produced no report, while the directory
-  holds a chart or overlay, blocks too (the tool's binary is missing).
+  failed check. Gate semantics follow docs/gate-policy.md: without a Prisma
+  Cloud API key checkov reports no severities, so every finding counts as
+  `high`; `fail-on-severity: high` (default) blocks on any finding, `none`
+  reports only. A Prisma Cloud key in the environment is ignored. The
+  `helm` and `kustomize` frameworks need their binary on PATH; the step
+  fails when a chart or overlay would otherwise be skipped silently.
 
   Intentional exceptions use the inline skip syntax inside the resource:
     # checkov:skip=CKV_AWS_20:reason
@@ -125,6 +125,15 @@ runs:
             exit 1
           fi
         done
+        bash "${GITHUB_ACTION_PATH}/tools.sh"
+        # --skip-download leaves out the severities a Prisma Cloud key would
+        # add, and with a key checkov uploads results to Prisma Cloud. The
+        # gate counts every finding as high (docs/gate-policy.md), so the key
+        # is dropped (#284).
+        if [ -n "${BC_API_KEY:-}${PRISMA_API_URL:-}" ]; then
+          echo "::warning title=checkov::BC_API_KEY / PRISMA_API_URL are ignored: this composite runs checkov offline and counts every finding as high"
+        fi
+        unset BC_API_KEY PRISMA_API_URL
         # A fresh directory per run, so a second call in the same job cannot
         # read the first call's reports.
         OUT="$(mktemp -d "${RUNNER_TEMP}/checkov-out.XXXXXX")"
@@ -177,7 +186,6 @@ runs:
         RESULTS_JSON: ${{ steps.scan.outputs.json }}
         FAIL_ON: ${{ inputs.fail-on-severity }}
         DIRECTORY: ${{ inputs.directory }}
-        FRAMEWORKS: ${{ inputs.frameworks }}
       run: bash "${GITHUB_ACTION_PATH}/gate.sh"
 
     # After the gate, so annotations and the gate result appear even when the
