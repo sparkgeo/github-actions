@@ -32,6 +32,10 @@ Every PR that adds or modifies a workflow or composite action must satisfy all o
 [ ] A reusable workflow that loads composites from this repository takes an
     `actions-ref` input with `required: true` and no default (#282), so a caller
     who pins the workflow by SHA also pins the composites. CI fails on a default.
+    The composite checkout uses `ref: ${{ inputs.actions-ref || 'actions-ref is empty' }}`:
+    an empty value (an unset variable) then fails the checkout instead of loading
+    the default branch (#311). The fallback contains spaces, so git cannot create it
+    as a branch or tag; never change it to a valid ref name. CI fails on any other form.
 [ ] A composite that downloads a binary verifies it against a SHA-256 committed in
     this repo, never only against a checksum file from the same release
     (see Bumping a pinned tool below)

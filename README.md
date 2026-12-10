@@ -6,6 +6,8 @@ Reusable GitHub Actions composite actions and CI workflow for the Sparkgeo organ
 
 All action references in this repo are pinned to full commit SHAs. See [CONTRIBUTING.md](CONTRIBUTING.md) for authoring standards and how to add new actions.
 
+Every reusable workflow takes a required `actions-ref` input: the commit its composite actions load from. Pin it to the same SHA as the workflow. An empty value (for example an unset variable) fails the run instead of loading `main` (#282, #311).
+
 ## Workflow
 
 | Workflow | File | Triggers | Purpose |
