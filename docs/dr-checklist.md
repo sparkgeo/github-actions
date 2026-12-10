@@ -78,7 +78,16 @@ A finding may be suppressed for two reasons only. Start the reason with the tier
 
 One narrower case is not a third reason but a false positive: `SPK_DR_1` and `SPK_DR_2` look for a direct reference from an `aws_backup_selection`, so a resource selected by tag fails them. Skip with the tag as the reason, for example `# checkov:skip=SPK_DR_1:selected by tag backup=daily`.
 
-For CDK stacks the equivalent is `NagSuppressions.addResourceSuppressions(...)` with the same reason text; the CDK rule ids and the `dr-check-cdk.yml` workflow arrive with issue #94.
+For CDK stacks, `dr-check-cdk.yml` (issue #94) reports the cdk-nag NIST 800-53 rev 5 rules in `policies/dr/cdk-nag-rules.txt`. cdk-nag 3 replaced `NagSuppressions` with CDK's own acknowledgements; use the same reason text:
+
+```ts
+Validations.of(cacheBucket).acknowledge({
+  id: 'NIST.800.53.R5::NIST.800.53.R5-S3BucketVersioningEnabled',
+  reason: 'Tier C: cache objects are rebuilt from the source bucket on a miss',
+});
+```
+
+An acknowledgement whose reason is under 20 characters is reported in the PR comment. On a rule in `strict-rules`, it does not count. Starter apps for TypeScript and Python are in [`docs/examples/dr/cdk`](examples/dr/cdk).
 
 ## Manual controls
 

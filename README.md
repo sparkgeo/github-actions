@@ -21,6 +21,7 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | Asset Inventory | [`asset-inventory.yml`](.github/workflows/asset-inventory.yml) | `workflow_call` | Reusable register — merges the `inventory.json` artefacts that plan jobs build with the `asset-inventory` composite, renders a tag-grouped diagram, diffs against the last published inventory on PRs and publishes a rolling `asset-inventory-latest` release on the default branch |
 | Load Test | [`load-test.yml`](.github/workflows/load-test.yml) | `workflow_call` | Reusable pre-release load test — runs the repo's k6 script against a staging URL; the script's thresholds (p95, error rate, checks) are the gate; summary JSON as artefact and in the job summary. `runs-on` defaults to Blacksmith x64 (use `ubuntu-latest` without Blacksmith); `timeout-minutes` (default 30); `actions-ref` defaults to `main` (#282) |
 | Renovate preset | [`default.json`](default.json) | `extends` (`github>sparkgeo/github-actions`) | Shared Renovate preset for every ecosystem except action pins (Dependabot): 5-day release cooldown, security fixes exempt, docker digests pinned, grouped minor/patch, lock-file maintenance off unless the repository sets a package-manager cooldown. The central runner is an example for a private repository, [`docs/examples/renovate/`](docs/examples/renovate/), because its logs name the org's repositories (#86) |
+| DR Check (CDK) | [`dr-check-cdk.yml`](.github/workflows/dr-check-cdk.yml) | `workflow_call` | Reusable DR-readiness check for AWS CDK apps: `cdk synth` with cdk-nag's NIST 800-53 rev 5 pack, filtered to the backup and recovery rules in `policies/dr/cdk-nag-rules.txt`; annotations at the construct's line; one updating PR comment; `strict-rules` fail the job (#94). Inputs: `working-directory` (default `.`), `runtime` (default `node`), `rules`, `strict-rules`, `comment` (default `true`), `runs-on`, `timeout-minutes` (default 30), `actions-ref` (default `main`, #282); outputs `violation-count`, `blocking-count` |
 | Secrets Pre-commit | [`secrets-precommit.yml`](.github/workflows/secrets-precommit.yml) | `workflow_call` | Reusable Gitleaks gate — call from a consuming repo's PR workflow to block secrets in CI; `pii-rules: true` adds the shared structured-PII rules (#98) |
 | Secrets PR Scan | [`secrets-scan.yml`](.github/workflows/secrets-scan.yml) | `workflow_call` | Reusable TruffleHog gate — verifies matched credentials are live; hard-blocks on verified secrets; uploads SARIF to the Security tab |
 | Lint Pre-commit | [`lint-precommit.yml`](.github/workflows/lint-precommit.yml) | `workflow_call` | Reusable gate that runs the consuming repo's `.pre-commit-config.yaml` hooks in CI; language-agnostic; shared across app/IaC/Helm lint stages |
@@ -159,6 +160,7 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | RoPA Check | [`ropa`](.github/actions/ropa/action.yml) | Validates `ropa.yml` with jsonschema, checks completeness against `inventory.json` and the privado report, reports orphans and placeholders; summary, comment body, `ropa-report.json` | `ropa-path` (default: `ropa.yml`), `schema-path` (default: bundled), `inventory-path`, `privado-report-path`, `fail-on` (default: `missing`), `comment-path`, `output-path` |
 | Retention Check | [`retention`](.github/actions/retention/action.yml) | Compares `retention.yml` with a plan JSON or CloudFormation template: policies `SPK_RET_1` to `SPK_RET_6` and `SPK_RES_1`; summary, comment body, `retention-report.json` | `retention-path` (default: `retention.yml`), `plan-json`, `template`, `manifest`, `region`, `name`, `fail-on` (default: `mismatch`), `comment-path`, `output-path` |
 | Privacy Review Gate | [`privacy-review-gate`](.github/actions/privacy-review-gate/action.yml) | Reads the PR, its reviews, the privacy team and the privado-report artefact through the API, decides whether review is needed and whether it is complete, posts one updating comment | `privacy-paths`, `ropa-path`, `retention-path`, `privacy-owner` (default: `sparkgeo/privacy`), `privacy-reviewers`, `pia-link-pattern` (default: `docs/pia/`), `pia-heading`, `label` (default: `privacy-review`), `use-privado-signal` (default: `true`), `privado-name`, `token` (team read only), `comment` |
+| cdk-nag | [`cdk-nag`](.github/actions/cdk-nag/action.yml) | Installs the app's dependencies (node or python), synthesises with `CDK_NAG=1` through a pinned `aws-cdk` CLI, reads `cdk.out/validation-report.json`, reports resilience violations and acknowledgements (flagging reasons under `min-reason-length`), updates one PR comment, gates on `strict-rules` | `working-directory` (default: `.`), `runtime` (default: `node`), `rules` (default: the policy file), `strict-rules` (default: `""`), `min-reason-length` (default: `20`), `cdk-version` (default: `2.1145.0`), `install` (default: `true`), `comment` (default: `true`) |
 
 ### GitHub Actionlint
 
@@ -1438,7 +1440,7 @@ Every cloud resource and Kubernetes workload carries five tags or labels: `owner
 | Terraform / OpenTofu on AWS or Azure | `tflint` composite second pass with [`policies/tags/tflint/`](policies/tags/tflint) (`aws_resource_missing_tags`, `azurerm_resource_missing_tags`), run on root modules only so child modules inherit the root's AWS provider `default_tags`; checks key presence, not values; a missing tag counts as `high`, so `fail-on-severity: critical` or `none` reports without failing | `require-tags` (default `true`), `tags-provider` (default `aws`; `azurerm` for Azure, one provider per call) on the composite and `lint-iac.yml` |
 | Terraform / OpenTofu providers | checkov custom policies [`policies/tags/checkov/`](policies/tags/checkov): `SPK_TAG_1` AWS `default_tags`, `SPK_TAG_2` Google `default_labels` must declare the five keys | Run directly with `checkov --external-checks-dir policies/tags/checkov`; no reusable workflow loads these policies yet |
 | Helm / Kustomize | `tags.rego` in the k8s-policy bundle: required labels with enum and pattern checks on every workload kind and `Namespace` | `require-tags` (default `true`) on the composite and `k8s-policy.yml` |
-| AWS CDK | [`docs/examples/cdk/required_tags_aspect.py`](docs/examples/cdk/required_tags_aspect.py) and [`required-tags-aspect.ts`](docs/examples/cdk/required-tags-aspect.ts): an aspect that fails synth on a missing key or a value outside the enum | `RequiredTagsAspect.apply(stack)` in the app (`dr-check-cdk.yml` wiring follows #94) |
+| AWS CDK | [`docs/examples/cdk/required_tags_aspect.py`](docs/examples/cdk/required_tags_aspect.py) and [`required-tags-aspect.ts`](docs/examples/cdk/required-tags-aspect.ts): an aspect that fails synth on a missing key or a value outside the enum | `RequiredTagsAspect.apply(stack)` in the app; the DR check for CDK apps is the separate [`dr-check-cdk.yml`](#dr-check-cdk-cdk-nag) |
 
 Kubernetes label values cannot contain `@`, so an email owner is written `bob_at_sparkgeo.com` in labels (`label_pattern` in the standard). GCP has no tflint label rule; the checkov policy covers `google` providers. Values that are variables or tokens are not validated at lint time.
 
@@ -2283,6 +2285,33 @@ jobs:
       actions-ref: <SHA>   # same SHA as above
       backend: splunk
 ```
+
+### DR Check (CDK, cdk-nag)
+
+[`dr-check-cdk.yml`](.github/workflows/dr-check-cdk.yml) asks the DR question of AWS CDK apps (issue #94, plan Steps 8 and 19). [cdk-nag](https://github.com/cdklabs/cdk-nag) 3 runs as a CDK policy-validation plugin during `cdk synth`, so each finding points at the construct and the line that created it, not at a flattened template. The app registers the NIST 800-53 rev 5 pack only when `CDK_NAG=1`, so local synth stays quiet; see the TypeScript and Python starters in [`docs/examples/dr/cdk`](docs/examples/dr/cdk).
+
+```yaml
+jobs:
+  dr-cdk:
+    permissions:
+      contents: read
+      pull-requests: write   # the updating PR comment
+    uses: sparkgeo/github-actions/.github/workflows/dr-check-cdk.yml@<SHA>
+    with:
+      working-directory: infra
+      runtime: node                       # or python
+      strict-rules: RDSMultiAZSupport,DynamoDBPITREnabled
+      actions-ref: <SHA>
+      # runs-on: ubuntu-latest   # in a repo without the Blacksmith app
+```
+
+The report keeps the rules listed in [`policies/dr/cdk-nag-rules.txt`](policies/dr/cdk-nag-rules.txt): RDS, DynamoDB, EFS and EBS in a backup plan; RDS backups and Multi-AZ; DynamoDB point-in-time recovery; S3 versioning and replication; ElastiCache and Redshift backups. Other NIST findings are left out. Findings are advisory unless their rule is in `strict-rules`. A `rules` input replaces the default list rather than adding to it. A rule name that is not a cdk-nag rule name, or a rules file that does not exist, fails the job rather than reporting nothing.
+
+Each finding is annotated at the first stack frame inside the app. CDK records those frames from the JavaScript side, so a TypeScript or JavaScript app gets the file and line; a Python app usually gets a file-level annotation at `working-directory`. The PR comment is kept per `working-directory` (one per app), edits only its own `github-actions[bot]` comment, is skipped on fork and Dependabot PRs, and lists at most 200 rows (the job summary has all of them).
+
+An acknowledgement (`Validations.of(construct).acknowledge({ id, reason })`, which replaced `NagSuppressions` in cdk-nag 3; see [ADR 0002](docs/adr/0002-cdk-nag-3-validation-report.md) for why the check is built on cdk-nag 3) is listed with its reason. A reason under 20 characters is reported, and on a strict rule it does not count. Use the same reason conventions as the OpenTofu check: the tier, or the `security-exception` issue number ([`docs/dr-checklist.md`](docs/dr-checklist.md)).
+
+`cdk synth` exits non-zero whenever cdk-nag reports an error. The composite expects that and reads `cdk.out/validation-report.json`; a missing report fails the job, because it means the app never registered cdk-nag. `tests/dr-check-cdk/fixtures/app` is a small CDK app with deliberate gaps. The `dr-check-cdk` CI job synthesises it and checks the counts.
 
 ## Consuming repo CI setup
 

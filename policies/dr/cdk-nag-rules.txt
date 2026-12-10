@@ -1,0 +1,17 @@
+# cdk-nag NIST 800-53 rev 5 rules that cover backup and recovery, the subset
+# dr-check-cdk.yml reports by default (issue #94). One rule name per line,
+# without the "NIST.800.53.R5-" prefix. Names checked against cdk-nag 3.0.2
+# RULES.md. A rules input replaces this list, so to also report an optional
+# rule such as RDSEnhancedMonitoringEnabled, pass every name you want, e.g.
+# rules: RDSInBackupPlan,RDSMultiAZSupport,...,RDSEnhancedMonitoringEnabled.
+RDSInBackupPlan
+RDSInstanceBackupEnabled
+RDSMultiAZSupport
+DynamoDBInBackupPlan
+DynamoDBPITREnabled
+EFSInBackupPlan
+EC2EBSInBackupPlan
+S3BucketVersioningEnabled
+S3BucketReplicationEnabled
+ElastiCacheRedisClusterAutomaticBackup
+RedshiftBackupEnabled

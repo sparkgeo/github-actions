@@ -37,10 +37,12 @@ scan() {  # <dir> <name> -> $TMP/<name>.json
 }
 failed_set() { jq -r '[.results.failed_checks[]? | "\(.check_id) \(.resource)"] | sort | join("\n")' "${TMP}/$1.json"; }
 
-echo "== docs/examples/dr: every example is the compliant fixture and scans clean"
+echo "== docs/examples/dr: every Terraform example is the compliant fixture and scans clean"
 EXAMPLES="${ROOT}/docs/examples/dr"
 [ -d "${EXAMPLES}/aws" ] || fail "${EXAMPLES}/aws missing (the clean-report check below reads it)"
 for ex in "${EXAMPLES}"/*/; do
+  # docs/examples/dr/cdk is a CDK app (dr-check-cdk.yml), not Terraform; checkov has nothing to read there.
+  compgen -G "${ex}*.tf" > /dev/null || continue
   name="example-$(basename "${ex}")"
   scan "${ex}" "${name}"
   jq -e '.summary.parsing_errors == 0 and .summary.passed > 0' "${TMP}/${name}.json" > /dev/null \
