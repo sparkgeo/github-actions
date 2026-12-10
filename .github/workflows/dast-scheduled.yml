@@ -111,7 +111,7 @@ jobs:
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           repository: sparkgeo/github-actions
-          ref: ${{ inputs.actions-ref }}
+          ref: ${{ inputs.actions-ref || 'actions-ref-input-is-empty' }}
           path: .sparkgeo-github-actions
           sparse-checkout: .github/actions/dast-report
           persist-credentials: false
@@ -174,7 +174,7 @@ jobs:
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           repository: sparkgeo/github-actions
-          ref: ${{ inputs.actions-ref }}
+          ref: ${{ inputs.actions-ref || 'actions-ref-input-is-empty' }}
           path: .sparkgeo-github-actions
           sparse-checkout: .github/actions/zap-baseline
           persist-credentials: false
@@ -218,7 +218,7 @@ jobs:
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           repository: sparkgeo/github-actions
-          ref: ${{ inputs.actions-ref }}
+          ref: ${{ inputs.actions-ref || 'actions-ref-input-is-empty' }}
           path: .sparkgeo-github-actions
           sparse-checkout: |
             .github/actions/zap-api
@@ -257,7 +257,7 @@ jobs:
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           repository: sparkgeo/github-actions
-          ref: ${{ inputs.actions-ref }}
+          ref: ${{ inputs.actions-ref || 'actions-ref-input-is-empty' }}
           path: .sparkgeo-github-actions
           sparse-checkout: .github/actions/nuclei
           persist-credentials: false
@@ -298,7 +298,7 @@ jobs:
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           repository: sparkgeo/github-actions
-          ref: ${{ inputs.actions-ref }}
+          ref: ${{ inputs.actions-ref || 'actions-ref-input-is-empty' }}
           path: .sparkgeo-github-actions
           sparse-checkout: |
             .github/actions/dast-report

@@ -88,7 +88,7 @@ jobs:
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           repository: sparkgeo/github-actions
-          ref: ${{ inputs.actions-ref }}
+          ref: ${{ inputs.actions-ref || 'actions-ref-input-is-empty' }}
           path: .sparkgeo-github-actions
           # policies/tags holds the tagging standard that require-tags loads.
           sparse-checkout: |

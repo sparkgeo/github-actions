@@ -57,8 +57,31 @@ jobs:
             if [ "${verdict}" = bad ]; then
               echo "::error file=${f}::actions-ref must be required: true with no default (#282)"; bad=1
             fi
+            # An empty actions-ref (e.g. an unset variable) would check out the
+            # default branch; the fallback names a ref that does not exist (#311).
+            while IFS=: read -r line _; do
+              echo "::error file=${f},line=${line}::checkout ref must be inputs.actions-ref || 'actions-ref-input-is-empty' (#311)"; bad=1
+            done < <(grep -nE 'ref: \$\{\{ *inputs\.actions-ref *\}\}' "${f}" || true)
           done
           exit "${bad}"
+
+      # The fallback must fail the checkout, not fall back to the default branch.
+      - name: Empty actions-ref fails the composite checkout (expected to fail)
+        id: empty-ref
+        continue-on-error: true
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ vars.UNSET_ACTIONS_REF_311 || 'actions-ref-input-is-empty' }}
+          path: .empty-actions-ref
+          sparse-checkout: .github/actions/semgrep
+          persist-credentials: false
+
+      - name: Empty actions-ref outcome
+        env:
+          OUTCOME: ${{ steps.empty-ref.outcome }}
+        run: |
+          [ "${OUTCOME}" = failure ] || { echo "::error::checkout with an empty actions-ref was '${OUTCOME}' (want failure, #311)"; exit 1; }
 
   # Jobs whose composite downloads a per-CPU binary run on both Blacksmith
   # runner types (x64 and arm64), so a wrong asset name fails here first.

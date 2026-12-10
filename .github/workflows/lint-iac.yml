@@ -81,7 +81,7 @@ jobs:
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           repository: sparkgeo/github-actions
-          ref: ${{ inputs.actions-ref }}
+          ref: ${{ inputs.actions-ref || 'actions-ref-input-is-empty' }}
           path: .sparkgeo-github-actions
           # Sparse: tflint --recursive from the caller's directory would
           # otherwise lint this repo's test fixtures (the checkout sits inside
