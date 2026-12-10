@@ -5151,12 +5151,14 @@ jobs:
             BUILD="$(mktemp -d)"
             printf '%s %s\n' "${GITHUB_RUN_ID}" "${kind}" > "${BUILD}/id.txt"
             printf 'FROM scratch\nLABEL org.opencontainers.image.source=%s\nCOPY id.txt /\n' "${SOURCE}" > "${BUILD}/Dockerfile"
-            docker build -q -t "${IMAGE}:${kind}-${GITHUB_RUN_ID}" "${BUILD}"
-            docker push -q "${IMAGE}:${kind}-${GITHUB_RUN_ID}"
-            DIGEST="$(docker inspect --format '{{index .RepoDigests 0}}' "${IMAGE}:${kind}-${GITHUB_RUN_ID}")"
+            # The digest buildx reports for the push, not a local store's view.
+            docker buildx build -q --push --metadata-file "${BUILD}/meta.json" \
+              -t "${IMAGE}:${kind}-${GITHUB_RUN_ID}" "${BUILD}"
+            DIGEST="$(jq -r '."containerimage.digest" // empty' "${BUILD}/meta.json")"
+            [[ "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error title=provenance::no digest for the ${kind} image"; exit 1; }
             key=digest; [ "${kind}" = attested ] || key=other-digest
-            echo "${key}=${DIGEST#*@}" >> "${GITHUB_OUTPUT}"
-            echo "Pushed ${DIGEST}"
+            echo "${key}=${DIGEST}" >> "${GITHUB_OUTPUT}"
+            echo "Pushed ${IMAGE}@${DIGEST}"
           done
 
   provenance-image:
@@ -5209,18 +5211,25 @@ jobs:
           if ! grep -qx "https://github.com/${REPO}/.github/workflows/ci.yml@${GITHUB_REF}" <<< "${callers}"; then
             echo "::error title=provenance::no image attestation from ci.yml at ${GITHUB_REF}"; exit 1
           fi
-          # A digest nothing attested must fail.
-          if gh attestation verify "${OTHER}" "${args[@]}"; then
+          # A digest nothing attested must fail, for want of an attestation:
+          # the same login and registry just verified SUBJECT, so a failure
+          # here is not an access or network error.
+          [[ "${OTHER}" =~ @sha256:[0-9a-f]{64}$ ]] || { echo "::error title=provenance::no unattested digest to test"; exit 1; }
+          if out="$(gh attestation verify "${OTHER}" "${args[@]}" 2>&1)"; then
             echo "::error title=provenance::an unattested image digest passed verification"; exit 1
           fi
+          echo "${out}"
+          grep -qi 'attestation' <<< "${out}" || { echo "::error title=provenance::verify failed for another reason than a missing attestation"; exit 1; }
 
-  # Keep the provenance-test package small: delete all but the 20 newest
-  # versions (each run adds two images and their attestation referrers).
+  # Keep the provenance-test package small: delete versions older than 7 days
+  # (each run adds two images and their attestation referrers). Runs even
+  # when verify failed or was skipped, once the push succeeded.
   provenance-image-prune:
     name: Build Provenance Image Prune
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5
-    needs: provenance-image-verify
+    needs: [provenance-image-push, provenance-image-verify]
+    if: ${{ !cancelled() && needs.provenance-image-push.result == 'success' }}
     permissions:
       packages: write      # delete old package versions
     steps:
@@ -5237,8 +5246,8 @@ jobs:
         run: |
           set -euo pipefail
           path="/orgs/${OWNER}/packages/container/${PACKAGE//\//%2F}/versions"
-          # Newest first; skip the 20 newest.
-          gh api --paginate "${path}?per_page=100" --jq '.[].id' | tail -n +21 | while read -r id; do
+          cutoff="$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)"
+          gh api --paginate "${path}?per_page=100" --jq ".[] | select(.created_at < \"${cutoff}\") | .id" | while read -r id; do
             gh api -X DELETE "${path}/${id}"
             echo "deleted version ${id}"
           done
