@@ -11,7 +11,12 @@ CSAFV="${HERE}/../../.github/actions/threat-feeds/csaf-verify.sh"
 FIX="${HERE}/fixtures"
 NOW="2026-10-07T00:00:00Z"
 TMP="$(mktemp -d)"
-trap 'rm -rf "${TMP}"' EXIT
+# Stop the gpg-agents the csaf checks start, then remove their homes.
+cleanup() {
+  for h in "${TMP}"/gpg*; do [ -d "${h}" ] && gpgconf --homedir "${h}" --kill gpg-agent 2>/dev/null; done
+  rm -rf "${TMP}"
+}
+trap cleanup EXIT
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
@@ -282,17 +287,40 @@ cmp -s "${DOC}" "${TMP}/tampered.json" && fail "csaf: tamper did not change the 
 if "${CSAFV}" verify "${TMP}/gpg" "${TMP}/tampered.json" "${DOC}.asc"; then fail "csaf: tampered advisory passed"; fi
 
 echo "== csaf-verify.sh: signature by another key fails"
-export GNUPGHOME="${TMP}/other"; mkdir -m 700 "${GNUPGHOME}"
+export GNUPGHOME="${TMP}/gpg-other"; mkdir -m 700 "${GNUPGHOME}"
 gpg --batch --quiet --passphrase '' --quick-gen-key "not cisa <x@example.invalid>" ed25519 sign never 2>/dev/null
 gpg --batch --quiet --armor --detach-sign -o "${TMP}/other.asc" "${DOC}" 2>/dev/null
+OFPR="$(gpg --batch --with-colons --list-keys | awk -F: '$1=="fpr"{print $10; exit}')"
+gpg --batch --armor --export > "${TMP}/other.pub" 2>/dev/null
 unset GNUPGHOME
 if "${CSAFV}" verify "${TMP}/gpg" "${DOC}" "${TMP}/other.asc"; then fail "csaf: other key's signature passed"; fi
 # The same signature also fails with the other key in the keyring: only the pinned fingerprint counts.
-gpg --homedir "${TMP}/other" --batch --armor --export > "${TMP}/other.pub" 2>/dev/null
 gpg --homedir "${TMP}/gpg" --batch --quiet --import "${TMP}/other.pub" 2>/dev/null
 if "${CSAFV}" verify "${TMP}/gpg" "${DOC}" "${TMP}/other.asc"; then fail "csaf: other key passed once imported"; fi
 
 echo "== csaf-verify.sh: missing signature fails"
 if "${CSAFV}" verify "${TMP}/gpg" "${DOC}" "${TMP}/absent.asc"; then fail "csaf: missing signature passed"; fi
+
+# The checks below pin the test key instead of CISA's (CSAF_VERIFY_FPR/KEY).
+echo "== csaf-verify.sh: a test key pinned the same way verifies its own signature"
+CSAF_VERIFY_FPR="${OFPR}" CSAF_VERIFY_KEY="${TMP}/other.pub" "${CSAFV}" keyring "${TMP}/gpg-pin" || fail "csaf: test keyring"
+CSAF_VERIFY_FPR="${OFPR}" "${CSAFV}" verify "${TMP}/gpg-pin" "${DOC}" "${TMP}/other.asc" || fail "csaf: test key good signature rejected"
+
+echo "== csaf-verify.sh: a signature by the pinned key fails once that key is revoked"
+REV="${TMP}/gpg-other/openpgp-revocs.d/${OFPR}.rev"
+[ -f "${REV}" ] || fail "csaf: no revocation certificate at ${REV}"
+sed 's/^:-----BEGIN/-----BEGIN/' "${REV}" | gpg --homedir "${TMP}/gpg-pin" --batch --quiet --import 2>/dev/null
+if CSAF_VERIFY_FPR="${OFPR}" "${CSAFV}" verify "${TMP}/gpg-pin" "${DOC}" "${TMP}/other.asc" 2> "${TMP}/revlog"; then
+  fail "csaf: revoked key's signature passed"
+fi
+grep -q 'REVKEYSIG' "${TMP}/revlog" || fail "csaf: revoked-key failure does not name REVKEYSIG: $(cat "${TMP}/revlog")"
+
+echo "== csaf-verify.sh: keyring refuses a key file that is not exactly the pinned key"
+: > "${TMP}/empty.asc"
+cat "${HERE}/../../.github/actions/threat-feeds/cisa-csaf-signing-key.asc" "${TMP}/other.pub" > "${TMP}/two.asc"
+for keyfile in empty two other; do
+  case "${keyfile}" in other) kf="${TMP}/other.pub" ;; *) kf="${TMP}/${keyfile}.asc" ;; esac
+  if CSAF_VERIFY_KEY="${kf}" "${CSAFV}" keyring "${TMP}/gpg-${keyfile}" > /dev/null; then fail "csaf: keyring accepted the ${keyfile} key file"; fi
+done
 
 echo "all threat-feeds checks passed"
