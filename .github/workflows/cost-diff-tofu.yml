@@ -49,6 +49,10 @@ on:
         description: 'Terramate version (use-terramate only)'
         default: '0.14.7'
         type: string
+      terramate-sha256:
+        description: 'SHA-256 of terramate_<version>_linux_<arch>.tar.gz; needed only for a non-default terramate-version, for the runner architecture of runs-on'
+        default: ''
+        type: string
       artifact-name:
         description: 'Name of the results artefact and the PR comment marker; give each call in one run its own (one per plan role, for example)'
         default: 'infracost'
@@ -170,21 +174,36 @@ jobs:
           tofu_wrapper: false
 
       # Same install as the terramate-opentofu-setup composite (arch-aware,
-      # checksum-verified); terramate-action always downloads the x86_64 build.
+      # checked against a recorded SHA-256); terramate-action always downloads
+      # the x86_64 build.
       - name: Setup Terramate
         if: steps.event.outputs.run == 'true' && inputs.use-terramate
         env:
           TERRAMATE_VERSION: ${{ inputs.terramate-version }}
+          TERRAMATE_SHA256: ${{ inputs.terramate-sha256 }}
         run: |
           set -euo pipefail
           case "${RUNNER_ARCH}" in X64) ARCH=x86_64 ;; ARM64) ARCH=arm64 ;; *) echo "::error::unsupported runner architecture ${RUNNER_ARCH}"; exit 1 ;; esac
           VERSION="${TERRAMATE_VERSION#v}"
+          if [ "${VERSION}" = latest ]; then
+            echo "::error title=cost-diff-tofu::terramate-version 'latest' is not accepted; pin a version (and pass terramate-sha256 for a non-default one)"
+            exit 1
+          fi
+          # Recorded from the release's checksums.txt and the GitHub asset
+          # digest, both equal. That file is no longer used at run time: it
+          # comes from the same place as the binary.
+          declare -A KNOWN=(
+            [0.14.7/x86_64]=ea4af9ba034ca25be9aaa09cc3b33c2d182be986ce12bb5c5b1681aa22ef83e4
+            [0.14.7/arm64]=c8683b1ddf842ae9c0f0cffcfa28dc5d1e5f06f6aa9052f8804e11f93ddf5d24
+          )
+          SHA="${TERRAMATE_SHA256:-${KNOWN[${VERSION}/${ARCH}]:-}}"
+          [ -n "${SHA}" ] || { echo "::error title=cost-diff-tofu::no recorded SHA-256 for terramate ${VERSION} (${ARCH}); pass terramate-sha256"; exit 1; }
           TMP="$(mktemp -d)"
           BASE="https://github.com/terramate-io/terramate/releases/download/v${VERSION}"
           TARBALL="terramate_${VERSION}_linux_${ARCH}.tar.gz"
           curl -sSfL --retry 3 -o "${TMP}/${TARBALL}" "${BASE}/${TARBALL}"
-          curl -sSfL --retry 3 -o "${TMP}/checksums.txt" "${BASE}/checksums.txt"
-          ( cd "${TMP}" && grep " ${TARBALL}\$" checksums.txt | sha256sum -c - )
+          [[ "${SHA}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::SHA must be 64 lower-case hex digits (no sha256: prefix)"; exit 1; }
+          echo "${SHA}  ${TMP}/${TARBALL}" | sha256sum -c --quiet
           tar -xzf "${TMP}/${TARBALL}" -C "${TMP}" terramate
           if [ -w /usr/local/bin ]; then install "${TMP}/terramate" /usr/local/bin/terramate
           else sudo install "${TMP}/terramate" /usr/local/bin/terramate; fi

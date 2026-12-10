@@ -50,6 +50,10 @@ on:
         description: "vexctl version (no leading 'v')"
         default: '0.4.4'
         type: string
+      vexctl-sha256:
+        description: 'SHA-256 of vexctl-linux-<arch>; needed only for a non-default vexctl-version, for the runner architecture of runs-on'
+        default: ''
+        type: string
       actions-ref:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the vex
@@ -111,6 +115,7 @@ jobs:
           sbom: ${{ runner.temp }}/sbom/${{ inputs.sbom-file }}
           output-dir: ${{ runner.temp }}/vex-out
           version: ${{ inputs.vexctl-version }}
+          version-sha256: ${{ inputs.vexctl-sha256 }}
 
       - name: Upload VEX artefact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2

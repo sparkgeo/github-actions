@@ -35,8 +35,11 @@ inputs:
     description: "Where vex.openvex.json and vex.cyclonedx.json are written."
     default: "vex-out"
   version:
-    description: "vexctl version to install (no leading 'v')."
+    description: "vexctl version to install (no leading 'v'). Another version than the default needs version-sha256."
     default: "0.4.4"
+  version-sha256:
+    description: "SHA-256 of vexctl-linux-<arch> for a non-default version (the recorded value is used for the default). It is checked against the download for the calling job's runner architecture."
+    default: ""
 outputs:
   openvex:
     description: "Path of the merged OpenVEX document."
@@ -57,6 +60,7 @@ runs:
       shell: bash
       env:
         VERSION: ${{ inputs.version }}
+        VERSION_SHA256: ${{ inputs.version-sha256 }}
       run: |
         set -euo pipefail
         case "${RUNNER_ARCH}" in
@@ -64,12 +68,21 @@ runs:
           ARM64) ARCH=arm64 ;;
           *) echo "::error title=vex::unsupported runner architecture ${RUNNER_ARCH}"; exit 1 ;;
         esac
+        # Recorded from the release's vexctl_checksums.txt and the GitHub asset
+        # digest, both equal. That file is no longer used at run time: it comes
+        # from the same place as the binary.
+        declare -A KNOWN=(
+          [0.4.4/amd64]=d315e2778af88b999ad4bba30a08aa2677ed701638e16c341b6d57b43c1e064d
+          [0.4.4/arm64]=2f37f2d6fd00d3d73dc2c657639d2f3b00060608aef517766fdd0e0dc07abe21
+        )
+        SHA="${VERSION_SHA256:-${KNOWN[${VERSION}/${ARCH}]:-}}"
+        [ -n "${SHA}" ] || { echo "::error title=vex::no recorded SHA-256 for vexctl ${VERSION} (${ARCH}); pass version-sha256"; exit 1; }
         TMP="$(mktemp -d)"
         BASE="https://github.com/openvex/vexctl/releases/download/v${VERSION}"
         BIN="vexctl-linux-${ARCH}"
         curl -sSfL --retry 3 --max-time 120 -o "${TMP}/${BIN}" "${BASE}/${BIN}"
-        curl -sSfL --retry 3 --max-time 120 -o "${TMP}/checksums.txt" "${BASE}/vexctl_checksums.txt"
-        ( cd "${TMP}" && grep " ${BIN}\$" checksums.txt | sha256sum -c - )
+        [[ "${SHA}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::SHA must be 64 lower-case hex digits (no sha256: prefix)"; exit 1; }
+        echo "${SHA}  ${TMP}/${BIN}" | sha256sum -c --quiet
         # Installed to RUNNER_TEMP and invoked by absolute path; avoids GITHUB_PATH.
         install "${TMP}/${BIN}" "${RUNNER_TEMP}/vexctl"
 

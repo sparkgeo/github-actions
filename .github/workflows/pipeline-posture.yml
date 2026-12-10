@@ -32,6 +32,10 @@ on:
         description: 'poutine release'
         default: 'v1.1.6'
         type: string
+      poutine-sha256:
+        description: 'SHA-256 of poutine_Linux_<arch>.tar.gz; needed only for a non-default poutine-version, for the runner architecture of runs-on'
+        default: ''
+        type: string
       sarif-upload:
         description: 'Upload SARIF to the GitHub Security tab'
         default: true
@@ -103,6 +107,7 @@ jobs:
           run-legitify: ${{ inputs.run-legitify }}
           token: ${{ secrets.POSTURE_TOKEN }}
           poutine-version: ${{ inputs.poutine-version }}
+          poutine-sha256: ${{ inputs.poutine-sha256 }}
           sarif-upload: ${{ inputs.sarif-upload }}
 
       - name: Outcome

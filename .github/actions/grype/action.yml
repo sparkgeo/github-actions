@@ -23,8 +23,11 @@ description: |
   security-events: write when sarif-upload is true.
 inputs:
   version:
-    description: "grype version to install (no leading 'v')."
+    description: "grype version to install (no leading 'v'). Another version than the default needs version-sha256."
     default: "0.122.1"
+  version-sha256:
+    description: "SHA-256 of grype_<version>_linux_<arch>.tar.gz for a non-default version (the recorded value is used for the default). It is checked against the download for the calling job's runner architecture."
+    default: ""
   sbom:
     description: "Path to the SBOM file to scan (CycloneDX or SPDX JSON from the syft composite)."
     default: "sbom/sbom.cyclonedx.json"
@@ -63,17 +66,26 @@ runs:
       shell: bash
       env:
         GRYPE_VERSION: ${{ inputs.version }}
+        GRYPE_SHA256: ${{ inputs.version-sha256 }}
       run: |
         set -euo pipefail
         TMP="$(mktemp -d)"
         BASE="https://github.com/anchore/grype/releases/download/v${GRYPE_VERSION}"
         # RUNNER_ARCH is set by the runner (X64, ARM64); asset names differ per tool.
         case "${RUNNER_ARCH}" in X64) ARCH=amd64 ;; ARM64) ARCH=arm64 ;; *) echo "::error::unsupported runner architecture ${RUNNER_ARCH}"; exit 1 ;; esac
+        # Recorded from the release's grype_<version>_checksums.txt and the GitHub asset
+        # digest, both equal. That file is no longer used at run time: it comes
+        # from the same place as the binary.
+        declare -A KNOWN=(
+          [0.122.1/amd64]=f1ba7e2917ee1395618de20a98da0aa7c0fb1788927797651047c50502a37538
+          [0.122.1/arm64]=819e5be3d9516432fedb7b6b56df7306c3a16607606dfc05826eefbb00e471da
+        )
+        SHA="${GRYPE_SHA256:-${KNOWN[${GRYPE_VERSION}/${ARCH}]:-}}"
+        [ -n "${SHA}" ] || { echo "::error title=grype::no recorded SHA-256 for grype ${GRYPE_VERSION} (${ARCH}); pass version-sha256"; exit 1; }
         TARBALL="grype_${GRYPE_VERSION}_linux_${ARCH}.tar.gz"
         curl -sSfL --retry 3 --max-time 120 -o "${TMP}/${TARBALL}" "${BASE}/${TARBALL}"
-        curl -sSfL --retry 3 --max-time 120 -o "${TMP}/checksums.txt" "${BASE}/grype_${GRYPE_VERSION}_checksums.txt"
-        # Verify the downloaded binary against the published checksum before use.
-        ( cd "${TMP}" && grep " ${TARBALL}\$" checksums.txt | sha256sum -c - )
+        [[ "${SHA}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::SHA must be 64 lower-case hex digits (no sha256: prefix)"; exit 1; }
+        echo "${SHA}  ${TMP}/${TARBALL}" | sha256sum -c --quiet
         tar -xzf "${TMP}/${TARBALL}" -C "${TMP}" grype
         # Install to RUNNER_TEMP and invoke by absolute path; avoids GITHUB_PATH.
         install "${TMP}/grype" "${RUNNER_TEMP}/grype"
