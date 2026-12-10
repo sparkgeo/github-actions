@@ -3,7 +3,7 @@ description: |
   Downloads the normalised threat-intelligence snapshot published by this
   repo's daily mirror (threat-feeds-mirror.yml, issue #109): CISA KEV, FIRST
   EPSS and abuse.ch Feodo Tracker always, abuse.ch ThreatFox and URLhaus when
-  the mirror has an abuse.ch Auth-Key; also the CISA advisories RSS and the
+  the mirror has an abuse.ch Auth-Key; also CISA's CSAF advisories (cisagov/CSAF) and the
   CISA Vulnrichment SSVC values of recent KEV entries (#187). Each feed is one JSON file with a
   common envelope and the IOC expiry policy already applied. Checks each file
   against SHA256SUMS and the envelope schema_version, warns when a feed is
