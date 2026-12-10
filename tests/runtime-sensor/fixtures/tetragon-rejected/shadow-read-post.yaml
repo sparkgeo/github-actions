@@ -1,0 +1,27 @@
+# Schema-valid, but Tetragon 1.7.1's agent rejects returnArgAction Post: the
+# deploy must fail on the agent's log line, not pass because the API server
+# accepted the object.
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: shadow-read-post
+spec:
+  kprobes:
+    - call: security_file_permission
+      syscall: false
+      return: true
+      args:
+        - index: 0
+          type: file
+        - index: 1
+          type: int
+      returnArg:
+        index: 0
+        type: int
+      returnArgAction: Post
+      selectors:
+        - matchArgs:
+            - index: 0
+              operator: Prefix
+              values:
+                - /etc/shadow

@@ -1,0 +1,67 @@
+name: Falco Rules Lint
+
+# Reusable PR gate for runtime-sensor rules (SecOps plan Step 41, issue #16).
+# Falco: custom rules are loaded after Falco's default rules with
+# `falco --validate` (no kernel driver). Tetragon: TracingPolicy files are
+# schema-checked with kubeconform and enforcement actions fail unless
+# allow-enforcement is set. Run it on PRs that touch rules-dir.
+#
+# Deliberately does NOT use step-security/harden-runner: this workflow runs in
+# the caller's context and may be consumed by private repos where third-party
+# CI telemetry is not acceptable. See docs/approved-actions.md.
+
+on:
+  workflow_call:
+    inputs:
+      rules-dir:
+        description: 'Directory containing custom falco rules files (or Tetragon TracingPolicy files)'
+        default: '.falco'
+        type: string
+      sensor:
+        description: 'falco (default) or tetragon'
+        default: 'falco'
+        type: string
+      allow-enforcement:
+        description: 'tetragon: allow Sigkill/Override/NotifyEnforcer/Signal/Set actions (Advanced tier only)'
+        default: false
+        type: boolean
+      actions-ref:
+        description: >-
+          Ref or commit SHA of sparkgeo/github-actions to load the composite
+          from. Pin this to the SAME SHA you pinned this workflow to.
+        default: 'main'
+        type: string
+      runs-on:
+        description: >-
+          Runner label. Default: Blacksmith x64. Use ubuntu-latest in repos
+          without the Blacksmith GitHub App (otherwise the job waits for a
+          runner until GitHub cancels it).
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+
+# Caller grants: contents: read.
+
+jobs:
+  lint:
+    name: Sensor rules lint
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository under test
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Checkout composite actions
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          persist-credentials: false
+
+      - uses: ./.sparkgeo-github-actions/.github/actions/sensor-rules-lint
+        with:
+          sensor: ${{ inputs.sensor }}
+          rules-dir: ${{ inputs.rules-dir }}
+          allow-enforcement: ${{ inputs.allow-enforcement }}
