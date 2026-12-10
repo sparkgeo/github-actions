@@ -1,0 +1,154 @@
+{
+ "documents": [
+  {
+   "published": "2026-10-04T12:00:00Z",
+   "csaf": {
+    "document": {
+     "title": "Zammad GmbH Zammad privilege management",
+     "tracking": {
+      "id": "VA-26-277-01",
+      "initial_release_date": "2026-01-01T00:00:00Z"
+     },
+     "references": [
+      {
+       "category": "self",
+       "url": "https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/IT/white/2026/va-26-277-01.json"
+      },
+      {
+       "category": "self",
+       "url": "https://www.cisa.gov/news-events/ics-advisories/va-26-277-01"
+      },
+      {
+       "category": "external",
+       "url": "https://www.cisa.gov/topics/industrial-control-systems"
+      }
+     ]
+    },
+    "vulnerabilities": [
+     {
+      "cve": "CVE-2026-102490"
+     },
+     {
+      "cve": "cve-2026-88779"
+     },
+     {
+      "cve": "not-a-cve"
+     }
+    ],
+    "product_tree": {
+     "branches": [
+      {
+       "category": "vendor",
+       "name": "Zammad GmbH",
+       "branches": [
+        {
+         "category": "product_name",
+         "name": "Zammad"
+        }
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "published": "2026-09-30T15:30:00.000000Z",
+   "csaf": {
+    "document": {
+     "title": "OSGeo multiple vulnerabilities",
+     "tracking": {
+      "id": "ICSA-26-273-01",
+      "initial_release_date": "2026-01-01T00:00:00Z"
+     },
+     "references": [
+      {
+       "category": "self",
+       "url": "https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/2026/icsa-26-273-01.json"
+      },
+      {
+       "category": "external",
+       "url": "https://www.cisa.gov/topics/industrial-control-systems"
+      }
+     ]
+    },
+    "vulnerabilities": [
+     {
+      "cve": "CVE-2026-55555"
+     }
+    ],
+    "product_tree": {
+     "branches": [
+      {
+       "category": "vendor",
+       "name": "OSGeo",
+       "branches": [
+        {
+         "category": "product_family",
+         "name": "GeoServer",
+         "branches": [
+          {
+           "category": "product_version",
+           "name": "2.27.2"
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "published": "2026-01-05T10:00:00Z",
+   "csaf": {
+    "document": {
+     "title": "Old ICS advisory with no CVE",
+     "tracking": {
+      "id": "ICSA-26-005-01",
+      "initial_release_date": "2026-01-01T00:00:00Z"
+     },
+     "references": [
+      {
+       "category": "self",
+       "url": "https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/2026/icsa-26-005-01.json"
+      },
+      {
+       "category": "external",
+       "url": "https://www.cisa.gov/topics/industrial-control-systems"
+      }
+     ]
+    },
+    "vulnerabilities": [],
+    "product_tree": {
+     "branches": []
+    }
+   }
+  },
+  {
+   "published": "2026-10-03T00:00:00Z",
+   "csaf": {
+    "document": {
+     "title": "No usable link",
+     "tracking": {
+      "id": "VA-26-276-09",
+      "initial_release_date": "2026-01-01T00:00:00Z"
+     },
+     "references": [
+      {
+       "category": "self",
+       "url": "ftp://example.org/x.json"
+      },
+      {
+       "category": "external",
+       "url": "https://www.cisa.gov/topics/industrial-control-systems"
+      }
+     ]
+    },
+    "vulnerabilities": [],
+    "product_tree": {
+     "branches": []
+    }
+   }
+  }
+ ]
+}

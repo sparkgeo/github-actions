@@ -18,7 +18,7 @@ q() { jq -r "$1" "${TMP}/matches.json"; }
 
 mkdir -p "${TMP}/feeds"
 python3 -I "${NORM}" --feed kev --input "${FEEDFIX}/kev.json" --output "${TMP}/feeds/kev.json" --now "${NOW}" > /dev/null
-python3 -I "${NORM}" --feed advisories --input "${FEEDFIX}/advisories.xml" --output "${TMP}/feeds/advisories.json" --now "${NOW}" > /dev/null
+python3 -I "${NORM}" --feed advisories --input "${FEEDFIX}/advisories.json" --output "${TMP}/feeds/advisories.json" --now "${NOW}" > /dev/null
 python3 -I "${NORM}" --feed vulnrichment --input "${FEEDFIX}/vulnrichment.json" --output "${TMP}/feeds/vulnrichment.json" --now "${NOW}" > /dev/null
 
 echo "== with register: KEV and advisory matches, exposure and owners from the register"
@@ -34,14 +34,14 @@ python3 -I "${MATCH}" --feeds-dir "${TMP}/feeds" --products "${FIX}/products.jso
 # forensic triage: public exposure and KEV forensicTriage=Yes (Vulnrichment says technical impact partial)
 [ "$(q '.matches[] | select(.id == "CVE-2026-88779") | .forensic_triage')" = "true" ] || fail "forensic triage on a public asset with KEV forensicTriage yes"
 [ "$(q '.matches[] | select(.id == "CVE-2026-88779") | .ssvc.automatable')" = "yes" ] || fail "ssvc from vulnrichment"
-# advisories: the NetScaler KEV alert names NetScaler in its title? no; the GeoServer advisory matches GeoServer; the old ICS one is outside the window
+# advisories: the OSGeo advisory matches GeoServer through its product tree (the title does not name it); the old ICS one has expired
 [ "$(q '[.matches[] | select(.kind == "advisory")] | length')" = "1" ] || fail "one advisory match"
 [ "$(q '.matches[] | select(.kind == "advisory") | .product')" = "GeoServer" ] || fail "geoserver advisory"
 [ "$(q '.matches[] | select(.kind == "advisory") | .cves | join(",")')" = "CVE-2026-55555" ] || fail "advisory cve extraction"
 [ "$(q '.matches[] | select(.kind == "advisory") | .exposure')" = "internal" ] || fail "a register record decides exposure, even when the product entry says public"
 [ "$(q '.matches[] | select(.kind == "advisory") | .owners | join(",")')" = "team-old" ] || fail "owners from the register only"
 [ "$(q '.matches[] | select(.kind == "advisory") | .forensic_triage')" = "false" ] || fail "no forensic triage on an advisory"
-# the KEV catalog alert advisory names both products? it names NetScaler in the description, not the title: no match by design
+# the Zammad advisory names no listed product: no match
 # unmatched: Zammad (2) are new and match nothing
 [ "$(q '.unmatched_kev | length')" = "2" ] || fail "unmatched kev count $(q '.unmatched_kev | length')"
 [ "$(q '[.matches[].kind] | sort | join(",")')" = "advisory,kev" ] || fail "kinds"

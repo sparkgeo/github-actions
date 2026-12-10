@@ -4,7 +4,7 @@ name: Threat Feeds Mirror
 # (SecOps plan Step 27, issue #109). Fetches CISA KEV, FIRST EPSS and the
 # abuse.ch Feodo Tracker blocklist, plus abuse.ch ThreatFox and URLhaus when
 # the ABUSECH_AUTH_KEY secret is set (abuse.ch requires an Auth-Key for both
-# since 2026-10-21), the CISA advisories RSS, and the Vulnrichment SSVC record
+# since 2026-10-21), CISA's CSAF advisories (cisagov/CSAF), and the Vulnrichment SSVC record
 # of every KEV entry added in the last 30 days (issue #187). Normalises each
 # to one JSON envelope with the IOC expiry policy applied, and publishes the set with SHA256SUMS as assets on a dated
 # release (threat-feeds-YYYY-MM-DD) and on a permanent `threat-feeds-latest`
@@ -52,7 +52,7 @@ jobs:
           # Hosts this job needs, for block mode and docs/egress-allowlist.md
           # when #83 (#139) lands: www.cisa.gov, epss.empiricalsecurity.com,
           # feodotracker.abuse.ch, threatfox-api.abuse.ch, urlhaus-api.abuse.ch,
-          # raw.githubusercontent.com (Vulnrichment records),
+          # raw.githubusercontent.com (Vulnrichment records, CSAF advisories),
           # github.com, api.github.com, uploads.github.com,
           # release-assets.githubusercontent.com (all :443).
 
@@ -83,7 +83,6 @@ jobs:
           fetch kev kev.json https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json
           fetch epss epss.csv.gz https://epss.empiricalsecurity.com/epss_scores-current.csv.gz
           fetch feodo feodo.json https://feodotracker.abuse.ch/downloads/ipblocklist.json
-          fetch advisories advisories.xml https://www.cisa.gov/cybersecurity-advisories/all.xml
 
           # Vulnrichment: one record per KEV entry added in the last 30 days, from
           # cisagov/vulnrichment (<year>/<n div 1000>xxx/CVE-<year>-<n>.json). A missing
@@ -121,6 +120,48 @@ jobs:
               jq -n '{records: []}' > "${RAW}/vulnrichment.json" || exit 1
             fi
           )
+          # CISA advisories (#288): the cisa.gov RSS answers 403 to automated
+          # clients, so read cisagov/CSAF instead. Each TLP:WHITE set (IT, OT, VA)
+          # lists its files in changes.csv ("<year>/<name>.json",<time>, quoted in VA);
+          # fetch those published in the last 30 days, the longest kev-trigger
+          # window, each wrapped with its publication time.
+          csaf() (
+            CS="${RAW}/csaf"; BASE="https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files"
+            mkdir -p "${CS}" || exit 1
+            CUTOFF="$(date -u -d '30 days ago' +%FT%TZ)" || exit 1
+            : > "${CS}.list" || exit 1
+            for set in IT OT VA; do
+              curl -sSfL --max-time 60 --retry 2 -o "${CS}/${set}.csv" "${BASE}/${set}/white/changes.csv" || exit 1
+              tr -d '"\r' < "${CS}/${set}.csv" | awk -F, -v cutoff="${CUTOFF}" -v set="${set}" \
+                '$1 ~ /^[0-9][0-9][0-9][0-9]\/[a-z0-9-]+\.json$/ && $2 >= cutoff { print set "/" $1 "," $2 }' >> "${CS}.list" || exit 1
+            done
+            want=0; got=0; misses=0; deadline=$((SECONDS + 300))
+            while IFS=, read -r path published; do
+              want=$((want + 1))
+              if [ "${want}" -gt 500 ]; then
+                echo "::error title=threat-feeds advisories::over 500 advisories in 30 days; the changes.csv format may have changed"; exit 1
+              fi
+              if [ "${SECONDS}" -ge "${deadline}" ] || [ "${misses}" -ge 5 ]; then
+                echo "::error title=threat-feeds advisories::stopped at ${path} (deadline or ${misses} misses in a row)"; exit 1
+              fi
+              out="${CS}/$(tr / _ <<< "${path}")"
+              if curl -sSfL --max-time 20 --retry 1 -o "${out}.raw" "${BASE}/${path%%/*}/white/${path#*/}" \
+                && jq --arg published "${published}" '{published: $published, csaf: .}' "${out}.raw" > "${out}"; then
+                got=$((got + 1)); misses=0
+              else
+                echo "::warning title=threat-feeds advisories::could not fetch ${path}"; rm -f "${out}"; misses=$((misses + 1))
+              fi
+              rm -f "${out}.raw"
+            done < <(sort -t, -k1,1 -u "${CS}.list")
+            echo "advisories: ${got} of ${want} CSAF documents"
+            if [ "${got}" -eq 0 ] || [ $((got * 2)) -lt "${want}" ]; then
+              echo "::error title=threat-feeds advisories::only ${got} of ${want} documents fetched"; exit 1
+            fi
+            jq -s '{documents: .}' "${CS}"/*.json > "${RAW}/advisories.json" || exit 1
+          )
+          echo "::group::advisories"
+          if csaf; then ok+=(advisories); else echo "::error title=threat-feeds advisories::fetch failed"; failed+=(advisories); fi
+          echo "::endgroup::"
           echo "::group::vulnrichment"
           if [[ " ${ok[*]} " == *" kev "* ]] && vulnrichment; then
             ok+=(vulnrichment)
@@ -172,7 +213,7 @@ jobs:
           set -uo pipefail
           RAW="${RUNNER_TEMP}/raw"; PREV="${RUNNER_TEMP}/prev"; OUT="${RUNNER_TEMP}/feeds"
           mkdir -p "${OUT}"
-          declare -A file=([kev]=kev.json [epss]=epss.csv.gz [feodo]=feodo.json [threatfox]=threatfox.json [urlhaus]=urlhaus.csv [advisories]=advisories.xml [vulnrichment]=vulnrichment.json)
+          declare -A file=([kev]=kev.json [epss]=epss.csv.gz [feodo]=feodo.json [threatfox]=threatfox.json [urlhaus]=urlhaus.csv [advisories]=advisories.json [vulnrichment]=vulnrichment.json)
           declare -A status=()
           failed=()
           carry() {  # <feed>: keep yesterday's file so consumers still get it

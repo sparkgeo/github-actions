@@ -41,9 +41,7 @@ import json
 import os
 import re
 import sys
-import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
-from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
 
 SCHEMA_VERSION = 1
@@ -57,7 +55,7 @@ SOURCE_URLS = {
     "threatfox": "https://threatfox-api.abuse.ch/api/v1/ (get_iocs, days 7)",
     "feodo": "https://feodotracker.abuse.ch/downloads/ipblocklist.json",
     "urlhaus": "https://urlhaus-api.abuse.ch/v2/files/exports/<Auth-Key>/recent.csv",
-    "advisories": "https://www.cisa.gov/cybersecurity-advisories/all.xml",
+    "advisories": "https://github.com/cisagov/CSAF (csaf_files/{IT,OT,VA}/white)",
     "vulnrichment": "https://github.com/cisagov/vulnrichment",
 }
 
@@ -241,21 +239,34 @@ def parse_urlhaus(text):
 
 
 def parse_advisories(text):
-    """CISA 'All Advisories' RSS: one entry per item, keyed by link; CVE ids pulled from title and description."""
-    if "<!DOCTYPE" in text or "<!ENTITY" in text:
-        raise ValueError("RSS with a DOCTYPE or ENTITY declaration")  # no entity expansion from a feed
+    """cisagov/CSAF TLP:WHITE advisories (IT, OT, VA) as assembled by the mirror:
+    {"documents": [{"published": <changes.csv time>, "csaf": <CSAF 2.0 document>}]}.
+
+    One entry per document, keyed by its cisa.gov page (else its CSAF file URL).
+    first_seen is when CISA published the file (changes.csv), not the vendor's
+    initial_release_date, which can be weeks earlier. meta.products holds the
+    vendor, family and product names from the product tree, for matching."""
+    def names(branches, out):
+        for b in branches or []:
+            if b.get("category") in ("vendor", "product_family", "product_name") and isinstance(b.get("name"), str):
+                out.add(b["name"].strip())
+            names(b.get("branches"), out)
+        return out
 
     def convert(item):
-        title = (item.findtext("title") or "").strip()
-        desc = item.findtext("description") or ""
-        try:
-            published = parsedate_to_datetime(item.findtext("pubDate") or "")
-        except (TypeError, ValueError):
-            published = None
-        cves = sorted(set(CVE_RE.findall(title + " " + desc)))
-        return entry(item.findtext("link"), "advisory", 100, first_seen=published, meta={"title": title, "cves": cves})
+        doc = item["csaf"]
+        d = doc["document"]
+        refs = [r["url"] for r in d.get("references") or [] if r.get("category") == "self" and isinstance(r.get("url"), str)]
+        url = next((u for u in refs if u.startswith("https://www.cisa.gov/")), None) or \
+            next((u for u in refs if u.startswith("https://raw.githubusercontent.com/cisagov/CSAF/")), None)
+        cves = sorted({v["cve"].upper() for v in doc.get("vulnerabilities") or []
+                       if isinstance(v.get("cve"), str) and CVE_RE.fullmatch(v["cve"].upper())})
+        products = sorted(names((doc.get("product_tree") or {}).get("branches"), set()) - {""})
+        return entry(url, "advisory", 100, first_seen=parse_ts(item.get("published")),
+                     meta={"id": d["tracking"]["id"], "title": (d.get("title") or "").strip(),
+                           "cves": cves, "products": products})
 
-    out, skipped = collect(ET.fromstring(text).iter("item"), convert)
+    out, skipped = collect(json.loads(text)["documents"], convert)
     return out, skipped, {}
 
 
@@ -337,7 +348,7 @@ def main():
     title = f"threat-feeds {args.feed}"
     try:
         entries, skipped, meta = PARSERS[args.feed](read_text(args.input))
-    except (OSError, EOFError, ValueError, KeyError, TypeError, AttributeError, csv.Error, ET.ParseError) as exc:
+    except (OSError, EOFError, ValueError, KeyError, TypeError, AttributeError, csv.Error) as exc:
         # malformed upstream payload (JSONDecodeError and UnicodeDecodeError are ValueErrors)
         print(f"::error title={title}::cannot parse {esc(args.input)}: {type(exc).__name__}: {esc(exc)}")
         return 1
