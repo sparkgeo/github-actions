@@ -8,8 +8,9 @@ name: SAST Scan
 # the SARIF into a pass/fail check per fail-on-severity. The fast pattern
 # tier is sast-precommit.yml (semgrep, #18).
 #
-# Private repositories need GitHub Code Security for Code Scanning uploads;
-# set sarif-upload: false there and the gate still runs on the local SARIF.
+# CodeQL's licence allows CI analysis only of open-source codebases: a
+# private, non-open-source repository needs GitHub Code Security (which also
+# covers the Code Scanning upload). See README "Private repositories".
 #
 # Deliberately does NOT use step-security/harden-runner: this workflow runs in
 # the caller's context and may be consumed by private repos where third-party
@@ -50,6 +51,14 @@ on:
         description: 'Upload results to Code Scanning (needs security-events: write; Code Security on private repos)'
         default: true
         type: boolean
+      defectdojo:
+        description: 'Re-import the findings into DefectDojo from default-branch runs (needs the DEFECTDOJO_URL and DEFECTDOJO_TOKEN secrets; skipped when they are unset or on pull requests)'
+        default: false
+        type: boolean
+      defectdojo-environment:
+        description: 'DefectDojo environment for the import: production, staging, development or test'
+        default: 'production'
+        type: string
       actions-ref:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the codeql-gate
@@ -83,6 +92,11 @@ on:
       info-count:
         description: 'Number of results with no security score (quality queries); never block'
         value: ${{ jobs.gate.outputs.info-count }}
+    secrets:
+      DEFECTDOJO_URL:
+        required: false
+      DEFECTDOJO_TOKEN:
+        required: false
 
 # No permissions block: a reusable workflow inherits the caller job's granted
 # permissions. The caller grants `contents: read`, `actions: read`, and
@@ -239,3 +253,73 @@ jobs:
         with:
           sarif-dir: ${{ runner.temp }}/codeql-sarif
           fail-on-severity: ${{ inputs.fail-on-severity }}
+
+  # DefectDojo hand-off (#185, #20). Imports only from the default branch
+  # (push, schedule or dispatch there): a pull request scans a changed tree,
+  # and its import would close the default branch's findings. One test per
+  # language, "codeql <language>", so one language's import never closes
+  # another's findings; a leg whose analysis failed left no SARIF and imports
+  # nothing. Runs after a failed gate too. One leg at a time: on first use,
+  # parallel imports would race to create the product and engagement.
+  defectdojo:
+    name: CodeQL to DefectDojo (${{ matrix.language }})
+    needs: [detect, analyze]
+    if: >-
+      ${{ !cancelled() && inputs.defectdojo && needs.detect.result == 'success'
+      && (github.event_name == 'schedule' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) }}
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        language: ${{ fromJSON(needs.detect.outputs.matrix) }}
+    steps:
+      - name: Download this language's SARIF
+        id: download
+        # Missing when this language's analysis failed: nothing to import.
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: codeql-sarif-${{ matrix.language }}
+          path: ${{ runner.temp }}/codeql-sarif
+
+      - name: Locate SARIF
+        id: sarif
+        if: ${{ steps.download.outcome == 'success' }}
+        env:
+          DIR: ${{ runner.temp }}/codeql-sarif
+          LANGUAGE: ${{ matrix.language }}
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(find "${DIR}" -maxdepth 1 -name '*.sarif')
+          if [ "${#files[@]}" -ne 1 ]; then
+            echo "::error title=codeql::expected one SARIF file for ${LANGUAGE}, found ${#files[@]}"
+            exit 1
+          fi
+          echo "file=${files[0]}" >> "${GITHUB_OUTPUT}"
+
+      # Only the import composite: no caller code is checked out in this job.
+      - name: Checkout defectdojo-import composite action
+        if: ${{ steps.sarif.outcome == 'success' }}
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: .github/actions/defectdojo-import
+          persist-credentials: false
+
+      # continue-on-error: a DefectDojo outage or a bad token warns without
+      # failing the scan.
+      - name: Re-import into DefectDojo
+        if: ${{ steps.sarif.outcome == 'success' }}
+        continue-on-error: true
+        uses: ./.sparkgeo-github-actions/.github/actions/defectdojo-import
+        with:
+          file: ${{ steps.sarif.outputs.file }}
+          scan-type: SARIF
+          test-title: codeql ${{ matrix.language }}
+          environment: ${{ inputs.defectdojo-environment }}
+          url: ${{ secrets.DEFECTDOJO_URL }}
+          token: ${{ secrets.DEFECTDOJO_TOKEN }}

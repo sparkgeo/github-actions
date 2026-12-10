@@ -184,9 +184,9 @@ The gate decides whether a pull request merges; DefectDojo (Step 25 Standard)
 is where the findings wait to be fixed. One queue across repositories, a
 deadline that starts at triage, and the same CVE from trivy, grype and
 osv-scanner deduplicated. The `defectdojo-import` composite re-imports a
-findings file with `POST /api/v2/reimport-scan/`; `dep-scan-app.yml` and
-`secrets-scan.yml` call it behind `defectdojo: true`, and every new scan
-workflow does the same.
+findings file with `POST /api/v2/reimport-scan/`; `dep-scan-app.yml`,
+`secrets-scan.yml`, `sast-precommit.yml` and `sast-scan.yml` (#20) call it
+behind `defectdojo: true`, and every new scan workflow does the same.
 
 Only default-branch runs (push, schedule, dispatch) import. A pull request
 scans a commit range or a changed tree, so its import would close findings

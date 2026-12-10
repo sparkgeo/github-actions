@@ -56,6 +56,15 @@ outputs:
   critical-count:
     description: "CRITICAL findings."
     value: ${{ steps.gate.outputs.critical-count }}
+  json:
+    description: "Path of the semgrep JSON results; empty when the scan did not complete. A later call in the same job overwrites the file."
+    value: ${{ steps.scan.outputs.json }}
+  scanned:
+    description: "Number of files semgrep scanned (-1 when its JSON does not say). 0 means the results say nothing about the tree."
+    value: ${{ steps.scan.outputs.scanned }}
+  errors:
+    description: "Number of entries in semgrep's errors array (per-file timeouts, parse failures)."
+    value: ${{ steps.scan.outputs.errors }}
 runs:
   using: "composite"
   steps:
@@ -104,7 +113,11 @@ runs:
         # No --error: the gate below decides from the JSON. Exit codes >1 are
         # real failures (bad config, rule fetch failure) and propagate.
         "${RUNNER_TEMP}/semgrep-venv/bin/semgrep" "${args[@]}" "${DIRECTORY}"
-        echo "json=${OUT}/results.json" >> "${GITHUB_OUTPUT}"
+        {
+          echo "json=${OUT}/results.json"
+          echo "errors=$(jq '.errors | length' "${OUT}/results.json")"
+          echo "scanned=$(jq 'if (.paths.scanned | type) == "array" then .paths.scanned | length else -1 end' "${OUT}/results.json")"
+        } >> "${GITHUB_OUTPUT}"
         if [ "$(jq '.runs | length' "${OUT}/results.sarif")" -gt 0 ]; then
           echo "sarif=${OUT}/results.sarif" >> "${GITHUB_OUTPUT}"
         else

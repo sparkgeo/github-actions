@@ -7,7 +7,8 @@
 #                       by the CI job): SARIF import, identical re-import
 #                       deduplicates, fixed re-import closes, the finding
 #                       coming back is reactivated, a test title keeps its own
-#                       test, Trivy import, root-cause tags, bad token, SLA
+#                       test, Trivy import, root-cause tags, semgrep JSON
+#                       import, bad token, SLA
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "${HERE}/../.." && pwd)"
@@ -101,6 +102,20 @@ case "${1:-}" in
     grep -q 'env:staging' <<< "${tags}" || fail "env tag missing: ${tags}"
     [ "$(api "findings/?test=${trivy_test}" | jq -r '.results[0].severity')" = "High" ] || fail "trivy severity"
     [ "$(api "findings/?test=${test_id}&active=true" | jq .count)" = "2" ] || fail "Trivy import closed SARIF findings"
+
+    echo "== semgrep JSON (sast-precommit.yml, #20): own test, ERROR is High, WARNING is Medium"
+    imp "${F}/semgrep.json" "Semgrep JSON Report" TEST_TITLE="semgrep ."
+    [ "$(o created)" = "2" ] || fail "semgrep: $(cat "${TMP}/out")"
+    semgrep_test="$(o test-id)"
+    [ "${semgrep_test}" != "${test_id}" ] && [ "${semgrep_test}" != "${trivy_test}" ] || fail "semgrep shared a test"
+    [ "$(api "findings/?test=${semgrep_test}&ordering=line" | jq -r '[.results[].severity] | sort | join(",")')" = "High,Medium" ] || fail "semgrep severities"
+    imp "${F}/semgrep.json" "Semgrep JSON Report" TEST_TITLE="semgrep ."
+    [ "$(o created)" = "0" ] && [ "$(o untouched)" = "2" ] || fail "semgrep re-import: $(cat "${TMP}/out")"
+    jq '.results |= .[:1]' "${F}/semgrep.json" > "${TMP}/semgrep-fixed.json"
+    imp "${TMP}/semgrep-fixed.json" "Semgrep JSON Report" TEST_TITLE="semgrep ."
+    [ "$(o closed)" = "1" ] || fail "semgrep finding fixed: $(cat "${TMP}/out")"
+    imp "${F}/semgrep.json" "Semgrep JSON Report" TEST_TITLE="semgrep ."
+    [ "$(o reactivated)" = "1" ] && [ "$(o created)" = "0" ] || fail "semgrep finding back: $(cat "${TMP}/out")"
 
     echo "== a bad token fails with the HTTP status"
     # DRF token auth sends no WWW-Authenticate header, so an invalid token is a 403.
