@@ -106,7 +106,7 @@ Composites that download a release binary (gitleaks, tflint, syft, nuclei and ot
 3. Branch from `main`: `git checkout -b issue-<number>-<short-description>`
 4. Create the composite action under `.github/actions/<name>/action.yml` — satisfy all checklist items above
 5. Add a job for it in `.github/workflows/ci.yml` with minimum required permissions
-6. Update the composite actions table in `README.md` with a usage example
+6. Update the composite actions table in `README.md` with a usage example (a reusable workflow gets a row in the workflow table). The Actionlint check in CI fails when a workflow or `action.yml` has no index row, or a row links a file that does not exist
 7. Open a PR referencing the issue: `Closes #<number>`
 
 ## Migrating from the reusable workflow pattern

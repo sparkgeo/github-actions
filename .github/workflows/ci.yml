@@ -60,6 +60,27 @@ jobs:
           done
           exit "${bad}"
 
+      # The README index tables list every workflow and composite action, and
+      # every file they link exists (#31). Only table rows count: a link in a
+      # prose paragraph is not an index entry.
+      - name: README index lists every workflow and composite
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          bad=0
+          rows="$(grep -E '^\|' README.md)"
+          for f in .github/workflows/*.yml .github/workflows/*.yaml .github/actions/*/action.yml .github/actions/*/action.yaml; do
+            [ -f "${f}" ] || continue
+            if ! grep -qF -e "](${f})" -e "](./${f})" <<< "${rows}"; then
+              echo "::error file=${f}::no README index row links ${f} (#31)"; bad=1
+            fi
+          done
+          while IFS= read -r p; do
+            [ -f "${p}" ] || { echo "::error file=README.md::index row links ${p}, which does not exist (#31)"; bad=1; }
+          done < <(grep -oE '\]\((\./)?\.github/(workflows/[^)#]+|actions/[^)#]+/action\.ya?ml)' <<< "${rows}" | sed -E 's/^\]\((\.\/)?//' | sort -u)
+          exit "${bad}"
+
   # Jobs whose composite downloads a per-CPU binary run on both Blacksmith
   # runner types (x64 and arm64), so a wrong asset name fails here first.
 
