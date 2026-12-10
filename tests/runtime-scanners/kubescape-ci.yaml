@@ -1,6 +1,15 @@
 # CI only: shorten the node agent's learning so relevancy data appears within
 # minutes on a kind cluster (production keeps the chart's 24h maximum).
 nodeAgent:
+  # CI only, until a kubescape-operator chart ships node-agent >= v0.3.435:
+  # the GitHub runner kernel 7.0.0-1020-azure runs BPF on sys_enter_*
+  # tracepoints on one CPU only, so older agents see almost no exec/open events
+  # and write no relevancy data (kubescape/node-agent#1249, fixed in v0.3.435).
+  # Inside the 7-day cooldown by decision (released 2026-12-09). Drop this
+  # override when the chart pin moves to a release that includes the fix.
+  # The chart also uses this tag for the sbom-scanner and AGENT_VERSION.
+  image:
+    tag: v0.3.435@sha256:96df6374445c5c713e9c4cd4f12eba5e037d5cf0f870ce886c83c35f4af94e6d
   config:
     learningPeriod: 1m
     maxLearningPeriod: 3m
