@@ -137,15 +137,24 @@ jobs:
                 '$1 ~ /^[0-9][0-9][0-9][0-9]\/[a-z0-9-]+\.json$/ && $2 >= cutoff { print set "/" $1 "," $2 }' >> "${CS}.list" || exit 1
             done
             # Newest change per file first; a bulk re-publish keeps the newest 500.
+            MAX=500
             sort -t, -k2,2r "${CS}.list" | awk -F, '!seen[$1]++' > "${CS}.sorted" || exit 1
-            if [ "$(wc -l < "${CS}.sorted")" -gt 500 ]; then
-              echo "::warning title=threat-feeds advisories::$(wc -l < "${CS}.sorted") files changed in 30 days; keeping the newest 500"
+            n="$(wc -l < "${CS}.sorted")"
+            if [ "${n}" -gt "${MAX}" ]; then
+              echo "::warning title=threat-feeds advisories::${n} files changed in 30 days; keeping the newest ${MAX}"
             fi
             want=0; got=0; misses=0; deadline=$((SECONDS + 300))
             while IFS=, read -r path changed; do
               want=$((want + 1))
-              if [ "${SECONDS}" -ge "${deadline}" ] || [ "${misses}" -ge 5 ]; then
-                echo "::error title=threat-feeds advisories::stopped at ${path} (deadline or ${misses} misses in a row)"; exit 1
+              # Five misses in a row: the host or the layout is broken. At the
+              # deadline keep what arrived (newest first) and let the half check judge.
+              if [ "${misses}" -ge 5 ]; then
+                echo "::error title=threat-feeds advisories::stopped at ${path} after ${misses} misses in a row"; exit 1
+              fi
+              if [ "${SECONDS}" -ge "${deadline}" ]; then
+                want=$(( n < MAX ? n : MAX ))
+                echo "::warning title=threat-feeds advisories::5-minute deadline reached at ${path}; keeping the ${got} documents fetched"
+                break
               fi
               out="${CS}/$(tr / _ <<< "${path}")"
               if curl -sSfL --max-time 20 --retry 1 -o "${out}.raw" "${BASE}/${path%%/*}/white/${path#*/}" \
@@ -155,7 +164,7 @@ jobs:
                 echo "::warning title=threat-feeds advisories::could not fetch ${path}"; rm -f "${out}"; misses=$((misses + 1))
               fi
               rm -f "${out}.raw"
-            done < <(head -n 500 "${CS}.sorted")
+            done < <(head -n "${MAX}" "${CS}.sorted")
             echo "advisories: ${got} of ${want} CSAF documents"
             if [ "${got}" -eq 0 ] || [ $((got * 2)) -lt "${want}" ]; then
               echo "::error title=threat-feeds advisories::only ${got} of ${want} documents fetched"; exit 1

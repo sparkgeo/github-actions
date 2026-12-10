@@ -59,6 +59,19 @@ python3 -I "${MATCH}" --feeds-dir "${TMP}/feeds" --products "${FIX}/products.jso
   --window-days 1 --now "2026-10-05T00:00:00Z" --output "${TMP}/matches.json" > /dev/null
 [ "$(q '[.matches[].id] | join(",")')" = "CVE-2026-88779" ] || fail "window filter: $(q '[.matches[].id] | join(",")')"
 
+echo "== advisories: the title alone matches; neither title nor products: no match"
+mkdir -p "${TMP}/title"; cp "${TMP}/feeds/kev.json" "${TMP}/feeds/vulnrichment.json" "${TMP}/title/"
+jq '(.entries[] | select(.meta.id == "ICSA-26-273-01") | .meta) |= (.products = [] | .title = "GeoServer multiple vulnerabilities")' \
+  "${TMP}/feeds/advisories.json" > "${TMP}/title/advisories.json"
+python3 -I "${MATCH}" --feeds-dir "${TMP}/title" --products "${FIX}/products.json" \
+  --window-days 7 --now "${NOW}" --output "${TMP}/matches.json" > /dev/null
+[ "$(q '[.matches[] | select(.kind == "advisory") | .product] | join(",")')" = "GeoServer" ] || fail "advisory matched by title alone"
+jq '(.entries[] | select(.meta.id == "ICSA-26-273-01") | .meta) |= (.products = [] | .title = "OSGeo multiple vulnerabilities")' \
+  "${TMP}/feeds/advisories.json" > "${TMP}/title/advisories.json"
+python3 -I "${MATCH}" --feeds-dir "${TMP}/title" --products "${FIX}/products.json" \
+  --window-days 7 --now "${NOW}" --output "${TMP}/matches.json" > /dev/null
+[ "$(q '[.matches[] | select(.kind == "advisory")] | length')" = "0" ] || fail "no product in title or products: no advisory match"
+
 echo "== missing feeds are tolerated"
 mkdir -p "${TMP}/onlykev" && cp "${TMP}/feeds/kev.json" "${TMP}/onlykev/"
 python3 -I "${MATCH}" --feeds-dir "${TMP}/onlykev" --products "${FIX}/products.json" \

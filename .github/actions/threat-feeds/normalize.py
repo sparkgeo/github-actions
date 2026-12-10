@@ -368,7 +368,8 @@ def main():
     # vulnrichment follows the 30-day KEV window, so empty and shrinking are both normal.
     # Windowed feeds hold what changed in the last N days, so their size swings.
     windowed = args.feed in ("vulnrichment", "advisories")
-    if not entries and not windowed:
+    # Vulnrichment can be empty (no new KEV entries); 30 days of CSAF changes cannot.
+    if not entries and args.feed != "vulnrichment":
         print(f"::error title={title}::feed has no usable entries ({skipped} skipped)")
         return 1
 

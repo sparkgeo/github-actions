@@ -39,6 +39,9 @@
      },
      {
       "cve": "not-a-cve"
+     },
+     {
+      "cve": "CVE-2026-12345x"
      }
     ],
     "product_tree": {
