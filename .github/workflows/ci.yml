@@ -5492,7 +5492,7 @@ jobs:
           echo "::error title=dast-scheduled::fixture site did not start"; exit 1
 
       - name: Production guard lets the fixture through
-        run: python3 -I .github/actions/dast-report/guard.py --target http://127.0.0.1:8080/ --pattern '(^|[.-])(prod|production|live)([.-]|$)|^www\.'
+        run: python3 -I .github/actions/dast-report/guard.py --target http://127.0.0.1:8080/ --allow '^127\.' --pattern '(^|[.-])(prod|production|live)([.-]|$)|^www\.' --origin-only
 
       - id: full
         uses: ./.github/actions/zap-baseline
@@ -5514,13 +5514,12 @@ jobs:
       - name: Assert the full scan ran its active rules and the report passed
         env:
           OUT: ${{ runner.temp }}/zap-full
-          REPORT: ${{ steps.report.outcome }}
           BLOCKING: ${{ steps.report.outputs.blocking-count }}
         run: |
           set -euo pipefail
           # The full scan reports the active rules it ran, e.g. SQL Injection [40018], as PASS lines.
           grep -q 'PASS: SQL Injection \[40018\]' "${OUT}/zap-output.txt" || { echo "::error title=dast-scheduled::active rules did not run"; exit 1; }
-          # The fixture site has no High finding, so the combined report must pass with 0 blocking.
-          if [ "${REPORT}" != "success" ] || [ "${BLOCKING}" != "0" ]; then
-            echo "::error title=dast-scheduled::the combined report did not pass (${REPORT}, blocking ${BLOCKING:-none})"; exit 1
+          # The fixture site has no High finding, so the combined report (which fails the job on findings) has 0 blocking.
+          if [ "${BLOCKING}" != "0" ]; then
+            echo "::error title=dast-scheduled::the combined report has ${BLOCKING:-no} blocking findings"; exit 1
           fi

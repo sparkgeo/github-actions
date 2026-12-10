@@ -32,8 +32,12 @@ on:
         description: 'docs/gate-policy.md level that fails the run: critical|high|medium|low|none'
         default: 'high'
         type: string
+      staging-pattern:
+        description: 'Regular expression; the target host must match it, or the scan is refused (an allowlist: extend it with your staging hosts)'
+        default: '(^|[.-])(staging|stage|stg|dev|test|qa|uat|preview|sandbox)([.-]|$)|^localhost$|^127\.'
+        type: string
       production-pattern:
-        description: 'Regular expression; a target host that matches it is refused'
+        description: 'Regular expression; a target host that matches it is refused, even when staging-pattern matches'
         default: '(^|[.-])(prod|production|live)([.-]|$)|^www\.'
         type: string
       rules-file:
@@ -51,6 +55,14 @@ on:
       open-issues:
         description: 'Open or update a tracking issue on High and Critical findings (private repositories only)'
         default: true
+        type: boolean
+      report-name:
+        description: 'Prefix of the artefact names; set a distinct one per call when a run scans more than one target'
+        default: 'dast'
+        type: string
+      allow-public-repo:
+        description: 'Run in a public repository, where the job summary, annotations and artefacts (the findings) are readable by anyone; leave false and scan from a private repository instead'
+        default: false
         type: boolean
       retention-days:
         description: 'Days the reports are kept as artefacts (audit evidence). In a public repository anyone can download them'
@@ -92,6 +104,8 @@ jobs:
     name: Production guard
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 5
+    outputs:
+      private: ${{ steps.visibility.outputs.private }}
     steps:
       - name: Checkout dast-report composite
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -106,12 +120,40 @@ jobs:
         env:
           TARGET: ${{ inputs.target-url }}
           SPEC: ${{ inputs.spec-url }}
+          ALLOW: ${{ inputs.staging-pattern }}
           PATTERN: ${{ inputs.production-pattern }}
         run: |
-          python3 -I .sparkgeo-github-actions/.github/actions/dast-report/guard.py --target "${TARGET}" --pattern "${PATTERN}"
+          guard=.sparkgeo-github-actions/.github/actions/dast-report/guard.py
+          python3 -I "${guard}" --target "${TARGET}" --allow "${ALLOW}" --pattern "${PATTERN}" --origin-only
           case "${SPEC}" in
-            http://*|https://*) python3 -I .sparkgeo-github-actions/.github/actions/dast-report/guard.py --target "${SPEC}" --pattern "${PATTERN}" ;;
+            http://*|https://*) python3 -I "${guard}" --target "${SPEC}" --allow "${ALLOW}" --pattern "${PATTERN}" ;;
           esac
+
+      - name: Check the scan bound against the job timeout
+        env:
+          MAX_MINUTES: ${{ inputs.max-scan-minutes }}
+          TIMEOUT: ${{ inputs.timeout-minutes }}
+        run: |
+          # The spider runs up to 5 minutes before the active scan; leave 5 more for reports.
+          if [ "${MAX_MINUTES}" -lt 1 ] || [ $((MAX_MINUTES + 10)) -gt "${TIMEOUT}" ]; then
+            echo "::error title=dast-scheduled::max-scan-minutes (${MAX_MINUTES}) must be at least 1 and 10 below timeout-minutes (${TIMEOUT}), or the job is killed before ZAP writes its report"
+            exit 1
+          fi
+
+      # Findings land in the job summary, annotations and artefacts, which a public repository shows to anyone;
+      # issues and SARIF are refused there even with allow-public-repo (docs/findings-labels.md).
+      - id: visibility
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ALLOW_PUBLIC: ${{ inputs.allow-public-repo }}
+        run: |
+          private="$(gh api "repos/${REPO}" --jq .private)"
+          echo "private=${private}" >> "${GITHUB_OUTPUT}"
+          if [ "${private}" != "true" ] && [ "${ALLOW_PUBLIC}" != "true" ]; then
+            echo "::error title=dast-scheduled::${REPO} is public: its job summaries, annotations and artefacts are readable by anyone and would publish the findings. Scan from a private repository, or set allow-public-repo: true to accept that."
+            exit 1
+          fi
 
   zap-full:
     name: ZAP full scan
@@ -151,7 +193,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: dast-zap-full
+          name: ${{ inputs.report-name }}-zap-full
           path: ${{ runner.temp }}/zap-full/
           retention-days: ${{ inputs.retention-days }}
           if-no-files-found: ignore
@@ -197,7 +239,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: dast-zap-api
+          name: ${{ inputs.report-name }}-zap-api
           path: ${{ runner.temp }}/zap-api/
           retention-days: ${{ inputs.retention-days }}
           if-no-files-found: ignore
@@ -226,12 +268,13 @@ jobs:
           templates: ${{ inputs.nuclei-templates }}
           headers: ${{ secrets.AUTH_HEADER }}
           fail-on-severity: none
+          sarif-upload: ${{ needs.guard.outputs.private == 'true' }}
 
       - name: Keep the results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: dast-nuclei
+          name: ${{ inputs.report-name }}-nuclei
           path: ${{ runner.temp }}/nuclei-out/
           retention-days: ${{ inputs.retention-days }}
           if-no-files-found: ignore
@@ -239,7 +282,7 @@ jobs:
   report:
     name: Report and track
     needs: [guard, zap-full, zap-api, nuclei]
-    if: always() && needs.guard.result == 'success'
+    if: ${{ !cancelled() && needs.guard.result == 'success' }}
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 10
     outputs:
@@ -262,11 +305,29 @@ jobs:
             .github/actions/zap-baseline
           persist-credentials: false
 
-      - name: Download the scan results
+      # Each by name into its own folder; a scan that uploaded nothing leaves its folder empty, and the report
+      # then names that scan. (A pattern download flattens the folder when only one artefact matches.)
+      - name: Download the ZAP full scan results
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        continue-on-error: true
         with:
-          pattern: dast-*
-          path: ${{ runner.temp }}/dast
+          name: ${{ inputs.report-name }}-zap-full
+          path: ${{ runner.temp }}/dast/${{ inputs.report-name }}-zap-full
+
+      - name: Download the ZAP API scan results
+        if: inputs.spec-url != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        continue-on-error: true
+        with:
+          name: ${{ inputs.report-name }}-zap-api
+          path: ${{ runner.temp }}/dast/${{ inputs.report-name }}-zap-api
+
+      - name: Download the nuclei results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        continue-on-error: true
+        with:
+          name: ${{ inputs.report-name }}-nuclei
+          path: ${{ runner.temp }}/dast/${{ inputs.report-name }}-nuclei
 
       # The API report is expected only when its job ran; any expected file that is missing fails the report.
       - id: report
@@ -274,18 +335,18 @@ jobs:
         with:
           target-url: ${{ inputs.target-url }}
           zap-reports: |
-            ${{ runner.temp }}/dast/dast-zap-full/zap.json
-            ${{ inputs.spec-url != '' && format('{0}/dast/dast-zap-api/zap.json', runner.temp) || '' }}
-          nuclei-results: ${{ runner.temp }}/dast/dast-nuclei/nuclei.json
+            ${{ runner.temp }}/dast/${{ inputs.report-name }}-zap-full/zap.json
+            ${{ inputs.spec-url != '' && format('{0}/dast/{1}-zap-api/zap.json', runner.temp, inputs.report-name) || '' }}
+          nuclei-results: ${{ runner.temp }}/dast/${{ inputs.report-name }}-nuclei/nuclei.json
           rules-file: ${{ inputs.rules-file }}
           fail-on-severity: ${{ inputs.fail-on-severity }}
           open-issues: ${{ inputs.open-issues }}
 
       - name: Keep the combined findings
-        if: always()
+        if: always() && steps.report.outputs.findings != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: dast-findings
+          name: ${{ inputs.report-name }}-findings
           path: ${{ steps.report.outputs.findings }}
           retention-days: ${{ inputs.retention-days }}
           if-no-files-found: ignore

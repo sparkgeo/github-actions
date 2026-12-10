@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Stand-in for the gh CLI in tests/dast-scheduled/run.sh: open issues live in
 # ${FAKE_GH_STATE} (a JSON list of {number, title, body}); each write is
-# logged to ${FAKE_GH_LOG}.
+# logged to ${FAKE_GH_LOG}. The repository is private unless FAKE_GH_PRIVATE says otherwise.
 set -euo pipefail
 arg() { local want="$1"; shift; while [ $# -gt 0 ]; do [ "$1" = "${want}" ] && { echo "$2"; return; }; shift; done; }
+[ "$1" = "api" ] && { echo "${FAKE_GH_PRIVATE:-true}"; exit 0; }
 case "$1 $2" in
   "label create") echo "label $3" >> "${FAKE_GH_LOG}" ;;
   "issue list") jq -r "$(arg --jq "$@")" "${FAKE_GH_STATE}" ;;

@@ -70,7 +70,7 @@ runs:
         [ -z "${NUCLEI}" ] || args+=(--nuclei "${NUCLEI}")
         status=0
         python3 -I "${GITHUB_ACTION_PATH}/report.py" "${args[@]}" >> "${GITHUB_OUTPUT}" || status=$?
-        # 1 is "findings block"; anything else (unreadable results, bad input) fails here, before the issue step.
+        # 1 is "findings block"; 2 (unreadable results, bad input) fails here, before the issue step.
         [ "${status}" -le 1 ] || exit "${status}"
         echo "findings=${OUT}" >> "${GITHUB_OUTPUT}"
         echo "status=${status}" >> "${GITHUB_OUTPUT}"
@@ -79,18 +79,13 @@ runs:
       if: inputs.open-issues == 'true'
       shell: bash
       env:
-        PRIVATE: ${{ github.event.repository.private }}
         GH_TOKEN: ${{ inputs.github-token }}
         REPO: ${{ github.repository }}
         TARGET: ${{ inputs.target-url }}
         FINDINGS: ${{ steps.report.outputs.findings }}
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      run: |
-        if [ "${PRIVATE}" != "true" ]; then
-          echo "::warning title=dast-scheduled::not opening a tracking issue: ${REPO} is not private, and the issue would publish the findings; see the job summary"
-          exit 0
-        fi
-        bash "${GITHUB_ACTION_PATH}/issue.sh"
+      # issue.sh refuses unless the repository is private.
+      run: bash "${GITHUB_ACTION_PATH}/issue.sh"
 
     - name: Gate
       if: steps.report.outputs.status != '0'
