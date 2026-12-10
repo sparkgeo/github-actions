@@ -6,16 +6,27 @@
 # every *.template.json (stages' nested assemblies included) to
 # <plans-dir>/<stack>/plan.json, the layout mkconfig.sh reads, and appends
 # each stack name to <stacks-file>. Infracost detects a CloudFormation
-# template by its content, so the file name does not matter.
+# template by its content, so the file name does not matter. Every template
+# in the assembly is copied: stack names in <synth-args> do not narrow it.
+# The install block mirrors .github/actions/cdk-nag/action.yml; change both.
 set -euo pipefail
 CHECKOUT="$1"; WORKDIR="$2"; RUNTIME="$3"; CDK_VERSION="$4"; SYNTH_ARGS="$5"; PLANS="$6"; STACKS="$7"
 
 APP="${CHECKOUT}/${WORKDIR}"
 [ -f "${APP}/cdk.json" ] || { echo "::error title=infracost::no cdk.json in ${APP}"; exit 1; }
 OUT="$(mktemp -d)"
+trap 'rm -rf "${OUT}" "${OUT}.log" "${OUT}.venv"' EXIT
 cd "${APP}"
 case "${RUNTIME}" in
-  node) if [ -f package-lock.json ]; then npm ci --no-audit --no-fund > /dev/null; else npm install --no-audit --no-fund > /dev/null; fi ;;
+  node)
+    if [ -f package-lock.json ]; then npm ci --no-audit --no-fund > /dev/null
+    else
+      # shortcut: only npm's lockfile is installed from; add yarn/pnpm support when a consumer needs it.
+      if [ -f yarn.lock ] || [ -f pnpm-lock.yaml ]; then
+        echo "::warning title=infracost::${APP} has a yarn or pnpm lockfile but no package-lock.json; npm install ignores it, so base and head can resolve different versions"
+      fi
+      npm install --no-audit --no-fund > /dev/null
+    fi ;;
   python)
     python3 -m venv "${OUT}.venv"
     "${OUT}.venv/bin/pip" install -q --disable-pip-version-check -r requirements.txt
@@ -35,10 +46,13 @@ while IFS= read -r template; do
   name="$(dirname "${rel}" | sed 's#^\.$##; s#^assembly-##; s#/assembly-#-#g; s#/#-#g')"
   stack="$(basename "${template}" .template.json)"
   stack="${name:+${name}-}${stack}"
+  if [ -e "${PLANS}/${stack}" ]; then
+    echo "::error title=infracost::two templates flatten to the stack name ${stack} under ${APP}; rename a stage or stack"
+    exit 1
+  fi
   mkdir -p "${PLANS}/${stack}"
   cp "${template}" "${PLANS}/${stack}/plan.json"
   echo "${stack}" >> "${STACKS}"
   count=$((count + 1))
 done < <(find "${OUT}" -name '*.template.json' | sort)
-find "${OUT}" -type f -delete
 echo "synthesised ${count} stack template(s) from ${APP}"

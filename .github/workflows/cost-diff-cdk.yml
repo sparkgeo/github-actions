@@ -26,7 +26,7 @@ on:
         default: 'node'
         type: string
       synth-args:
-        description: 'Arguments to cdk synth (e.g. --all, or stack names; add -c flags to skip asset builds)'
+        description: 'Arguments to cdk synth (e.g. --all, or -c flags to skip asset builds). Every stack in the synthesised assembly is priced: stack names here do not narrow it'
         default: '--all'
         type: string
       role-arn:
@@ -92,8 +92,11 @@ on:
 # comment) and `id-token: write` only when role-arn is set. See README.
 #
 # Trust model: `npm ci` (or pip) and `cdk synth` run the PR's code in this
-# job, so it can reach every later step. Treat INFRACOST_API_KEY and the
-# comment token as visible to PR authors, and keep role-arn read-only.
+# job, so it can reach every later step, including the cost gate and its
+# scripts: the gate is a review aid, not a control against a hostile PR
+# author. Treat INFRACOST_API_KEY and the comment token as visible to PR
+# authors, and keep role-arn read-only with the data-plane denies in
+# docs/oidc-trust-policies.md (DenyDataPlaneReads), as for the OpenTofu diff.
 jobs:
   cost:
     name: Infracost (CDK)
@@ -101,14 +104,17 @@ jobs:
     timeout-minutes: ${{ inputs.timeout-minutes }}
     # A newer push supersedes the running estimate for the same call.
     concurrency:
-      group: ${{ github.workflow }}-${{ inputs.artifact-name }}-${{ github.event.pull_request.number || github.ref }}
+      group: ${{ github.workflow }}-${{ inputs.artifact-name }}-${{ inputs.working-directory }}-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: true
     outputs:
       monthly-diff: ${{ steps.diff.outputs.monthly-diff }}
       gate: ${{ steps.diff.outputs.gate }}
     steps:
       # Fork and Dependabot PRs get no secrets and no OIDC token, so they skip
-      # with a notice instead of failing at the API key or the role.
+      # with a notice instead of failing at the API key or the role. Every bot
+      # PR (Renovate included) skips too: its effective author is the upstream
+      # maintainer of a bumped package, whose install scripts would run here
+      # with the API key and the role.
       - name: Check the event
         id: event
         env:
@@ -116,14 +122,15 @@ jobs:
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           REPO: ${{ github.repository }}
           ACTOR: ${{ github.actor }}
+          AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
         run: |
           set -euo pipefail
           if [ "${EVENT}" != pull_request ]; then
             echo "::error title=infracost::cost-diff-cdk.yml runs on pull_request events only (got ${EVENT})"
             exit 1
           fi
-          if [ "${HEAD_REPO}" != "${REPO}" ] || [ "${ACTOR}" = "dependabot[bot]" ]; then
-            echo "::notice title=infracost::no secrets or OIDC token for this pull request (fork or Dependabot); skipped"
+          if [ "${HEAD_REPO}" != "${REPO}" ] || [ "${ACTOR}" = "dependabot[bot]" ] || [ "${AUTHOR_TYPE}" = "Bot" ]; then
+            echo "::notice title=infracost::fork, Dependabot or other bot pull request (no secrets, or untrusted dependency code); skipped"
             echo "run=false" >> "${GITHUB_OUTPUT}"
           else
             echo "run=true" >> "${GITHUB_OUTPUT}"
@@ -176,40 +183,37 @@ jobs:
           RUNTIME: ${{ inputs.runtime }}
           CDK_VERSION: ${{ inputs.cdk-version }}
           SYNTH_ARGS: ${{ inputs.synth-args }}
+          USAGE: ${{ inputs.usage-file }}
           PLANS: ${{ runner.temp }}/plans
           STACKS: ${{ runner.temp }}/stacks.txt
           BASE_DIR: ${{ runner.temp }}/cost-base
         run: |
           set -euo pipefail
-          SYNTH=.sparkgeo-github-actions/.github/actions/infracost/synth.sh
-          : > "${STACKS}.all"
-          bash "${SYNTH}" "${GITHUB_WORKSPACE}" "${WORKDIR}" "${RUNTIME}" "${CDK_VERSION}" "${SYNTH_ARGS}" "${PLANS}/head" "${STACKS}.all"
-          if [ -f "${BASE_DIR}/${WORKDIR}/cdk.json" ]; then
-            bash "${SYNTH}" "${BASE_DIR}" "${WORKDIR}" "${RUNTIME}" "${CDK_VERSION}" "${SYNTH_ARGS}" "${PLANS}/base" "${STACKS}.all"
-            echo "base=true" >> "${GITHUB_OUTPUT}"
-          else
-            echo "::notice title=infracost::no CDK app at ${WORKDIR} on the base ref; pricing the head alone, without a gate"
-            echo "base=false" >> "${GITHUB_OUTPUT}"
-          fi
-          # A stack added or removed on one side is skipped there by mkconfig.sh.
-          sort -u "${STACKS}.all" > "${STACKS}"
+          bash .sparkgeo-github-actions/.github/actions/infracost/synth-pair.sh \
+            "${GITHUB_WORKSPACE}" "${BASE_DIR}" "${WORKDIR}" "${RUNTIME}" "${CDK_VERSION}" "${SYNTH_ARGS}" \
+            "${PLANS}" "${STACKS}" "${USAGE}" | tee -a "${GITHUB_OUTPUT}"
           echo "stacks=${STACKS}" >> "${GITHUB_OUTPUT}"
-          echo "stacks:"; cat "${STACKS}"
+
+      # Pricing needs no AWS access: clear the lookup session for the steps below.
+      - name: Drop the lookup role credentials
+        if: always() && steps.event.outputs.run == 'true' && inputs.role-arn != ''
+        run: |
+          for v in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN; do echo "${v}=" >> "${GITHUB_ENV}"; done
 
       - name: Breakdown on the base ref
-        if: steps.synth.outputs.base == 'true'
+        if: steps.synth.outputs.head == 'true' && steps.synth.outputs.base == 'true'
         uses: ./.sparkgeo-github-actions/.github/actions/infracost
         with:
           mode: breakdown
           api-key: ${{ secrets.INFRACOST_API_KEY }}
           stacks-file: ${{ steps.synth.outputs.stacks }}
           plans-dir: ${{ runner.temp }}/plans/base
-          usage-file: ${{ runner.temp }}/cost-base/${{ inputs.usage-file }}
+          usage-file: ${{ steps.synth.outputs.base-usage }}
           out-file: ${{ runner.temp }}/infracost-base.json
 
       - name: Diff on the head ref
         id: diff
-        if: steps.synth.outputs.base == 'true'
+        if: steps.synth.outputs.head == 'true'
         uses: ./.sparkgeo-github-actions/.github/actions/infracost
         with:
           mode: diff
@@ -217,21 +221,11 @@ jobs:
           stacks-file: ${{ steps.synth.outputs.stacks }}
           plans-dir: ${{ runner.temp }}/plans/head
           usage-file: ${{ inputs.usage-file }}
-          compare-to: ${{ runner.temp }}/infracost-base.json
+          # A new app (no base) is diffed against nothing: every resource is added, and the gate applies.
+          compare-to: ${{ steps.synth.outputs.base == 'true' && format('{0}/infracost-base.json', runner.temp) || '' }}
           out-file: ${{ runner.temp }}/infracost-${{ inputs.artifact-name }}.json
           max-monthly-increase: ${{ inputs.max-monthly-increase }}
           max-percent-increase: ${{ inputs.max-percent-increase }}
-
-      - name: Breakdown of a new app (no base)
-        if: steps.synth.outputs.base == 'false'
-        uses: ./.sparkgeo-github-actions/.github/actions/infracost
-        with:
-          mode: breakdown
-          api-key: ${{ secrets.INFRACOST_API_KEY }}
-          stacks-file: ${{ steps.synth.outputs.stacks }}
-          plans-dir: ${{ runner.temp }}/plans/head
-          usage-file: ${{ inputs.usage-file }}
-          out-file: ${{ runner.temp }}/infracost-${{ inputs.artifact-name }}.json
 
       - name: Not-estimated resources in the job summary
         if: ${{ !cancelled() && steps.event.outputs.run == 'true' }}
@@ -244,12 +238,13 @@ jobs:
 
       # A failed comment does not fail the cost gate.
       - name: Update the PR comment
-        if: ${{ !cancelled() && steps.synth.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.event.outputs.run == 'true' }}
         continue-on-error: true
         uses: ./.sparkgeo-github-actions/.github/actions/infracost
         with:
           mode: comment
           marker: ${{ inputs.artifact-name }}
+          note: ${{ steps.synth.outputs.note }}
           out-file: ${{ runner.temp }}/infracost-${{ inputs.artifact-name }}.json
           pull-request: ${{ github.event.pull_request.number }}
 
@@ -262,7 +257,7 @@ jobs:
           echo "templates removed"
 
       - name: Upload Infracost JSON
-        if: ${{ !cancelled() && steps.synth.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.synth.outputs.head == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ${{ inputs.artifact-name }}

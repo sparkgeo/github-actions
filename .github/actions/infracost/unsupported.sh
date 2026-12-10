@@ -3,6 +3,8 @@
 # Usage: unsupported.sh <infracost.json>  (breakdown or diff output)
 # CloudFormation coverage in Infracost is narrower than Terraform's, so the
 # CDK cost diff lists what it could not price instead of implying a full total.
+# The PR comment (--show-skipped) lists skipped resources per project; this
+# totals the types across every stack for the job summary.
 set -euo pipefail
 echo "### Resources Infracost did not estimate"
 echo
