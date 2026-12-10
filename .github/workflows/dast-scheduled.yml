@@ -1,0 +1,361 @@
+name: DAST Scheduled
+
+# Reusable weekly active DAST of a staging environment (SecOps plan Step 5
+# Advanced; issue #68): ZAP full scan (spider plus active rules), ZAP API scan
+# when spec-url is set, and nuclei, so new ZAP rules and nuclei templates and
+# drift in a deployed service are caught without a new commit. A guard job
+# refuses any target whose host matches production-pattern before a single
+# request is sent. The report job combines the results on the
+# docs/gate-policy.md scale, fails at or above fail-on-severity, and opens or
+# updates one tracking issue per target for High and Critical findings
+# (private repositories only). Every report is kept as an artefact for
+# retention-days as audit evidence. Consuming repos call it from
+# `on: schedule` (e.g. '0 3 * * 1').
+#
+# Deliberately does NOT use step-security/harden-runner: this workflow runs in
+# the caller's context and may be consumed by private repos where third-party
+# CI telemetry is not acceptable. The hosts it reaches: ghcr.io (ZAP image),
+# github.com (nuclei and templates), target-url and spec-url.
+
+on:
+  workflow_call:
+    inputs:
+      target-url:
+        description: 'Staging URL to scan (never production)'
+        required: true
+        type: string
+      spec-url:
+        description: 'Optional OpenAPI definition (URL or repo path); adds a ZAP API scan'
+        default: ''
+        type: string
+      fail-on-severity:
+        description: 'docs/gate-policy.md level that fails the run: critical|high|medium|low|none'
+        default: 'high'
+        type: string
+      staging-pattern:
+        description: 'Regular expression; the target host must match it, or the scan is refused (an allowlist: extend it with your staging hosts)'
+        default: '(^|[.-])(staging|stage|stg|dev|test|qa|uat|preview|sandbox)([.-]|$)|^localhost$|^127\.'
+        type: string
+      production-pattern:
+        description: 'Regular expression; a target host that matches it is refused, even when staging-pattern matches'
+        default: '(^|[.-])(prod|production|live)([.-]|$)|^www\.'
+        type: string
+      rules-file:
+        description: 'Optional ZAP rules TSV in the consuming repo'
+        default: ''
+        type: string
+      nuclei-templates:
+        description: 'nuclei template directories (see dast-nuclei.yml)'
+        default: 'cves,misconfiguration,exposures'
+        type: string
+      max-scan-minutes:
+        description: 'Minutes after which each ZAP active scan stops and reports what it found; keep it below timeout-minutes'
+        default: 40
+        type: number
+      open-issues:
+        description: 'Open or update a tracking issue on High and Critical findings (private repositories only)'
+        default: true
+        type: boolean
+      report-name:
+        description: 'Prefix of the artefact names; set a distinct one per call when a run scans more than one target'
+        default: 'dast'
+        type: string
+      allow-public-repo:
+        description: 'Run in a public repository, where the job summary, annotations and artefacts (the findings) are readable by anyone; leave false and scan from a private repository instead'
+        default: false
+        type: boolean
+      retention-days:
+        description: 'Days the reports are kept as artefacts (audit evidence). In a public repository anyone can download them'
+        default: 90
+        type: number
+      runs-on:
+        description: 'Runner label; use ubuntu-latest in a repo without the Blacksmith app'
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      timeout-minutes:
+        description: 'Timeout of each scan job'
+        default: 60
+        type: number
+      actions-ref:
+        description: >-
+          Ref or commit SHA of sparkgeo/github-actions to load the composites
+          from. Pin this to the SAME SHA you pinned dast-scheduled.yml to, so
+          the whole workflow is immutable.
+        default: 'main'
+        type: string
+    secrets:
+      AUTH_HEADER:
+        description: 'Optional "Header-Name: value" for the ZAP API scan and nuclei'
+        required: false
+    outputs:
+      blocking-count:
+        description: 'Findings at or above fail-on-severity'
+        value: ${{ jobs.report.outputs.blocking-count }}
+
+# No permissions block: a reusable workflow inherits the caller job's granted
+# permissions. The caller grants `contents: read`, `issues: write` (drop it
+# with open-issues: false) and `security-events: write` (nuclei SARIF).
+#
+# Each scan of the same target from the same caller workflow and ref queues
+# behind a running one rather than cancelling it: a cancelled active scan can
+# leave half-written test data behind.
+jobs:
+  guard:
+    name: Production guard
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
+    outputs:
+      private: ${{ steps.visibility.outputs.private }}
+    steps:
+      - name: Checkout dast-report composite
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: .github/actions/dast-report
+          persist-credentials: false
+
+      - name: Refuse production targets
+        env:
+          TARGET: ${{ inputs.target-url }}
+          SPEC: ${{ inputs.spec-url }}
+          ALLOW: ${{ inputs.staging-pattern }}
+          PATTERN: ${{ inputs.production-pattern }}
+        run: |
+          guard=.sparkgeo-github-actions/.github/actions/dast-report/guard.py
+          python3 -I "${guard}" --target "${TARGET}" --allow "${ALLOW}" --pattern "${PATTERN}" --origin-only
+          case "${SPEC}" in
+            http://*|https://*) python3 -I "${guard}" --target "${SPEC}" --allow "${ALLOW}" --pattern "${PATTERN}" ;;
+          esac
+
+      - name: Check the scan bound against the job timeout
+        env:
+          MAX_MINUTES: ${{ inputs.max-scan-minutes }}
+          TIMEOUT: ${{ inputs.timeout-minutes }}
+        run: |
+          # The spider runs up to 5 minutes before the active scan; leave 5 more for reports.
+          if [ "${MAX_MINUTES}" -lt 1 ] || [ $((MAX_MINUTES + 10)) -gt "${TIMEOUT}" ]; then
+            echo "::error title=dast-scheduled::max-scan-minutes (${MAX_MINUTES}) must be at least 1 and 10 below timeout-minutes (${TIMEOUT}), or the job is killed before ZAP writes its report"
+            exit 1
+          fi
+
+      # Findings land in the job summary, annotations and artefacts, which a public repository shows to anyone;
+      # issues and SARIF are refused there even with allow-public-repo (docs/findings-labels.md).
+      - id: visibility
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ALLOW_PUBLIC: ${{ inputs.allow-public-repo }}
+        run: |
+          private="$(gh api "repos/${REPO}" --jq .private)"
+          echo "private=${private}" >> "${GITHUB_OUTPUT}"
+          if [ "${private}" != "true" ] && [ "${ALLOW_PUBLIC}" != "true" ]; then
+            echo "::error title=dast-scheduled::${REPO} is public: its job summaries, annotations and artefacts are readable by anyone and would publish the findings. Scan from a private repository, or set allow-public-repo: true to accept that."
+            exit 1
+          fi
+
+  zap-full:
+    name: ZAP full scan
+    needs: guard
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    concurrency:
+      group: dast-scheduled-zap-full-${{ github.repository }}-${{ github.workflow }}-${{ github.ref }}-${{ inputs.target-url }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout repository under test (rules file)
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+          dissociate: true  # the composite checkout below shares the Blacksmith git mirror
+
+      - name: Checkout zap-baseline composite
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: .github/actions/zap-baseline
+          persist-credentials: false
+
+      - uses: ./.sparkgeo-github-actions/.github/actions/zap-baseline
+        with:
+          target-url: ${{ inputs.target-url }}
+          scan: full
+          spider-minutes: 5
+          max-scan-minutes: ${{ inputs.max-scan-minutes }}
+          rules-file: ${{ inputs.rules-file }}
+          fail-on-severity: none
+          report-dir: ${{ runner.temp }}/zap-full
+
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ${{ inputs.report-name }}-zap-full
+          path: ${{ runner.temp }}/zap-full/
+          retention-days: ${{ inputs.retention-days }}
+          if-no-files-found: ignore
+
+  zap-api:
+    name: ZAP API scan
+    needs: guard
+    if: inputs.spec-url != ''
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    concurrency:
+      group: dast-scheduled-zap-api-${{ github.repository }}-${{ github.workflow }}-${{ github.ref }}-${{ inputs.target-url }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout repository under test (definition and rules file)
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+          dissociate: true  # the composite checkout below shares the Blacksmith git mirror
+
+      - name: Checkout zap-api composite
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: |
+            .github/actions/zap-api
+            .github/actions/zap-baseline
+          persist-credentials: false
+
+      - uses: ./.sparkgeo-github-actions/.github/actions/zap-api
+        with:
+          target-url: ${{ inputs.target-url }}
+          spec-url: ${{ inputs.spec-url }}
+          rules-file: ${{ inputs.rules-file }}
+          auth-header: ${{ secrets.AUTH_HEADER }}
+          max-scan-minutes: ${{ inputs.max-scan-minutes }}
+          fail-on-severity: none
+          report-dir: ${{ runner.temp }}/zap-api
+
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ${{ inputs.report-name }}-zap-api
+          path: ${{ runner.temp }}/zap-api/
+          retention-days: ${{ inputs.retention-days }}
+          if-no-files-found: ignore
+
+  nuclei:
+    name: Nuclei
+    needs: guard
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    concurrency:
+      group: dast-scheduled-nuclei-${{ github.repository }}-${{ github.workflow }}-${{ github.ref }}-${{ inputs.target-url }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout nuclei composite
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: .github/actions/nuclei
+          persist-credentials: false
+
+      - uses: ./.sparkgeo-github-actions/.github/actions/nuclei
+        with:
+          target-url: ${{ inputs.target-url }}
+          templates: ${{ inputs.nuclei-templates }}
+          headers: ${{ secrets.AUTH_HEADER }}
+          fail-on-severity: none
+          sarif-upload: ${{ needs.guard.outputs.private == 'true' }}
+
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ${{ inputs.report-name }}-nuclei
+          path: ${{ runner.temp }}/nuclei-out/
+          retention-days: ${{ inputs.retention-days }}
+          if-no-files-found: ignore
+
+  report:
+    name: Report and track
+    needs: [guard, zap-full, zap-api, nuclei]
+    if: ${{ !cancelled() && needs.guard.result == 'success' }}
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 10
+    outputs:
+      blocking-count: ${{ steps.report.outputs.blocking-count }}
+    steps:
+      - name: Checkout repository under test (rules file)
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+          dissociate: true  # the composite checkout below shares the Blacksmith git mirror
+
+      - name: Checkout dast-report composite
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: |
+            .github/actions/dast-report
+            .github/actions/zap-baseline
+          persist-credentials: false
+
+      # Each by name into its own folder; a scan that uploaded nothing leaves its folder empty, and the report
+      # then names that scan. (A pattern download flattens the folder when only one artefact matches.)
+      - name: Download the ZAP full scan results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        continue-on-error: true
+        with:
+          name: ${{ inputs.report-name }}-zap-full
+          path: ${{ runner.temp }}/dast/${{ inputs.report-name }}-zap-full
+
+      - name: Download the ZAP API scan results
+        if: inputs.spec-url != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        continue-on-error: true
+        with:
+          name: ${{ inputs.report-name }}-zap-api
+          path: ${{ runner.temp }}/dast/${{ inputs.report-name }}-zap-api
+
+      - name: Download the nuclei results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        continue-on-error: true
+        with:
+          name: ${{ inputs.report-name }}-nuclei
+          path: ${{ runner.temp }}/dast/${{ inputs.report-name }}-nuclei
+
+      # The API report is expected only when its job ran; any expected file that is missing fails the report.
+      - id: report
+        uses: ./.sparkgeo-github-actions/.github/actions/dast-report
+        with:
+          target-url: ${{ inputs.target-url }}
+          zap-reports: |
+            ${{ runner.temp }}/dast/${{ inputs.report-name }}-zap-full/zap.json
+            ${{ inputs.spec-url != '' && format('{0}/dast/{1}-zap-api/zap.json', runner.temp, inputs.report-name) || '' }}
+          nuclei-results: ${{ runner.temp }}/dast/${{ inputs.report-name }}-nuclei/nuclei.json
+          rules-file: ${{ inputs.rules-file }}
+          fail-on-severity: ${{ inputs.fail-on-severity }}
+          open-issues: ${{ inputs.open-issues }}
+
+      - name: Keep the combined findings
+        if: always() && steps.report.outputs.findings != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ${{ inputs.report-name }}-findings
+          path: ${{ steps.report.outputs.findings }}
+          retention-days: ${{ inputs.retention-days }}
+          if-no-files-found: ignore
+
+      - name: Outcome
+        if: ${{ always() }}
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          if ! [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning title=dast-scheduled::actions-ref ${ACTIONS_REF} is not a commit SHA, so the scan code can change under this pin; set it to the SHA dast-scheduled.yml is pinned to"
+          fi
