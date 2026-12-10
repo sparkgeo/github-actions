@@ -29,6 +29,7 @@ jobs:
       pull-requests: write
     uses: sparkgeo/github-actions/.github/workflows/pii-scan.yml@<SHA>
     with:
+      actions-ref: <SHA>   # same SHA as above
       entities: CREDIT_CARD,US_SSN,CA_SIN,IBAN_CODE,PHONE_NUMBER,EMAIL_ADDRESS,IP_ADDRESS,PERSON
       block-entities: CREDIT_CARD,US_SSN,CA_SIN,IBAN_CODE,PHONE_NUMBER,EMAIL_ADDRESS
       score-threshold: 0.85

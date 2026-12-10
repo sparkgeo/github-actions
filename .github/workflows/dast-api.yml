@@ -66,7 +66,7 @@ on:
           Ref or commit SHA of sparkgeo/github-actions to load the zap-api
           composite from. Pin this to the SAME SHA you pinned dast-api.yml to,
           so the whole workflow is immutable.
-        default: 'main'
+        required: true
         type: string
     secrets:
       AUTH_HEADER:

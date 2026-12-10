@@ -57,9 +57,9 @@ on:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the guarddog
           composite (and its GuardDog lock) from. Pin this to the SAME SHA you
-          pinned malicious-package-check.yml to. The default floats (#282), so
-          the job warns when this is not a commit SHA.
-        default: 'main'
+          pinned malicious-package-check.yml to. Required (#282); the job warns
+          when this is not a commit SHA.
+        required: true
         type: string
     outputs:
       blocking-count:

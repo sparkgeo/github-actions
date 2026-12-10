@@ -51,11 +51,10 @@ on:
         type: number
       actions-ref:
         description: >-
-          Ref or commit SHA of sparkgeo/github-actions to load the composite
-          and the schema from. Pin this to the SAME SHA you pinned
-          ropa-check.yml to. The default floats (#282), so the job warns when
-          this is not a commit SHA.
-        default: 'main'
+          Ref or commit SHA of sparkgeo/github-actions to load the composite and
+          the schema from. Pin this to the SAME SHA you pinned ropa-check.yml
+          to. Required (#282); the job warns when this is not a commit SHA.
+        required: true
         type: string
     outputs:
       activity-count:

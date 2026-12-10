@@ -50,7 +50,7 @@ on:
           Ref or commit SHA of sparkgeo/github-actions to load the composites
           from. Pin this to the SAME SHA you pinned ioc-check.yml to, so the
           whole workflow is immutable.
-        default: 'main'
+        required: true
         type: string
       runs-on:
         description: >-
@@ -93,7 +93,7 @@ jobs:
 
       # Load the composite actions at the caller-pinned ref into a fixed path,
       # then invoke them locally. The reference is immutable only when the
-      # caller passes actions-ref as a SHA; the default 'main' floats (#282).
+      # caller passes actions-ref as a SHA.
       - name: Checkout sparkgeo composite actions
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:

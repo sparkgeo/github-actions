@@ -65,11 +65,11 @@ on:
         type: string
       actions-ref:
         description: >-
-          Ref or commit SHA of sparkgeo/github-actions to load the composite
-          and the recognizers from. Pin this to the SAME SHA you pinned
-          pii-scan.yml to, so the whole workflow is immutable; the default
-          main floats (#282) and the job warns when this is not a commit SHA.
-        default: 'main'
+          Ref or commit SHA of sparkgeo/github-actions to load the composite and
+          the recognizers from. Pin this to the SAME SHA you pinned pii-scan.yml
+          to, so the whole workflow is immutable. Required (#282); the job warns
+          when this is not a commit SHA.
+        required: true
         type: string
     outputs:
       finding-count:

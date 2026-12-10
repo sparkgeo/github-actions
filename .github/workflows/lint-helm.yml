@@ -41,7 +41,7 @@ on:
           Ref or commit SHA of sparkgeo/github-actions to load the kubeconform
           composite from. Pin this to the SAME SHA you pinned lint-helm.yml to,
           so the whole workflow is immutable.
-        default: 'main'
+        required: true
         type: string
 
 permissions:

@@ -58,7 +58,7 @@ on:
           Ref or commit SHA of sparkgeo/github-actions to load the node-test
           composite from. Pin this to the SAME SHA you pinned test-node.yml
           to, so the whole workflow is immutable.
-        default: 'main'
+        required: true
         type: string
     outputs:
       tests-total:

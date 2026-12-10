@@ -45,10 +45,9 @@ on:
       actions-ref:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the eol-check
-          composite from. Pin this to the SAME SHA you pinned eol-check.yml
-          to. The default floats (#282), so the job warns when this is not a
-          commit SHA.
-        default: 'main'
+          composite from. Pin this to the SAME SHA you pinned eol-check.yml to.
+          Required (#282); the job warns when this is not a commit SHA.
+        required: true
         type: string
     outputs:
       eol-count:

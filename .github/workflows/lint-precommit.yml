@@ -35,7 +35,7 @@ on:
           Ref or commit SHA of sparkgeo/github-actions to load the pre-commit
           composite from. Pin this to the SAME SHA you pinned lint-precommit.yml
           to, so the whole workflow is immutable.
-        default: 'main'
+        required: true
         type: string
 
 permissions:

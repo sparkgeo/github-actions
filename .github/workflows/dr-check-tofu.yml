@@ -47,7 +47,7 @@ on:
           Ref or commit SHA of sparkgeo/github-actions to load the checkov
           composite from. Pin this to the SAME SHA you pinned dr-check-tofu.yml
           to, so the whole workflow is immutable.
-        default: 'main'
+        required: true
         type: string
     outputs:
       failed-count:
@@ -99,7 +99,7 @@ jobs:
           # checkov silently ignores an id it does not know, so a typo in
           # strict-checks would gate nothing: accept only ids from the pack.
           for id in ${STRICT//,/ }; do
-            if ! tr , '\n' <<< "${checks},${custom}" | grep -qxF "${id}"; then
+            if ! grep -qxF "${id}" < <(tr , '\n' <<< "${checks},${custom}"); then
               echo "::error title=dr-check::strict-checks id '${id}' is not in policies/dr (checks.txt or SPK_DR_*)"
               exit 1
             fi
