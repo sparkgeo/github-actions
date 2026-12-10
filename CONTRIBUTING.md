@@ -96,7 +96,7 @@ Composites that download a release binary (gitleaks, tflint, syft, nuclei and ot
    gh api repos/<owner>/<repo>/releases/tags/v<version> --jq '.assets[] | select(.name=="<asset>") | .digest'
    ```
 
-   If they differ, or the release has no digest, do not bump: raise it in the PR.
+   If they differ, do not bump: raise it in the PR. A release with no asset digest (older releases, source archives) uses a local download instead: `sha256sum` of the asset, which must equal the checksum file's line. Never run what you downloaded.
 3. A caller that pins a version other than the default passes the matching `*-sha256` input (`version-sha256`, `syft-sha256`, `terramate_sha256`, ...) with the hash for the runner architecture its job uses. Without it the install fails.
 
 ## Adding a new action

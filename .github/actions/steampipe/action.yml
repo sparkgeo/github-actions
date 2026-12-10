@@ -50,9 +50,6 @@ runs:
         STEAMPIPE_SHA256: ${{ inputs.version-sha256 }}
       run: |
         set -euo pipefail
-        if [ -x "${RUNNER_TEMP}/steampipe" ] && "${RUNNER_TEMP}/steampipe" --version | grep -qF "v${STEAMPIPE_VERSION}"; then
-          echo "steampipe ${STEAMPIPE_VERSION} already installed"; exit 0
-        fi
         case "${RUNNER_OS}/${RUNNER_ARCH}" in
           Linux/X64) ARCH=amd64 ;;
           Linux/ARM64) ARCH=arm64 ;;
