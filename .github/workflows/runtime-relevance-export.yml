@@ -1,0 +1,141 @@
+name: Runtime Relevance Export
+
+# Reusable daily export of which CVEs sit in packages the running workloads
+# actually load (Kubescape relevancy) plus Trivy Operator findings for images
+# Kubescape has not covered, as runtime-relevance.json (issue #179). Uploaded
+# as an artifact and, by default, published on a rolling
+# `runtime-relevance-latest` release in the calling repository, which the
+# runtime-relevance composite and the #80 EPSS/KEV override read.
+#
+# Deliberately does NOT use step-security/harden-runner: this workflow runs in
+# the caller's context and may be consumed by private repos where third-party
+# CI telemetry is not acceptable. See docs/approved-actions.md.
+
+on:
+  workflow_call:
+    inputs:
+      cluster-name:
+        description: 'EKS cluster name'
+        required: true
+        type: string
+      aws-role-arn:
+        description: 'IAM role to assume via OIDC (read access to the Kubescape and Trivy Operator CRDs)'
+        required: true
+        type: string
+      aws-region:
+        description: 'Region of the cluster'
+        required: true
+        type: string
+      allow-public-repo:
+        description: >-
+          Run in a public repository, where the artifact and the release (a
+          map of unpatched CVEs in the running cluster) are readable by
+          anyone. Leave false and export from a private repository instead.
+        default: false
+        type: boolean
+      publish-release:
+        description: 'Publish the export on the runtime-relevance-latest release of the calling repository'
+        default: true
+        type: boolean
+      runs-on:
+        description: >-
+          Runner label. Default: Blacksmith x64. Use ubuntu-latest in repos
+          without the Blacksmith GitHub App (otherwise the job waits for a
+          runner until GitHub cancels it).
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      actions-ref:
+        description: >-
+          Commit SHA of sparkgeo/github-actions to load the composites from:
+          the SAME SHA you pinned this workflow to. Required, and refused
+          unless it is a 40-character SHA, because this code runs with cluster read access and a contents: write token.
+        required: true
+        type: string
+
+# Caller grants: id-token: write (OIDC), contents: write (release; read is
+# enough with publish-release: false).
+
+jobs:
+  export:
+    name: Export runtime relevance
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 20
+    concurrency:
+      group: runtime-relevance-export-${{ github.repository }}
+      cancel-in-progress: false
+    steps:
+      - name: actions-ref is a commit SHA
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          set -euo pipefail
+          [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error title=runtime-relevance::actions-ref must be a 40-character commit SHA, got '${ACTIONS_REF}'"; exit 1; }
+
+      - name: Refuse a public repository
+        if: ${{ !inputs.allow-public-repo }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ "$(gh api "repos/${GH_REPO}" --jq .private)" != "true" ]; then
+            echo "::error title=runtime-relevance::${GH_REPO} is public: the export artifact and release list every unpatched CVE in the cluster for anyone to read. Export from a private repository, or set allow-public-repo: true to accept that."
+            exit 1
+          fi
+
+      - name: Checkout composite actions
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          persist-credentials: false
+
+      - uses: ./.sparkgeo-github-actions/.github/actions/aws-oidc-auth
+        with:
+          role-arn: ${{ inputs.aws-role-arn }}
+          aws-region: ${{ inputs.aws-region }}
+
+      - name: Kubeconfig for the cluster
+        env:
+          CLUSTER: ${{ inputs.cluster-name }}
+          REGION: ${{ inputs.aws-region }}
+        run: aws eks update-kubeconfig --name "${CLUSTER}" --region "${REGION}"
+
+      - name: Collect and export
+        env:
+          OUT_DIR: ${{ runner.temp }}/runtime-collect
+          CLUSTER: ${{ inputs.cluster-name }}
+        run: |
+          set -euo pipefail
+          D=.sparkgeo-github-actions/.github/actions/runtime-relevance
+          bash "${D}/collect.sh"
+          mkdir -p "${RUNNER_TEMP}/runtime-relevance"
+          python3 -I "${D}/export.py" --input "${OUT_DIR}" --cluster "${CLUSTER}" \
+            --output "${RUNNER_TEMP}/runtime-relevance/runtime-relevance.json"
+          jq -r '"### Runtime relevance on `\(.cluster)`\n\n| Entries | Loaded | Not loaded | Unknown |\n|---|---|---|---|\n| \(.counts.entries) | \(.counts.true) | \(.counts.false) | \(.counts.unknown) |"' \
+            "${RUNNER_TEMP}/runtime-relevance/runtime-relevance.json" >> "${GITHUB_STEP_SUMMARY}"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: runtime-relevance
+          path: ${{ runner.temp }}/runtime-relevance/runtime-relevance.json
+          retention-days: 30
+
+      - name: Publish runtime-relevance-latest
+        if: inputs.publish-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          F="${RUNNER_TEMP}/runtime-relevance/runtime-relevance.json"
+          NOTES="$(jq -r '"\(.cluster), generated \(.generated_at): \(.counts)"' "${F}")"
+          # Replace the asset in place: yesterday's export stays until today's is up.
+          if gh release view runtime-relevance-latest -R "${REPO}" > /dev/null 2>&1; then
+            gh release upload runtime-relevance-latest -R "${REPO}" "${F}" --clobber
+            gh release edit runtime-relevance-latest -R "${REPO}" --notes "${NOTES}"
+          else
+            gh release create runtime-relevance-latest -R "${REPO}" --latest=false \
+              --title "Runtime relevance (latest)" --notes "${NOTES}" "${F}"
+          fi

@@ -1,0 +1,121 @@
+name: Runtime Scanners Deploy
+
+# Reusable deploy of Trivy Operator and the Kubescape operator (relevancy on)
+# to an EKS cluster (SecOps plan Step 41 Standard, issue #179). Call it on
+# push to the platform repo's default branch. Authenticates with OIDC (#27);
+# the role needs eks:DescribeCluster and a cluster access entry that may
+# install cluster-scoped resources (CRDs, ClusterRoles).
+#
+# Egress from the runner: github.com and release-assets.githubusercontent.com
+# (pinned chart .tgz files), sts and eks endpoints, and the cluster endpoint.
+#
+# Deliberately does NOT use step-security/harden-runner: this workflow runs in
+# the caller's context and may be consumed by private repos where third-party
+# CI telemetry is not acceptable. See docs/approved-actions.md.
+
+on:
+  workflow_call:
+    inputs:
+      cluster-name:
+        description: 'EKS cluster name'
+        required: true
+        type: string
+      aws-role-arn:
+        description: 'IAM role to assume via OIDC'
+        required: true
+        type: string
+      aws-region:
+        description: 'Region of the cluster'
+        required: true
+        type: string
+      namespace:
+        default: 'security-scanners'
+        type: string
+      trivy-operator-chart-version:
+        default: '0.36.0'
+        type: string
+      trivy-operator-chart-sha256:
+        default: 'bb0c44bc70e3158cc63ea49d7458ede6db5b6c932f6585a2d787eb9712fd4288'
+        type: string
+      kubescape-chart-version:
+        default: '1.40.4'
+        type: string
+      kubescape-chart-sha256:
+        default: '9c9dad697b13d085ed1c6cbb166d9ade239305aa2e8b5999840d455fc91a10ea'
+        type: string
+      exclude-namespaces:
+        description: 'Namespaces excluded from scanning, e.g. CI runners'
+        default: 'actions-runner-system'
+        type: string
+      namespace-labels:
+        description: 'Space-separated key=value labels for the scanners namespace (#114)'
+        default: 'owner=platform project=security-scanners environment=shared data-class=internal exposure=internal'
+        type: string
+      runs-on:
+        description: >-
+          Runner label. Default: Blacksmith x64. Use ubuntu-latest in repos
+          without the Blacksmith GitHub App (otherwise the job waits for a
+          runner until GitHub cancels it).
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      timeout:
+        description: 'helm --timeout per release'
+        default: '10m'
+        type: string
+      actions-ref:
+        description: >-
+          Commit SHA of sparkgeo/github-actions to load the composites from:
+          the SAME SHA you pinned this workflow to. Required, and refused
+          unless it is a 40-character SHA, because this code runs with a role that installs cluster-scoped resources.
+        required: true
+        type: string
+
+# Caller grants: id-token: write (OIDC), contents: read.
+
+jobs:
+  deploy:
+    name: Deploy runtime scanners
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 30
+    # One deploy per cluster at a time: two helm upgrades on one release collide.
+    concurrency:
+      group: runtime-scanners-deploy-${{ inputs.cluster-name }}
+      cancel-in-progress: false
+    steps:
+      - name: actions-ref is a commit SHA
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          set -euo pipefail
+          [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error title=runtime-scanners::actions-ref must be a 40-character commit SHA, got '${ACTIONS_REF}'"; exit 1; }
+
+      - name: Checkout composite actions
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          persist-credentials: false
+
+      - uses: ./.sparkgeo-github-actions/.github/actions/aws-oidc-auth
+        with:
+          role-arn: ${{ inputs.aws-role-arn }}
+          aws-region: ${{ inputs.aws-region }}
+
+      - name: Kubeconfig for the cluster
+        env:
+          CLUSTER: ${{ inputs.cluster-name }}
+          REGION: ${{ inputs.aws-region }}
+        run: aws eks update-kubeconfig --name "${CLUSTER}" --region "${REGION}"
+
+      - uses: ./.sparkgeo-github-actions/.github/actions/runtime-scanners
+        with:
+          cluster-name: ${{ inputs.cluster-name }}
+          namespace: ${{ inputs.namespace }}
+          exclude-namespaces: ${{ inputs.exclude-namespaces }}
+          namespace-labels: ${{ inputs.namespace-labels }}
+          trivy-operator-chart-version: ${{ inputs.trivy-operator-chart-version }}
+          trivy-operator-chart-sha256: ${{ inputs.trivy-operator-chart-sha256 }}
+          kubescape-chart-version: ${{ inputs.kubescape-chart-version }}
+          kubescape-chart-sha256: ${{ inputs.kubescape-chart-sha256 }}
+          timeout: ${{ inputs.timeout }}
