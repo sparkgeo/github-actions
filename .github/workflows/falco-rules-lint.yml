@@ -29,7 +29,7 @@ on:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the composite
           from. Pin this to the SAME SHA you pinned this workflow to.
-        default: 'main'
+        required: true
         type: string
       runs-on:
         description: >-

@@ -50,7 +50,7 @@ on:
           Ref or commit SHA of sparkgeo/github-actions to load the k8s-policy
           composite (and its policy bundle) from. Pin this to the SAME SHA you
           pinned k8s-policy.yml to, so the whole workflow is immutable.
-        default: 'main'
+        required: true
         type: string
     outputs:
       deny-count:
@@ -81,7 +81,7 @@ jobs:
 
       # Load the composite action (and its policies) at actions-ref into a fixed
       # path, then invoke it locally. Immutable only when the caller pins
-      # actions-ref to a SHA; the default main floats (#282).
+      # actions-ref to a SHA.
       # Sparse: this repo's test charts must not be rendered when the caller
       # passes charts-dir: . (the checkout sits inside the caller's workspace).
       - name: Checkout k8s-policy composite action

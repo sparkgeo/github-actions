@@ -52,7 +52,7 @@ on:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the composite
           from. Pin this to the SAME SHA you pinned this workflow to.
-        default: 'main'
+        required: true
         type: string
       timeout-minutes:
         description: 'Job timeout. The default probe set against a slow endpoint can take hours.'

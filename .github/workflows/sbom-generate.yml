@@ -44,7 +44,7 @@ on:
           Ref or commit SHA of sparkgeo/github-actions to load the syft
           composite from. Pin this to the SAME SHA you pinned sbom-generate.yml
           to, so the whole workflow is immutable.
-        default: 'main'
+        required: true
         type: string
     outputs:
       artifact-name:

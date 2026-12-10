@@ -65,7 +65,7 @@ on:
           Ref or commit SHA of sparkgeo/github-actions to load the playwright
           composite from. Pin this to the SAME SHA you pinned
           e2e-playwright.yml to, so the whole workflow is immutable.
-        default: 'main'
+        required: true
         type: string
     outputs:
       tests-total:

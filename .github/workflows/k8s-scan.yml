@@ -51,7 +51,7 @@ on:
           Ref or commit SHA of sparkgeo/github-actions to load the k8s-scan
           composite from. Pin this to the SAME SHA you pinned k8s-scan.yml
           to, so the whole workflow is immutable (#282).
-        default: 'main'
+        required: true
         type: string
       runs-on:
         description: >-
@@ -108,8 +108,8 @@ jobs:
           dissociate: true
 
       # Load the composite action at actions-ref into a fixed path, then invoke
-      # it locally. Immutable only when the caller pins actions-ref to a SHA;
-      # the default main floats (#282). The trivy and severity-gate
+      # it locally. Immutable only when the caller pins actions-ref to a SHA.
+      # The trivy and severity-gate
       # directories hold the shared install script and image gate the
       # composite calls.
       - name: Checkout k8s-scan composite action

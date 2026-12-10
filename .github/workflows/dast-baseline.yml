@@ -52,7 +52,7 @@ on:
           Ref or commit SHA of sparkgeo/github-actions to load the
           zap-baseline composite from. Pin this to the SAME SHA you pinned
           dast-baseline.yml to, so the whole workflow is immutable.
-        default: 'main'
+        required: true
         type: string
     outputs:
       blocking-count:

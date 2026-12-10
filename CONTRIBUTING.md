@@ -29,6 +29,10 @@ Every PR that adds or modifies a workflow or composite action must satisfy all o
 
 [ ] actionlint and zizmor pass locally before pushing (see Local setup below)
 
+[ ] A reusable workflow that loads composites from this repository takes an
+    `actions-ref` input with `required: true` and no default (#282), so a caller
+    who pins the workflow by SHA also pins the composites. CI fails on a default.
+
 [ ] Workflow calls a model (reviewer, triage, tester, scanner, pentest agent)? Follow docs/ai-security-agent-rule.md:
     a row in docs/ai-agents.md, one key per agent, read-only, trusted PRs only, never a required check
 

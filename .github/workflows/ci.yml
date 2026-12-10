@@ -36,6 +36,30 @@ jobs:
 
       - uses: ./.github/actions/github-actionlint
 
+      # A reusable workflow that defaults actions-ref loads its composites from
+      # a moving ref even when the caller pinned the workflow by SHA (#282).
+      - name: Reusable workflows require actions-ref
+        shell: bash
+        run: |
+          set -euo pipefail
+          bad=0
+          for f in .github/workflows/*.yml .github/workflows/*.yaml; do
+            [ -f "${f}" ] || continue
+            # In the actions-ref input block (to the next line indented 6 or less): a
+            # default, or no required: true, fails.
+            # awk prints "bad" for a violation; an awk error stops the step
+            # (set -e) instead of reading as a pass.
+            verdict="$(awk '/^      actions-ref:[[:space:]]*(#.*)?$/ { f = 1; seen = 1; next }
+                    f && !/^[[:space:]]*(#.*)?$/ && match($0, /^ */) && RLENGTH <= 6 { f = 0 }
+                    f && /^        default:/ { bad = 1 }
+                    f && /^        required:[[:space:]]*true([[:space:]]|$)/ { req = 1 }
+                    END { if (bad || (seen && !req)) print "bad" }' "${f}")"
+            if [ "${verdict}" = bad ]; then
+              echo "::error file=${f}::actions-ref must be required: true with no default (#282)"; bad=1
+            fi
+          done
+          exit "${bad}"
+
   # Jobs whose composite downloads a per-CPU binary run on both Blacksmith
   # runner types (x64 and arm64), so a wrong asset name fails here first.
 
