@@ -148,6 +148,9 @@ runs:
         got="$(git -C "${RULES}" rev-parse 'FETCH_HEAD^{commit}')"
         [ "${got}" = 83144bd2ec7d3200cda96347fa923f81c8ad8413 ] || { echo "::error title=opengrep::sast-rules v2.10.2 is ${got}, expected 83144bd2ec7d3200cda96347fa923f81c8ad8413"; exit 1; }
         git -C "${RULES}" checkout -q FETCH_HEAD
+        # Opengrep 2.1.0 cannot parse this rule's C# pattern `(...) => true;`
+        # and exits 2 on any rule parse error.
+        rm "${RULES}/csharp/crypto/rule-CertificateValidationDisabled.yml"
         echo "config=${RULES}/c,${RULES}/csharp,${RULES}/go,${RULES}/java,${RULES}/javascript,${RULES}/python,${RULES}/rules/lgpl" >> "${GITHUB_OUTPUT}"
 
     - name: Scan
