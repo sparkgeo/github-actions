@@ -4657,6 +4657,96 @@ jobs:
         if: failure()
         run: docker compose -f tests/defectdojo/docker-compose.yml logs --tail 80 uwsgi initializer
 
+  # Runtime scanners (#179): exporter fixtures, then a throwaway kind cluster:
+  # install both operators with the composite, run a workload with known CVEs,
+  # wait for Kubescape's per-workload manifest, export it and load the export
+  # through the runtime-relevance composite. Audit egress: images and
+  # vulnerability databases come from several registries and CDNs.
+  runtime-scanners:
+    name: Runtime Scanners (kind)
+    # GitHub-hosted, not Blacksmith: Kubescape's node-agent cannot start its
+    # container watcher on the Blacksmith microVM ("no container runtime can be
+    # monitored with fanotify"). On the runner kernel 7.0.0-1020-azure, node-agent
+    # before v0.3.435 sees exec/open events from one CPU only (kubescape/node-agent
+    # #1249), so it writes no relevancy data.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Exporter and annotator fixtures
+        run: tests/runtime-scanners/run.sh
+
+      - name: Create kind cluster
+        run: kind create cluster --name ci --wait 180s
+
+      - uses: ./.github/actions/runtime-scanners
+        with:
+          cluster-name: kind-ci
+          exclude-namespaces: local-path-storage
+          kubescape-values: tests/runtime-scanners/kubescape-ci.yaml
+          timeout: 10m
+
+      - name: Run a workload and wait for relevancy data
+        run: |
+          set -euo pipefail
+          kubectl apply -f tests/runtime-scanners/workload.yaml
+          kubectl -n demo rollout status deployment/web --timeout 5m
+          # Kubescape writes the per-workload ("filtered") manifest into its own
+          # namespace, labelled with the workload's namespace.
+          # 15 minutes: the CI values use a short learning period. A transient
+          # kubectl error counts as "not yet", not a failed step.
+          for i in $(seq 60); do
+            n="$(kubectl get vulnerabilitymanifests.spdx.softwarecomposition.kubescape.io -A \
+              -l kubescape.io/context=filtered,kubescape.io/workload-namespace=demo -o name 2>/dev/null | wc -l)" || n=0
+            if [ "${n}" -gt 0 ]; then echo "filtered manifest after ${i} polls"; exit 0; fi
+            sleep 15
+          done
+          echo "::error::no relevancy data after 15 minutes"
+          kubectl get pods -A
+          kubectl -n security-scanners logs deploy/kubevuln --tail=40 || true
+          kubectl -n security-scanners logs ds/node-agent --tail=80 || true
+          kubectl get containerprofiles,sbomsyfts,vulnerabilitymanifests -A --show-labels 2>&1 | head -30 || true
+          kubectl -n security-scanners get configmap node-agent -o jsonpath='{.data.config\.json}' 2>&1 | head -c 2000 || true
+          exit 1
+
+      - name: Collect and export
+        if: always()
+        env:
+          OUT_DIR: ${{ runner.temp }}/runtime-collect
+        run: |
+          set -euo pipefail
+          bash .github/actions/runtime-relevance/collect.sh
+          python3 -I .github/actions/runtime-relevance/export.py --input "${OUT_DIR}" --cluster kind-ci \
+            --output "${OUT_DIR}/runtime-relevance.json"
+          # The demo workload must be classified from its filtered manifest, not left unknown.
+          # The live run has shown every image package loaded (no false yet), so
+          # this pins true and no unknown; the false path is covered by run.sh.
+          jq -e '[.entries[] | select(.workload == "demo/Deployment/web")] | length > 0 and all(.relevant != "unknown") and any(.relevant == true)' \
+            "${OUT_DIR}/runtime-relevance.json"
+
+      - id: relevance
+        uses: ./.github/actions/runtime-relevance
+        with:
+          export-file: ${{ runner.temp }}/runtime-collect/runtime-relevance.json
+
+      - name: Upload collected objects
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: runtime-collect
+          path: ${{ runner.temp }}/runtime-collect
+          retention-days: 7
+
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
   # is its exit code, which needs continue-on-error + if:always; those are

@@ -80,6 +80,8 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | Falco Rules Lint | [`falco-rules-lint.yml`](.github/workflows/falco-rules-lint.yml) | `workflow_call` | Reusable PR gate for runtime-sensor rules — `falco --validate` on custom Falco rules, or kubeconform + no-enforcement check on Tetragon TracingPolicies |
 | Falco Deploy | [`falco-deploy.yml`](.github/workflows/falco-deploy.yml) | `workflow_call` | Reusable EKS deploy of the runtime sensor (Falco, or Tetragon) with the repo's custom rules; lints first; OIDC auth; one run per cluster at a time. Inputs: `cluster-name`, `aws-role-arn`, `aws-region` (required), `sensor`, `rules-dir`, `falco-chart-version`/`-sha256`, `tetragon-chart-version`/`-sha256`, `falco-image` (lint image; change it with the chart), `allow-enforcement` (default `false`), `extra-values`, `sidekick-webhook`, `runs-on`, `actions-ref` (required: the 40-character SHA you pinned the workflow to). The role needs `eks:DescribeCluster` and an EKS access entry that can install DaemonSets, namespaces and cluster-scoped resources (in practice `AmazonEKSClusterAdminPolicy`); scope its OIDC trust to the platform repo's main branch |
 | LLM Scan (garak) | [`garak-scan.yml`](.github/workflows/garak-scan.yml) | `workflow_call` (call on a schedule) | Reusable nightly garak scan of a staging LLM endpoint — refuses production hosts, hit rate per probe in the summary, reports as an artefact, tracking issue per target when a probe exceeds `max-hit-rate`; fails when no probe evaluated anything (#105). Inputs: `target-config` (required), `target-type` (default `rest`), `target-name`, `probes`, `generations`, `max-hit-rate` (default `0.1`), `production-pattern`, `timeout-minutes` (default `120`), `retention-days` (default `30`), `allow-public-repo` (default `false`: refuses a public repository; the tracking issue is filed only in a private one), `runs-on` (default `blacksmith-2vcpu-ubuntu-2404`; `ubuntu-latest` without Blacksmith), `actions-ref` (defaults to `main`: pin it to the same SHA as the workflow, #282). Secret `TARGET_API_KEY`, exposed to garak only as the target generator's key variable. Caller grants `contents: read`, `issues: write`; the issue is written from a separate job that runs no garak code |
+| Runtime Scanners Deploy | [`runtime-scanners-deploy.yml`](.github/workflows/runtime-scanners-deploy.yml) | `workflow_call` | Reusable EKS deploy of Trivy Operator and the Kubescape operator with relevancy on; charts pinned by version and SHA-256; OIDC auth; `--atomic` helm upgrades, one deploy per cluster at a time. Inputs: `cluster-name`, `aws-role-arn`, `aws-region` (required), chart `-version`/`-sha256` pairs, `exclude-namespaces`, `namespace-labels`, `timeout` (default `10m`), `runs-on` (default Blacksmith x64), `actions-ref` (required: the 40-character SHA you pinned the workflow to). Values files are not taken: call the `runtime-scanners` composite from your own job for those |
+| Runtime Relevance Export | [`runtime-relevance-export.yml`](.github/workflows/runtime-relevance-export.yml) | `workflow_call` (call daily) | Exports which CVEs sit in packages the running workloads load as `runtime-relevance.json`; artifact plus a rolling `runtime-relevance-latest` release (asset replaced in place). Refuses a public repository unless `allow-public-repo: true`: the export is a map of unpatched CVEs in the cluster. Inputs: `cluster-name`, `aws-role-arn`, `aws-region` (required), `publish-release` (default `true`), `allow-public-repo` (default `false`), `runs-on` (default Blacksmith x64), `actions-ref` (required: the 40-character SHA you pinned the workflow to) |
 
 ## Composite Actions
 
@@ -171,6 +173,8 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | Sensor Rules Lint | [`sensor-rules-lint`](.github/actions/sensor-rules-lint/action.yml) | Validates Falco rules (`falco --validate` after the default rules, pinned image, no kernel driver) or Tetragon TracingPolicies (kubeconform against schemas from the v1.7.1 CRDs in `policies/tetragon/schemas`; enforcement actions fail) | `sensor` (default: `falco`), `rules-dir` (default: `.falco`), `falco-image`, `allow-enforcement` (default: `false`) |
 | Runtime Sensor | [`runtime-sensor`](.github/actions/runtime-sensor/action.yml) | Installs or upgrades Falco (chart 9.2.0, modern eBPF, custom rules, optional falcosidekick webhook) or Tetragon (chart 1.7.1, TracingPolicies applied) into the current kubectl context; charts pinned by SHA-256; `helm --atomic`; Tetragon applies exactly the linted files, labelled, and deletes policies an earlier deploy applied that are gone from `rules-dir`; the Falco namespace is labelled `pod-security.kubernetes.io/enforce=privileged` | `sensor`, `rules-dir`, `namespace`, `falco-chart-version`/`-sha256`, `tetragon-chart-version`/`-sha256`, `sidekick-webhook` (http(s), no credentials in the URL), `extra-values`, `timeout` |
 | garak LLM Scan | [`garak`](.github/actions/garak/action.yml) | Runs NVIDIA garak probes against an LLM endpoint after a production-host guard; garak and CPU-only PyTorch from a hash-locked requirements file; JSONL/HTML reports; outputs the worst hit rate and whether any probe exceeds the threshold (does not fail by itself) | `target-config` (required), `target-type` (default: `rest`), `target-name`, `probes`, `generations`, `max-hit-rate` (default: `0.1`), `production-pattern` |
+| Runtime Scanners | [`runtime-scanners`](.github/actions/runtime-scanners/action.yml) | Installs or upgrades Trivy Operator (chart 0.36.0) and the Kubescape operator (chart 1.40.4, relevancy and node agent on, other scanners off) into the current kubectl context; namespace labelled with the #114 tags | `cluster-name` (required), `namespace` (default: `security-scanners`), `exclude-namespaces` (default: `actions-runner-system`), `namespace-labels`, chart `-version`/`-sha256` pairs, `trivy-operator-values`, `kubescape-values` |
+| Runtime Relevance | [`runtime-relevance`](.github/actions/runtime-relevance/action.yml) | Marks SARIF findings `runtime-relevant` true, false or `unknown` from the export (tag `runtime:not-loaded`) and exposes the export for the EPSS/KEV override's `runtime-relevance-file` | `findings-file`, `image-digest` (without it a finding is never marked not loaded), `max-age-days` (default `3`; an older export marks every finding unknown), `export-file`, `repository` (default: this repository), `token`. Outputs: `findings-file`, `export-file`, `not-loaded` |
 
 ### GitHub Actionlint
 
@@ -2401,6 +2405,22 @@ jobs:
   deploy:
     if: github.event_name == 'push'
     uses: sparkgeo/github-actions/.github/workflows/falco-deploy.yml@<SHA>
+### Runtime scanners and runtime relevance (Trivy Operator, Kubescape)
+
+SecOps plan Step 41 Standard (issue #179). `container-scan.yml` scans an image when it is built; Trivy Operator keeps scanning what is running, so an image that turns vulnerable a month later is still found. Kubescape's node agent records which packages each container loads: a CVE in a package never loaded is real but not urgent, and the Step 25 runtime-relevance modifier drops it one SLA row.
+
+```yaml
+# In the platform repo
+name: Runtime scanners
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '30 4 * * *'
+jobs:
+  deploy:
+    if: github.event_name == 'push'
+    uses: sparkgeo/github-actions/.github/workflows/runtime-scanners-deploy.yml@<SHA>
     permissions:
       contents: read
       id-token: write
@@ -2454,6 +2474,22 @@ jobs:
 ```
 
 A probe above `max-hit-rate` opens one issue per target (config and target name; label `garak-scan`; later failing runs comment on it, the first clean run closes it) and fails the run. Triage it like any finding: fix the prompt handling or record a time-boxed exception (#81). A run where no probe evaluated a single response (every reply empty or an error, for example a wrong key) fails instead of passing. Egress allowlist (#83): the endpoint's host, plus pypi.org, files.pythonhosted.org and download.pytorch.org (install), and huggingface.co and raw.githubusercontent.com (some probes fetch data). The scanner counts as an agent under the [security-agent rule](docs/ai-security-agent-rule.md): register it in the calling repository's `docs/ai-agents.md` (class `guardian`) with its own API key. CI runs the composite against a stub endpoint that echoes every prompt (over the threshold) and one that always refuses (under it).
+      aws-role-arn: arn:aws:iam::<account>:role/runtime-scanners-deploy
+      aws-region: us-west-2
+  export:
+    if: github.event_name == 'schedule'
+    uses: sparkgeo/github-actions/.github/workflows/runtime-relevance-export.yml@<SHA>
+    permissions:
+      contents: write      # runtime-relevance-latest release
+      id-token: write
+    with:
+      actions-ref: <SHA>
+      cluster-name: prescient-prod
+      aws-role-arn: arn:aws:iam::<account>:role/runtime-relevance-read
+      aws-region: us-west-2
+```
+
+`runtime-relevance.json` (`schema_version: 1`) holds one entry per image digest, workload and CVE: `cve`, `package`, `version`, `relevant` (`true`, `false`, or `unknown` while the node agent is still learning, when its manifest is not complete or was scanned with another vulnerability database, and for workloads only Trivy Operator saw) and `last_seen`. `false` means the package was not loaded during the node agent's learning period: packages loaded only later (rare code paths, cron work) look the same, so keep the learning period long enough for the workload. Export from a private repository: the workflow refuses a public one unless `allow-public-repo: true`. A container scan reads it through the `runtime-relevance` composite; the EPSS/KEV override (#80) takes it as `runtime-relevance-file`. Relevancy is Kubernetes on Linux 5.4+ only; VMs and serverless use deployment status (#113). CI installs both operators on a kind cluster, runs an nginx workload with known CVEs, waits for Kubescape's relevancy data and checks the export.
 
 ## Consuming repo CI setup
 
