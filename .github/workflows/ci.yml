@@ -4783,8 +4783,9 @@ jobs:
           # exception), a CI tool install with the same reasoning. The
           # supplier-sbom composite's hash-locked requirements.txt brings fqdn
           # (MPL-2.0, via jsonschema's format checks) the same way.
-          # tests/dr-check-cdk/fixtures/app is synthesised in CI and never
-          # shipped; aws-cdk-lib bundles minimatch 10.2.5, which is
+          # tests/dr-check-cdk/fixtures/app and tests/cost-diff-cdk/fixtures/app
+          # are synthesised in CI and never shipped; aws-cdk-lib bundles
+          # minimatch 10.2.5, which is
           # BlueOak-1.0.0. Scoped to that version; bump it with the fixture.
           allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:pypi/tqdm,pkg:pypi/pygit2,pkg:pypi/fqdn,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6,pkg:npm/minimatch@10.2.5
 
@@ -5605,3 +5606,27 @@ jobs:
             echo "::error title=dr-check-cdk::workflow reported ${VIOLATIONS:-no} violations and ${BLOCKING:-no} blocking, expected 8 and 0"
             exit 1
           fi
+
+  # Cost diff for CDK (issue #90): synth.sh on tests/cost-diff-cdk/fixtures/app
+  # (a plain stack and a staged one) must produce the <stack>/plan.json layout
+  # mkconfig.sh reads, and unsupported.sh must total the not-estimated types.
+  # Infracost itself needs INFRACOST_API_KEY, which this repo does not hold.
+  # Audit egress: registry.npmjs.org.
+  cost-diff-cdk:
+    name: Cost diff (CDK)
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Synth layout and summary fixtures
+        run: tests/cost-diff-cdk/run.sh

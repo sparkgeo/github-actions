@@ -3,6 +3,6 @@ gha-creds-*.json
 # MegaLinter output (local docker runs)
 megalinter-reports/
 __pycache__/
-# Fixture build output (tests/dr-check-cdk)
+# Fixture build output (tests/dr-check-cdk, tests/cost-diff-cdk)
 node_modules/
 cdk.out/
