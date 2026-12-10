@@ -14,8 +14,11 @@ description: |
   pull-requests: write for comment mode.
 inputs:
   version:
-    description: "Infracost release to install (no leading 'v'), verified against its .sha256 file."
+    description: "Infracost release to install (no leading 'v'). Another version than the default needs version-sha256."
     default: "0.10.54"
+  version-sha256:
+    description: "SHA-256 of infracost-linux-<arch>.tar.gz for a non-default version (the recorded value is used for the default). It is checked against the download for the calling job's runner architecture."
+    default: ""
   mode:
     description: "install, breakdown, diff or comment."
     required: true
@@ -82,6 +85,7 @@ runs:
       env:
         MODE: ${{ inputs.mode }}
         INFRACOST_VERSION: ${{ inputs.version }}
+        INFRACOST_SHA256: ${{ inputs.version-sha256 }}
       run: |
         set -euo pipefail
         case "${MODE}" in install|breakdown|diff|comment) ;; *) echo "::error title=infracost::mode must be install, breakdown, diff or comment, not '${MODE}'"; exit 2 ;; esac
@@ -89,13 +93,21 @@ runs:
         # runs between calls and could leave its own file at this path.
         # RUNNER_ARCH is set by the runner (X64, ARM64); asset names differ per tool.
         case "${RUNNER_ARCH}" in X64) ARCH=amd64 ;; ARM64) ARCH=arm64 ;; *) echo "::error::unsupported runner architecture ${RUNNER_ARCH}"; exit 1 ;; esac
+        # Recorded from the release's infracost-linux-<arch>.tar.gz.sha256 and the GitHub asset
+        # digest, both equal. That file is no longer used at run time: it comes
+        # from the same place as the binary.
+        declare -A KNOWN=(
+          [0.10.54/amd64]=5345f721ec2df7b1ab851a3417906542b2379d01e6fd0f532a4f6d5361be529b
+          [0.10.54/arm64]=4bb5decfb7a188549dedae3f2d4dc835925635aff49158b775ac0485f2d9d50c
+        )
+        SHA="${INFRACOST_SHA256:-${KNOWN[${INFRACOST_VERSION}/${ARCH}]:-}}"
+        [ -n "${SHA}" ] || { echo "::error title=infracost::no recorded SHA-256 for infracost ${INFRACOST_VERSION} (${ARCH}); pass version-sha256"; exit 1; }
         TMP="$(mktemp -d)"
         TARBALL="infracost-linux-${ARCH}.tar.gz"
         BASE="https://github.com/infracost/infracost/releases/download/v${INFRACOST_VERSION}"
         curl -sSfL --retry 3 -o "${TMP}/${TARBALL}" "${BASE}/${TARBALL}"
-        curl -sSfL --retry 3 -o "${TMP}/${TARBALL}.sha256" "${BASE}/${TARBALL}.sha256"
-        # Verify the downloaded archive against the published checksum before use.
-        ( cd "${TMP}" && sha256sum -c "${TARBALL}.sha256" )
+        [[ "${SHA}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::SHA must be 64 lower-case hex digits (no sha256: prefix)"; exit 1; }
+        echo "${SHA}  ${TMP}/${TARBALL}" | sha256sum -c --quiet
         tar -xzf "${TMP}/${TARBALL}" -C "${TMP}"
         # Installed to RUNNER_TEMP and invoked by absolute path; avoids GITHUB_PATH.
         install "${TMP}/infracost-linux-${ARCH}" "${RUNNER_TEMP}/infracost"

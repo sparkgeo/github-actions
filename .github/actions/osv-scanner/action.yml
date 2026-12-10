@@ -14,8 +14,11 @@ description: |
   write when sarif-upload is true).
 inputs:
   version:
-    description: "osv-scanner version to install (no leading 'v')."
+    description: "osv-scanner version to install (no leading 'v'). Another version than the default needs version-sha256."
     default: "2.4.0"
+  version-sha256:
+    description: "SHA-256 of osv-scanner_linux_<arch> for a non-default version (the recorded value is used for the default). It is checked against the download for the calling job's runner architecture."
+    default: ""
   directory:
     description: "Directory to scan (recursively)."
     default: "."
@@ -45,17 +48,26 @@ runs:
       shell: bash
       env:
         OSV_VERSION: ${{ inputs.version }}
+        OSV_SHA256: ${{ inputs.version-sha256 }}
       run: |
         set -euo pipefail
         TMP="$(mktemp -d)"
         # RUNNER_ARCH is set by the runner (X64, ARM64); asset names differ per tool.
         case "${RUNNER_ARCH}" in X64) ARCH=amd64 ;; ARM64) ARCH=arm64 ;; *) echo "::error::unsupported runner architecture ${RUNNER_ARCH}"; exit 1 ;; esac
+        # Recorded from the release's osv-scanner_SHA256SUMS and the GitHub asset
+        # digest, both equal. That file is no longer used at run time: it comes
+        # from the same place as the binary.
+        declare -A KNOWN=(
+          [2.4.0/amd64]=15314940c10d26af9c6649f150b8a47c1262e8fc7e17b1d1029b0e479e8ed8a0
+          [2.4.0/arm64]=44e580752910f0ff36ec99aff59af20f65df1e859aa31e5605a8f0d055b496e9
+        )
+        SHA="${OSV_SHA256:-${KNOWN[${OSV_VERSION}/${ARCH}]:-}}"
+        [ -n "${SHA}" ] || { echo "::error title=osv-scanner::no recorded SHA-256 for osv-scanner ${OSV_VERSION} (${ARCH}); pass version-sha256"; exit 1; }
         ASSET="osv-scanner_linux_${ARCH}"
         BASE="https://github.com/google/osv-scanner/releases/download/v${OSV_VERSION}"
         curl -sSfL -o "${TMP}/${ASSET}" "${BASE}/${ASSET}"
-        curl -sSfL -o "${TMP}/osv-scanner_SHA256SUMS" "${BASE}/osv-scanner_SHA256SUMS"
-        # Verify the downloaded binary against the published checksum before use.
-        ( cd "${TMP}" && grep " ${ASSET}\$" osv-scanner_SHA256SUMS | sha256sum -c - )
+        [[ "${SHA}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::SHA must be 64 lower-case hex digits (no sha256: prefix)"; exit 1; }
+        echo "${SHA}  ${TMP}/${ASSET}" | sha256sum -c --quiet
         install "${TMP}/${ASSET}" "${RUNNER_TEMP}/osv-scanner"
 
     - name: Scan dependencies

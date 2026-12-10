@@ -66,8 +66,11 @@ inputs:
       accepts it. accept: the vendor's states are uploaded as they are.
     default: "review"
   syft-version:
-    description: "syft version used to convert SPDX (no leading v)."
+    description: "syft version used to convert SPDX (no leading v). Another version than the default needs syft-sha256."
     default: "1.54.1"
+  syft-sha256:
+    description: "SHA-256 of syft_<version>_linux_<arch>.tar.gz for a non-default syft-version (the recorded value is used for the default). It is checked against the download for the calling job's runner architecture."
+    default: ""
 outputs:
   sbom:
     description: "Path of the validated CycloneDX SBOM."
@@ -135,6 +138,7 @@ runs:
       shell: bash
       env:
         SYFT_VERSION: ${{ inputs.syft-version }}
+        SYFT_SHA256: ${{ inputs.syft-sha256 }}
         SBOM_PATH: ${{ inputs.sbom-path }}
         SYFT_CHECK_FOR_APP_UPDATE: "false"
       run: |
@@ -146,10 +150,19 @@ runs:
           X64) ARCH=amd64 ;; ARM64) ARCH=arm64 ;;
           *) echo "::error title=supplier-sbom::unsupported runner architecture ${RUNNER_ARCH}"; exit 1 ;;
         esac
+        # Recorded from the release's syft_<version>_checksums.txt and the GitHub asset
+        # digest, both equal. That file is no longer used at run time: it comes
+        # from the same place as the binary.
+        declare -A KNOWN=(
+          [1.54.1/amd64]=c069905b391cc4c20a5ba65ad5c10be2a7ba074f8ea6ad203e24d14e303dad47
+          [1.54.1/arm64]=dfdf0537610113edbefe1f1fc6548bc957b2d77439636ec824fcf0e10d46d054
+        )
+        SHA="${SYFT_SHA256:-${KNOWN[${SYFT_VERSION}/${ARCH}]:-}}"
+        [ -n "${SHA}" ] || { echo "::error title=supplier-sbom::no recorded SHA-256 for syft ${SYFT_VERSION} (${ARCH}); pass syft-sha256"; exit 1; }
         TARBALL="syft_${SYFT_VERSION}_linux_${ARCH}.tar.gz"
         curl -sSfL --retry 3 --connect-timeout 10 --max-time 300 -o "${TMP}/${TARBALL}" "${BASE}/${TARBALL}"
-        curl -sSfL --retry 3 --connect-timeout 10 --max-time 60 -o "${TMP}/checksums.txt" "${BASE}/syft_${SYFT_VERSION}_checksums.txt"
-        ( cd "${TMP}" && grep " ${TARBALL}\$" checksums.txt | sha256sum -c - )
+        [[ "${SHA}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::SHA must be 64 lower-case hex digits (no sha256: prefix)"; exit 1; }
+        echo "${SHA}  ${TMP}/${TARBALL}" | sha256sum -c --quiet
         tar -xzf "${TMP}/${TARBALL}" -C "${TMP}" syft
         "${TMP}/syft" convert "${SBOM_PATH}" -q -o "cyclonedx-json=${RUNNER_TEMP}/supplier-input.cdx.json"
 

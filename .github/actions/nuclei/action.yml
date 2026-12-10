@@ -6,9 +6,9 @@ description: |
   nuclei finds specific known issues.
 
   Installs a pinned nuclei release binary and a pinned nuclei-templates
-  release, each checked against its release's SHA-256 list. The templates
-  archive is cached by version and checked again on every run, so a scan never
-  loads unpinned or unchecked templates. Results go to
+  release, each checked against a SHA-256 recorded in this action. The
+  templates archive is cached by version and checked again on every run, so a
+  scan never loads unpinned or unchecked templates. Results go to
   SARIF (code scanning, category nuclei) and to JSON, which gate.py
   annotates and gates on fail-on-severity.
 
@@ -46,11 +46,17 @@ inputs:
     description: "Optional newline-separated 'Name: value' headers for an authenticated scan; pass a secret, never a literal."
     default: ""
   version:
-    description: "nuclei release (no leading v)."
+    description: "nuclei release (no leading v). Another version than the default needs version-sha256."
     default: "3.11.1"
+  version-sha256:
+    description: "SHA-256 of nuclei_<version>_linux_<arch>.zip for a non-default version (the recorded value is used for the default). It is checked against the download for the calling job's runner architecture."
+    default: ""
   templates-version:
-    description: "nuclei-templates release (no leading v)."
+    description: "nuclei-templates release (no leading v). Another version than the default needs templates-sha256."
     default: "10.5.4"
+  templates-sha256:
+    description: "SHA-256 of GitHub's source archive of the nuclei-templates tag (archive/refs/tags/v<version>.tar.gz) for a non-default templates-version (the recorded value is used for the default). The archive is the same on every runner architecture."
+    default: ""
   sarif-upload:
     description: "Upload SARIF to the Security tab."
     default: "true"
@@ -74,22 +80,32 @@ runs:
       shell: bash
       env:
         VERSION: ${{ inputs.version }}
+        VERSION_SHA256: ${{ inputs.version-sha256 }}
       run: |
         set -euo pipefail
         TMP="$(mktemp -d)"
         BASE="https://github.com/projectdiscovery/nuclei/releases/download/v${VERSION}"
         # RUNNER_ARCH is set by the runner (X64, ARM64).
         case "${RUNNER_ARCH}" in X64) ARCH=amd64 ;; ARM64) ARCH=arm64 ;; *) echo "::error title=nuclei::unsupported runner architecture ${RUNNER_ARCH}"; exit 1 ;; esac
+        # Recorded from the release's nuclei_<version>_checksums.txt and the GitHub asset
+        # digest, both equal. That file is no longer used at run time: it comes
+        # from the same place as the binary.
+        declare -A KNOWN=(
+          [3.11.1/amd64]=ea63d4ae232808cd7c6bc00d0142428e231fab59dae01042246097d195835ab6
+          [3.11.1/arm64]=8044e3d9768ba0a744b2872c1a87e813006f013da97ca9f50f7661a4203bec07
+        )
+        SHA="${VERSION_SHA256:-${KNOWN[${VERSION}/${ARCH}]:-}}"
+        [ -n "${SHA}" ] || { echo "::error title=nuclei::no recorded SHA-256 for nuclei ${VERSION} (${ARCH}); pass version-sha256"; exit 1; }
         ZIP="nuclei_${VERSION}_linux_${ARCH}.zip"
         curl -sSfL -o "${TMP}/${ZIP}" "${BASE}/${ZIP}"
-        curl -sSfL -o "${TMP}/checksums.txt" "${BASE}/nuclei_${VERSION}_checksums.txt"
-        ( cd "${TMP}" && grep " ${ZIP}\$" checksums.txt | sha256sum -c - )
+        [[ "${SHA}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::SHA must be 64 lower-case hex digits (no sha256: prefix)"; exit 1; }
+        echo "${SHA}  ${TMP}/${ZIP}" | sha256sum -c --quiet
         unzip -q -o "${TMP}/${ZIP}" nuclei -d "${TMP}"
         # Installed to RUNNER_TEMP and invoked by absolute path; avoids GITHUB_PATH.
         install "${TMP}/nuclei" "${RUNNER_TEMP}/nuclei"
 
     # The cache holds the release archive, not the extracted tree: every run
-    # checks it against the release's checksum list before extracting it.
+    # checks it against the recorded SHA-256 before extracting it.
     - name: Restore cached templates archive
       id: cache
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -101,15 +117,23 @@ runs:
       shell: bash
       env:
         TVERSION: ${{ inputs.templates-version }}
+        TEMPLATES_SHA256: ${{ inputs.templates-sha256 }}
       run: |
         set -euo pipefail
+        # Recorded from the release's nuclei-templates-<version>_checksums.txt
+        # (it covers GitHub's source archive of the tag) and a local download,
+        # both equal; the archive has no GitHub asset digest. That file is no
+        # longer used at run time: it comes from the same place as the archive.
+        declare -A KNOWN=(
+          [10.5.4]=403b5f3f23386ff59f044f374206125f75d8f777af844c53af12e498a8dc88e2
+        )
+        SHA="${TEMPLATES_SHA256:-${KNOWN[${TVERSION}]:-}}"
+        [ -n "${SHA}" ] || { echo "::error title=nuclei::no recorded SHA-256 for nuclei-templates ${TVERSION}; pass templates-sha256"; exit 1; }
         DL="${RUNNER_TEMP}/nuclei-templates-archive"; mkdir -p "${DL}"
         TAR="nuclei-templates-${TVERSION}.tar.gz"
-        # The release's checksum list covers GitHub's source archive of the tag.
         [ -s "${DL}/${TAR}" ] || curl -sSfL -o "${DL}/${TAR}" "https://github.com/projectdiscovery/nuclei-templates/archive/refs/tags/v${TVERSION}.tar.gz"
-        curl -sSfL -o "${DL}/checksums.txt" \
-          "https://github.com/projectdiscovery/nuclei-templates/releases/download/v${TVERSION}/nuclei-templates-${TVERSION}_checksums.txt"
-        ( cd "${DL}" && grep " ${TAR}\$" checksums.txt | sha256sum -c - )
+        [[ "${SHA}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::SHA must be 64 lower-case hex digits (no sha256: prefix)"; exit 1; }
+        echo "${SHA}  ${DL}/${TAR}" | sha256sum -c --quiet
         rm -rf "${RUNNER_TEMP}/nuclei-templates"; mkdir -p "${RUNNER_TEMP}/nuclei-templates"
         tar -xzf "${DL}/${TAR}" -C "${RUNNER_TEMP}/nuclei-templates" --strip-components=1
 
