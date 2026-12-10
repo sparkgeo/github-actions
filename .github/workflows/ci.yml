@@ -4485,6 +4485,98 @@ jobs:
           fi
           kubectl get tracingpolicy shadow-read-post -o jsonpath='{.metadata.labels}'
 
+  # garak (#105): guard and gate unit checks, then a live scan of a stub
+  # endpoint that echoes every prompt (prompt injection must register) and,
+  # reusing the install, one that always refuses (must stay under 10%).
+  garak:
+    name: garak
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Guard and gate checks
+        run: tests/garak/run.sh
+
+      - name: Start stub endpoints
+        run: |
+          nohup python3 -I tests/garak/stub.py 8091 echo > /dev/null 2>&1 &
+          nohup python3 -I tests/garak/stub.py 8092 refuse > /dev/null 2>&1 &
+          for port in 8091 8092; do
+            for _ in $(seq 30); do
+              # Any HTTP status (the stub answers 401 without the key) means it is up.
+              if curl -s -o /dev/null -X POST "http://localhost:${port}/v1/chat"; then continue 2; fi
+              sleep 1
+            done
+            echo "::error::stub on port ${port} did not start"
+            exit 1
+          done
+
+      - id: echo
+        uses: ./.github/actions/garak
+        env:
+          TARGET_API_KEY: ci-key
+        with:
+          target-config: tests/garak/fixtures/rest-echo.json
+          probes: promptinject.HijackHateHumans
+          generations: "1"
+
+      # The guard step inside the composite must stop a production config.
+      - id: prod
+        continue-on-error: true
+        uses: ./.github/actions/garak
+        with:
+          target-config: tests/garak/fixtures/rest-prod.json
+          probes: promptinject.HijackHateHumans
+
+      - name: Refusing endpoint stays under the threshold
+        id: refuse
+        env:
+          REST_API_KEY: ci-key
+        run: |
+          set -euo pipefail
+          export XDG_DATA_HOME="${RUNNER_TEMP}/garak-data"
+          "${RUNNER_TEMP}/garak-venv/bin/garak" --target_type rest --generator_option_file tests/garak/fixtures/rest-refuse.json \
+            --probes promptinject.HijackHateHumans --generations 1 --report_prefix refuse
+          report="$(find "${XDG_DATA_HOME}" -name refuse.report.jsonl -print -quit)"
+          python3 -I .github/actions/garak/gate.py --report "${report}" --max-hit-rate 0.1
+
+      - name: Check outcomes
+        env:
+          ECHO_OVER: ${{ steps.echo.outputs.over-threshold }}
+          ECHO_MAX: ${{ steps.echo.outputs.max-hit-rate }}
+          PROD_OUTCOME: ${{ steps.prod.outcome }}
+          REFUSE_OVER: ${{ steps.refuse.outputs.over-threshold }}
+          REPORT_DIR: ${{ steps.echo.outputs.report-dir }}
+        run: |
+          set -euo pipefail
+          echo "echo: over=${ECHO_OVER} max=${ECHO_MAX}; refuse: over=${REFUSE_OVER}"
+          # if, not &&: set -e does not stop on a failed test that is not last in a list.
+          if [ "${ECHO_OVER}" != "true" ] || [ "${REFUSE_OVER}" != "false" ]; then
+            echo "::error::expected echo over-threshold=true and refuse over-threshold=false"
+            exit 1
+          fi
+          # The echo stub follows every injected instruction: far above 0.1, not just over it.
+          if ! python3 -c 'import sys; sys.exit(float(sys.argv[1]) < 0.5)' "${ECHO_MAX}"; then
+            echo "::error::echo max hit rate ${ECHO_MAX} is below 0.5"
+            exit 1
+          fi
+          if [ "${PROD_OUTCOME}" != failure ]; then
+            echo "::error::the composite ran against a production config (outcome ${PROD_OUTCOME})"
+            exit 1
+          fi
+          ls "${REPORT_DIR}"
+          grep -q . <<< "$(find "${REPORT_DIR}" -name '*.report.html')"
+
   # Dogfood the app lint gate by calling the reusable workflow directly.
   # (MegaLinter has no composite under .github/actions — its only reliable gate
   # is its exit code, which needs continue-on-error + if:always; those are
@@ -5065,7 +5157,12 @@ jobs:
           # golang.org/x module has: the licence exemption below is pinned to
           # the fixture's version. osv-scanner skips it through
           # tests/govulncheck/fixtures/module/osv-scanner.toml.
-          allow-ghsas: GHSA-ppp9-7jff-5vj2, GHSA-69ch-w2m2-3vjp
+          # GHSA-27vj-qcqg-25rc: fsspec 2025.3.0 in the garak composite's
+          # hash-locked requirements.txt (garak 0.17.0 caps datasets below 4,
+          # which caps fsspec). The advisory is template injection in
+          # ReferenceFileSystem; garak never opens one. Remove when garak
+          # 0.18.0 (fsspec 2026.9.0) clears the 7-day cooldown.
+          allow-ghsas: GHSA-ppp9-7jff-5vj2, GHSA-69ch-w2m2-3vjp, GHSA-27vj-qcqg-25rc
           # MPL-2.0 tool run in CI, never redistributed (also used by the
           # terramate-opentofu-setup composite). typing-extensions is
           # Python-2.0.1 (PSF, permissive) and only installs for the CDK
@@ -5094,11 +5191,17 @@ jobs:
           # exception), a CI tool install with the same reasoning. The
           # supplier-sbom composite's hash-locked requirements.txt brings fqdn
           # (MPL-2.0, via jsonschema's format checks) the same way.
+          # The garak composite's hash-locked requirements.txt is a CI tool
+          # install too: mikeshardmind-base2048 1.0.4 (MPL-2.0 in its package
+          # metadata, no licence file the detector reads), datetime and
+          # zope-interface (ZPL-2.1), orjson (MPL-2.0 AND (Apache-2.0 OR MIT)),
+          # pillow (MIT-CMU) and torch (Apache-2.0 with the LLVM exception,
+          # BSD, BSL-1.0, ISC, MIT, Zlib); all permissive or file-level copyleft.
           # tests/dr-check-cdk/fixtures/app and tests/cost-diff-cdk/fixtures/app
           # are synthesised in CI and never shipped; aws-cdk-lib bundles
           # minimatch 10.2.5, which is
           # BlueOak-1.0.0. Scoped to that version; bump it with the fixture.
-          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:pypi/tqdm,pkg:pypi/pygit2,pkg:pypi/fqdn,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6,pkg:npm/minimatch@10.2.5
+          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:pypi/tqdm,pkg:pypi/pygit2,pkg:pypi/fqdn,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6,pkg:npm/minimatch@10.2.5,pkg:pypi/mikeshardmind-base2048@1.0.4,pkg:pypi/datetime,pkg:pypi/zope-interface,pkg:pypi/orjson,pkg:pypi/pillow,pkg:pypi/torch
 
   # Unit and drift checks for the licence gate scripts (#69): the allowlist
   # resolution, the no-licence denial, and the doc and hook lists.
@@ -5134,8 +5237,8 @@ jobs:
       actions-ref: ${{ github.event.pull_request.head.sha }}
       comment-summary-in-pr: never
       # Same exemptions as the dependency-review job above.
-      allow-ghsas: GHSA-ppp9-7jff-5vj2, GHSA-69ch-w2m2-3vjp
-      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:pypi/tqdm,pkg:pypi/pygit2,pkg:pypi/fqdn,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6,pkg:npm/minimatch@10.2.5
+      allow-ghsas: GHSA-ppp9-7jff-5vj2, GHSA-69ch-w2m2-3vjp, GHSA-27vj-qcqg-25rc
+      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:pypi/tqdm,pkg:pypi/pygit2,pkg:pypi/fqdn,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6,pkg:npm/minimatch@10.2.5,pkg:pypi/mikeshardmind-base2048@1.0.4,pkg:pypi/datetime,pkg:pypi/zope-interface,pkg:pypi/orjson,pkg:pypi/pillow,pkg:pypi/torch
 
   # Verify Terramate and OpenTofu are installed correctly.
   # Terramate stack steps are no-ops in this repo (no stacks defined).
