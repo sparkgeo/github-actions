@@ -175,7 +175,7 @@ The workflow runs a spec when the spec, its `.cfg` or any covered file changes; 
 | `use-apalache` | `false` | Also run Apalache (needs `@type` annotations) |
 | `timeout-minutes` | `30` | Job limit; allow specs x 8 min, x 2 with Apalache |
 | `runs-on` | `blacksmith-2vcpu-ubuntu-2404` | x64 only (the Alloy release is linux-amd64) |
-| `actions-ref` | `main` | Pin to the same SHA as the workflow (#282) |
+| `actions-ref` | required | Pin to the same SHA as the workflow (#282) |
 | `artifact-name` | `verify-models` | Artefact prefix; give each call in one run its own |
 
 Outputs: `tla` and `alloy` (0 held, 1 failed, empty when none ran) and `blocking` (the gate's blocking count).

@@ -38,7 +38,7 @@ Tags are lowercase keys. Values are literal where the enforcement point can see 
 
 `exposure` (`public` or `internal`) became the fifth required key in issue #184. Callers that tag the four earlier keys fail on its first run: add it to the provider `default_tags`, the chart labels or the CDK tags, and use the report-first settings below until it is in. The `asset-inventory` and `asset-drift` composites count a missing `exposure` too; pass `required-tags: owner,project,environment,data-class` to keep the old report during the change.
 
-`require-tags` defaults to `true` on `lint-iac.yml`, `k8s-policy.yml` and both composites, so a repo that calls them at `actions-ref: main` gets the gate on its next run. To roll it out without a red build, report first, then block:
+`require-tags` defaults to `true` on `lint-iac.yml`, `k8s-policy.yml` and both composites, so a repo gets the gate as soon as it moves `actions-ref` to a SHA that includes it. To roll it out without a red build, report first, then block:
 
 ```yaml
 jobs:

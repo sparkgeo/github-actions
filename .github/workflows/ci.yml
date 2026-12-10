@@ -47,11 +47,14 @@ jobs:
             [ -f "${f}" ] || continue
             # In the actions-ref input block (to the next line indented 6 or less): a
             # default, or no required: true, fails.
-            if awk '/^      actions-ref:[[:space:]]*(#.*)?$/ { f = 1; seen = 1; next }
+            # awk prints "bad" for a violation; an awk error stops the step
+            # (set -e) instead of reading as a pass.
+            verdict="$(awk '/^      actions-ref:[[:space:]]*(#.*)?$/ { f = 1; seen = 1; next }
                     f && !/^[[:space:]]*(#.*)?$/ && match($0, /^ */) && RLENGTH <= 6 { f = 0 }
                     f && /^        default:/ { bad = 1 }
                     f && /^        required:[[:space:]]*true([[:space:]]|$)/ { req = 1 }
-                    END { exit !(bad || (seen && !req)) }' "${f}"; then
+                    END { if (bad || (seen && !req)) print "bad" }' "${f}")"
+            if [ "${verdict}" = bad ]; then
               echo "::error file=${f}::actions-ref must be required: true with no default (#282)"; bad=1
             fi
           done

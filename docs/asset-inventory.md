@@ -57,7 +57,7 @@ Plan JSON never leaves the plan job. Each plan job runs the `asset-inventory` co
 | `required-tags` | `""` | override the tagging standard's keys |
 | `runs-on` | `blacksmith-2vcpu-ubuntu-2404` | runner label |
 | `timeout-minutes` | `15` | per job |
-| `actions-ref` | `main` | ref of this repo to load the composite from; pin it to the same SHA as `uses:` |
+| `actions-ref` | required | ref of this repo to load the composite from; pin it to the same SHA as `uses:` |
 
 The `inventory` job runs with `contents: read`. The `report` job runs no code from `actions-ref` and holds the caller's grant: `pull-requests: write` for the comment, `contents: write` to publish.
 

@@ -63,7 +63,7 @@ jobs:
 | `stale-days` | `365` | rules not modified for this many days are listed for review |
 | `exclude-validators` | `attacktag,d3_fendtag` | `sigma check` validators to skip |
 | `artifact-name` | empty (`sigma-<backend>`) | artefact name; set a distinct one when calling the workflow more than once in a run |
-| `actions-ref` | `main` | ref of this repository to load the composite from; pin it to the same SHA as the workflow (#282) |
+| `actions-ref` | required | ref of this repository to load the composite from; pin it to the same SHA as the workflow (#282) |
 | `runs-on` | `blacksmith-2vcpu-ubuntu-2404` | runner label; `ubuntu-latest` without Blacksmith |
 | `timeout-minutes` | `15` | job timeout |
 
