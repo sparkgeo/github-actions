@@ -1,0 +1,223 @@
+name: DAST Virtual Patch Verify
+
+# Reusable check that a virtual patch blocks its CVE (issue #276; SecOps plan
+# Steps 25, 34 and 40). A WAF rule written for one CVE counts as the Step 25
+# Mitigate outcome only once it is shown to block the CVE's request. The same
+# check runs twice: against origin-url (no WAF, or WAF in detect-only mode),
+# where it must match, and through edge-url (the WAF), where it must not match
+# and every response must carry a block status. A pass at the edge alone could
+# mean the check never matched anything.
+#
+# The check is the nuclei-templates template whose id is the CVE, from the
+# pinned templates release, and it runs only when template-sha256 is the
+# SHA-256 of that file (the copy a reviewer read). When there is none yet: a
+# reviewed raw HTTP request (payload-file) with the regex a vulnerable
+# response matches (payload-match). Either way the check is one request. A
+# control request (GET edge-url, no payload) first proves the edge does not
+# block the runner outright. Only the control request and the check go to
+# edge-url, never an intrusive, unsafe, interactsh or multi-request template
+# or an unapproved non-GET request. The WAF rule itself lives in the
+# infrastructure repo.
+#
+# edge-url is the production endpoint: follow the rules of engagement in
+# docs/validation.md (#176) before the first run. This is the one sanctioned
+# exception to "active scans never target production", limited to the single
+# reviewed check.
+#
+# origin-url must be staging or another non-production deployment: the
+# script refuses an origin-url on the same host as edge-url.
+#
+# Verdicts (output `verdict`, artefact virtual-patch-<CVE>, job summary):
+# blocked passes; every other verdict fails (see the README table).
+# Call it daily while the Mitigate ticket is open: the run that fails with
+# origin-not-vulnerable is the signal to remove the rule.
+#
+# Deliberately does NOT use step-security/harden-runner: this workflow runs in
+# the caller's context and may be consumed by private repos where third-party
+# CI telemetry is not acceptable. The hosts it reaches: github.com (nuclei and
+# templates releases), origin-url and edge-url.
+
+on:
+  workflow_call:
+    inputs:
+      cve:
+        description: 'CVE id the virtual patch blocks, e.g. CVE-2026-12345'
+        required: true
+        type: string
+      edge-url:
+        description: 'URL through the WAF (the public endpoint)'
+        required: true
+        type: string
+      origin-url:
+        description: 'URL of the same service on staging (never production), without the WAF or with it in detect-only mode; its host must differ from edge-url'
+        required: true
+        type: string
+      template-sha256:
+        description: 'SHA-256 of the nuclei-templates file for the CVE, as a reviewer read it; the template path refuses to run without it (template-not-reviewed)'
+        default: ''
+        type: string
+      payload-file:
+        description: 'Optional raw HTTP request file in the calling repo (path from its root), used when the templates release has no check for the CVE yet; its SHA-256 goes into the evidence'
+        default: ''
+        type: string
+      payload-match:
+        description: 'Regex a vulnerable response (status line, headers and body) matches; required with payload-file'
+        default: ''
+        type: string
+      block-status:
+        description: 'Comma-separated HTTP status codes that count as blocked'
+        default: '403'
+        type: string
+      block-marker:
+        description: 'Optional regex the edge response must match: the WAF block page, ideally the id of the CVE rule'
+        default: ''
+        type: string
+      approved-non-get:
+        description: 'Let a check that sends a request other than GET or HEAD run, after a reviewer read it; intrusive templates never run'
+        default: false
+        type: boolean
+      insecure-tls:
+        description: 'Skip TLS certificate checks (a self-signed staging origin); the default verifies both URLs'
+        default: false
+        type: boolean
+      version:
+        description: 'nuclei release (no leading v); bump with the pinned-tool review'
+        default: '3.11.1'
+        type: string
+      version-sha256:
+        description: 'SHA-256 of nuclei_<version>_linux_<arch>.zip; needed only for a non-default version, for the runner architecture of runs-on'
+        default: ''
+        type: string
+      templates-version:
+        description: 'nuclei-templates release (no leading v); a newer release may carry the CVE check'
+        default: '10.5.4'
+        type: string
+      templates-sha256:
+        description: 'SHA-256 of the nuclei-templates source archive of the tag; needed only for a non-default templates-version'
+        default: ''
+        type: string
+      runs-on:
+        description: 'Runner label; use ubuntu-latest in a repo without the Blacksmith app'
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      timeout-minutes:
+        description: 'Job timeout'
+        default: 15
+        type: number
+      actions-ref:
+        description: >-
+          Ref or commit SHA of sparkgeo/github-actions to load the nuclei
+          composite from. Pin this to the SAME SHA you pinned
+          dast-virtual-patch.yml to, so the whole workflow is immutable.
+        required: true
+        type: string
+    outputs:
+      verdict:
+        description: 'blocked, not-blocked, origin-not-vulnerable, origin-error, edge-error, edge-blocks-everything, no-check, refused, template-not-reviewed, invalid-input or tool-error'
+        value: ${{ jobs.verify.outputs.verdict }}
+
+# No permissions block: a reusable workflow inherits the caller job's granted
+# permissions. The caller grants `contents: read`. See README.
+jobs:
+  verify:
+    name: Virtual patch (${{ inputs.cve }})
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    # Never two runs against one edge for one CVE at a time.
+    concurrency:
+      group: dast-virtual-patch-${{ github.repository }}-${{ inputs.cve }}-${{ inputs.edge-url }}
+      cancel-in-progress: false
+    outputs:
+      verdict: ${{ steps.verify.outputs.verdict || steps.outcome.outputs.verdict }}
+    steps:
+      # A bad path skips the checkout; virtual-patch.sh then gives invalid-input.
+      - name: Check payload-file path
+        id: payload-path
+        if: ${{ inputs.payload-file != '' }}
+        env:
+          PAYLOAD_FILE: ${{ inputs.payload-file }}
+        run: |
+          case "${PAYLOAD_FILE}" in /*|*..*|*$'\n'*) ;; *) echo "ok=true" >> "${GITHUB_OUTPUT}" ;; esac
+
+      - name: Checkout the payload file
+        if: ${{ steps.payload-path.outputs.ok == 'true' }}
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          path: .caller
+          sparse-checkout: ${{ inputs.payload-file }}
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+          dissociate: true
+
+      # Load the composite action at the caller's actions-ref into a fixed
+      # path, then invoke it locally. Immutable only when actions-ref is a
+      # commit SHA (the Outcome step warns otherwise).
+      - name: Checkout nuclei composite action
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref || 'actions-ref is empty' }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: |
+            .github/actions/nuclei
+          persist-credentials: false
+          dissociate: true
+
+      # Installs the checksum-verified nuclei binary and templates release only.
+      - name: Install nuclei and the templates
+        uses: ./.sparkgeo-github-actions/.github/actions/nuclei
+        with:
+          target-url: ${{ inputs.origin-url }}
+          scan: "false"
+          version: ${{ inputs.version }}
+          version-sha256: ${{ inputs.version-sha256 }}
+          templates-version: ${{ inputs.templates-version }}
+          templates-sha256: ${{ inputs.templates-sha256 }}
+
+      # Runs even when the install failed, so the verdict is tool-error, not empty.
+      - name: Verify the virtual patch
+        id: verify
+        if: ${{ !cancelled() }}
+        env:
+          CVE: ${{ inputs.cve }}
+          ORIGIN_URL: ${{ inputs.origin-url }}
+          EDGE_URL: ${{ inputs.edge-url }}
+          PAYLOAD_FILE: ${{ inputs.payload-file }}
+          CALLER_DIR: ${{ github.workspace }}/.caller
+          TEMPLATE_SHA256: ${{ inputs.template-sha256 }}
+          INSECURE_TLS: ${{ inputs.insecure-tls }}
+          PAYLOAD_MATCH: ${{ inputs.payload-match }}
+          BLOCK_STATUS: ${{ inputs.block-status }}
+          BLOCK_MARKER: ${{ inputs.block-marker }}
+          APPROVED_NON_GET: ${{ inputs.approved-non-get }}
+          TEMPLATES_VERSION: ${{ inputs.templates-version }}
+        run: |
+          TEMPLATES_DIR="${RUNNER_TEMP}/nuclei-templates" NUCLEI="${RUNNER_TEMP}/nuclei" \
+            OUT_DIR="${RUNNER_TEMP}/virtual-patch" \
+            bash .sparkgeo-github-actions/.github/actions/nuclei/virtual-patch.sh
+
+      # Only the evidence file: the stored responses can hold what the origin leaked.
+      - name: Upload evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: virtual-patch-${{ inputs.cve }}
+          path: ${{ runner.temp }}/virtual-patch/virtual-patch-*.json
+          if-no-files-found: ignore
+          retention-days: 90
+
+      - name: Outcome
+        id: outcome
+        if: ${{ always() }}
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+          VERDICT: ${{ steps.verify.outputs.verdict }}
+        run: |
+          # The script did not run (its checkout failed): still give a verdict.
+          if [ -z "${VERDICT}" ]; then
+            echo "verdict=tool-error" >> "${GITHUB_OUTPUT}"
+            echo "::error title=dast-virtual-patch::virtual-patch.sh did not run: tool-error"
+          fi
+          if ! [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning title=dast-virtual-patch::actions-ref ${ACTIONS_REF} is not a commit SHA, so the check code can change under this pin; set it to the SHA dast-virtual-patch.yml is pinned to"
+          fi

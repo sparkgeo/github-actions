@@ -54,6 +54,8 @@ The written *Mitigate* procedure for a high-value asset or a CVE that cannot be 
 3. The finding is **Mitigated** only when every layer assumed to cover it is recorded as prevented or detected. One layer at logged or missed leaves the finding open at its original row
 4. Attach the per-layer results to the ticket; the downgrade expires when the next run records any layer below the outcome it was credited with (prevented to anything less, or detected to logged or missed)
 
+A WAF virtual patch is one such layer. [`dast-virtual-patch.yml`](../.github/workflows/dast-virtual-patch.yml) (#276) records it as prevented: the CVE's check matches the origin and is blocked at the edge. Run it daily while the ticket is open; it fails with `origin-not-vulnerable` once the patch lands, the signal to remove the rule. It is the one sanctioned exception to "active scans never target production": `edge-url` is the production endpoint, so follow these rules of engagement before the first run. The exception covers only a control GET and the single reviewed check (a `template-sha256`-bound template or a reviewed `payload-file`); `origin-url` is staging, never production with the WAF in detect-only mode.
+
 ## 6. Re-validation gate
 
 A finding fixed by a configuration, rule, or control change closes only after the technique is re-run and recorded as **prevented** or **detected**. The re-run result is linked on the ticket before it is closed. Code fixes close on the merged PR plus a passing re-scan; they do not need an emulation run.
