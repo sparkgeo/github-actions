@@ -30,7 +30,7 @@ run() {  # <findings> <out> [args]; sets rc
   local in="$1" out="$2"; shift 2
   set +e
   GITHUB_OUTPUT="${TMP}/gh-output" python3 -I "${OVR}" --findings "${in}" --output "${TMP}/${out}.json" \
-    --feeds-dir "${TMP}/feeds" --snapshot-tag threat-feeds-2026-10-07 "$@" > "${TMP}/${out}.log" 2>&1
+    --feeds-dir "${FEEDS:-${TMP}/feeds}" --snapshot-tag threat-feeds-2026-10-07 "$@" > "${TMP}/${out}.log" 2>&1
   rc=$?
   set -e
 }
@@ -105,6 +105,58 @@ run "${LODASH}" rt --runtime-relevance "${FIX}/runtime-relevance.json"
 [ "$(ov rt CVE-2020-28500 '.applied | join(",")')" = "up:kev,down:runtime-relevance" ] || fail "runtime reasons"
 [ "$(sev rt CVE-2021-23337)" = "4.0" ] || fail "not-loaded 8.1 should drop to medium"
 [ "$(sev rt CVE-2025-13465)" = "9.0" ] || fail "no export entry, must not drop"
+
+echo "== downgrade with only 30 days of history: LEV window too short, nothing lowered"
+run "${LODASH}" short --epss-history "${TMP}/epss-2026-09-07.json" --downgrade true
+[ "${rc}" -eq 0 ] || fail "rc ${rc}: $(cat "${TMP}/short.log")"
+[ "$(sev short CVE-2021-23337)" = "8.1" ] || fail "lowered on a 30-day LEV window"
+grep -q 'spans less than 60 days' "${TMP}/short.log" || fail "short-window notice missing"
+
+echo "== a KEV entry without a parsable dateAdded still counts as KEV"
+jq '.entries |= map(del(.first_seen))' "${TMP}/feeds/kev.json" > "${TMP}/kev-nodate.json"
+mkdir -p "${TMP}/feeds-nodate"
+cp "${TMP}/kev-nodate.json" "${TMP}/feeds-nodate/kev.json"
+cp "${TMP}/feeds/epss.json" "${TMP}/feeds-nodate/epss.json"
+FEEDS="${TMP}/feeds-nodate" run "${LODASH}" kevnodate
+[ "$(sev kevnodate CVE-2020-28500)" = "9.0" ] || fail "KEV entry without first_seen not raised"
+
+echo "== KEV off with history: LEV (a KEV stand-in) does not raise either"
+run "${LODASH}" nokev --epss-history "${HIST[@]}" --kev false
+[ "$(sev nokev CVE-2020-8203)" = "7.4" ] || fail "LEV raised with kev false"
+[ "$(sev nokev CVE-2025-13465)" = "9.0" ] || fail "EPSS uplift lost with kev false"
+
+echo "== EPSS threshold is inclusive"
+run "${LODASH}" edge --epss-threshold 0.15
+[ "$(sev edge CVE-2025-13465)" = "9.0" ] || fail "EPSS equal to the threshold not raised"
+
+echo "== downgrade: a CVE missing from the EPSS feed is unknown and never lowered"
+mkdir -p "${TMP}/feeds-gap"
+cp "${TMP}/feeds/kev.json" "${TMP}/feeds-gap/kev.json"
+grep -v '^CVE-2021-23337,' "${FIX}/epss-2026-10-07.csv" > "${TMP}/epss-gap.csv"
+python3 -I "${NORM}" --feed epss --input "${TMP}/epss-gap.csv" --output "${TMP}/feeds-gap/epss.json" --now 2026-10-07T13:00:00Z
+FEEDS="${TMP}/feeds-gap" run "${LODASH}" gap --epss-history "${HIST[@]}" --downgrade true
+[ "${rc}" -eq 0 ] || fail "rc ${rc}: $(cat "${TMP}/gap.log")"
+[ "$(sev gap CVE-2021-23337)" = "8.1" ] || fail "missing EPSS lowered: $(sev gap CVE-2021-23337)"
+
+echo "== runtime relevance: one workload that loads the package keeps the finding"
+jq '.entries += [{"workload": "default/worker", "cve": "CVE-2021-23337", "package": "lodash", "relevant": true}]' \
+  "${FIX}/runtime-relevance.json" > "${TMP}/rt-mixed.json"
+run "${LODASH}" rtmix --runtime-relevance "${TMP}/rt-mixed.json"
+[ "$(sev rtmix CVE-2021-23337)" = "8.1" ] || fail "dropped although another workload loads it"
+[ "$(sev rtmix CVE-2020-28500)" = "7.0" ] || fail "unanimous not-loaded entry no longer drops"
+echo '{"generated_at": "2026-10-07T03:00:00Z"}' > "${TMP}/rt-bad.json"
+run "${LODASH}" rtbad --runtime-relevance "${TMP}/rt-bad.json"
+[ "${rc}" -eq 1 ] || fail "export without entries accepted (rc ${rc})"
+
+echo "== package names from the lockfile are escaped in notices and the summary"
+jq '(.results[].packages[] | select(.package.name == "lodash") | .package.name) = "lodash\n::error::injected|x"' \
+  "${LODASH}" > "${TMP}/lodash-inj.json"
+: > "${TMP}/summary.md"
+run "${TMP}/lodash-inj.json" inj --summary "${TMP}/summary.md"
+[ "${rc}" -eq 0 ] || fail "rc ${rc}: $(cat "${TMP}/inj.log")"
+grep -q '^::error::' "${TMP}/inj.log" && fail "workflow command injected through a package name"
+grep -q 'lodash%0A::error::injected|x' "${TMP}/inj.log" || fail "notice not escaped: $(cat "${TMP}/inj.log")"
+grep -q '| lodash ::error::injected\\|x |' "${TMP}/summary.md" || fail "summary cell not escaped: $(cat "${TMP}/summary.md")"
 
 echo "== malicious-package advisories pass through and still block"
 run "${MAL}" mal --epss-history "${HIST[@]}"

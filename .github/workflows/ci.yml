@@ -4174,10 +4174,6 @@ jobs:
             exit 1
           fi
 
-  # Dogfood the app lint gate by calling the reusable workflow directly.
-  # (MegaLinter has no composite under .github/actions — its only reliable gate
-  # is its exit code, which needs continue-on-error + if:always; those are
-  # job-step features composite-internal steps don't support. See lint-app.yml.)
   # EPSS/KEV/LEV override (#80): script fixtures, then the composite itself on
   # recorded osv-scanner output with fixture feeds, gated by severity-gate.
   epss-kev-override:
@@ -4245,6 +4241,29 @@ jobs:
           echo "uplifted=${UP} downgraded=${DOWN} gate max-severity=${MAX}"
           [ "${UP}" = "3" ] && [ "${DOWN}" = "1" ] && [ "${MAX}" = "critical" ]
 
+      # The default caller case: no history releases found. LEV is unknown, so
+      # nothing is lowered, and the empty list must not break the composite.
+      - id: nohist
+        uses: ./.github/actions/epss-kev-override
+        with:
+          findings-file: tests/severity-gate/fixtures/osv-node-cvss-8.1.json
+          feeds-dir: ${{ steps.fixture.outputs.dir }}
+          snapshot-tag: fixture
+          epss-history: ""
+          downgrade: "true"
+
+      - name: Check the no-history run
+        env:
+          DOWN: ${{ steps.nohist.outputs.downgraded }}
+        run: |
+          set -euo pipefail
+          echo "downgraded=${DOWN}"
+          [ "${DOWN}" = "0" ]
+
+  # Dogfood the app lint gate by calling the reusable workflow directly.
+  # (MegaLinter has no composite under .github/actions — its only reliable gate
+  # is its exit code, which needs continue-on-error + if:always; those are
+  # job-step features composite-internal steps don't support. See lint-app.yml.)
   lint-app:
     name: Lint App
     permissions:

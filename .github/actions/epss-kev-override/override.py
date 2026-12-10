@@ -49,6 +49,10 @@ from datetime import date, timedelta
 ROWS = [("critical", 9.0), ("high", 7.0), ("medium", 4.0), ("low", 0.1), ("none", 0.0)]
 CVE = re.compile(r"^CVE-\d{4}-\d+$")
 WINDOW = 30
+# The downgrade needs LEV over the full history window (snapshots 60 days
+# apart): a shorter window only gives a lower bound, which is safe for the
+# uplift but not for lowering a row.
+DOWNGRADE_SPAN = 60
 
 
 def row(score):
@@ -98,6 +102,16 @@ def lev(cve, snapshots):
     return round(1 - p, 6)
 
 
+def esc(s):
+    """Workflow-command data escaping: names and IDs come from the scanned PR's lockfiles."""
+    return str(s).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def cell(s):
+    """One markdown table cell: no line breaks, no column breaks."""
+    return str(s).replace("\r", " ").replace("\n", " ").replace("|", "\\|")
+
+
 def automatable(vulns):
     for v in vulns:
         for s in v.get("severity") or []:
@@ -134,14 +148,22 @@ def main():
     by_date = {d: s for d, s in map(epss_snapshot, a.epss_history)}
     by_date[current[0]] = current[1]
     snapshots = sorted(by_date.items())
+    full_window = (snapshots[-1][0] - snapshots[0][0]).days >= DOWNGRADE_SPAN
+    if use_down and not full_window:
+        print(f"::notice title=epss-kev-override::EPSS history spans less than {DOWNGRADE_SPAN} days; nothing is downgraded")
 
-    not_loaded = set()
+    # A (package, CVE) pair drops only when every row for it says relevant: false;
+    # one workload that loads it (or does not know) keeps the finding where it is.
+    verdicts = {}
     if a.runtime_relevance:
         with open(a.runtime_relevance, encoding="utf-8") as f:
             export = json.load(f)
-        for e in export.get("entries", export) if isinstance(export, dict) else export:
-            if e.get("relevant") is False:
-                not_loaded.add((e.get("package"), e.get("cve")))
+        entries = export.get("entries") if isinstance(export, dict) else export
+        if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+            sys.exit(f"{a.runtime_relevance}: expected a list of entries (or an object with an 'entries' list)")
+        for e in entries:
+            verdicts.setdefault((e.get("package"), e.get("cve")), set()).add(e.get("relevant"))
+    not_loaded = {k for k, v in verdicts.items() if v == {False}}
 
     with open(a.findings, encoding="utf-8") as f:
         doc = json.load(f)
@@ -162,18 +184,21 @@ def main():
                     m = current[1].get(c, {})
                     per[c] = {"epss": m.get("epss"), "percentile": m.get("percentile"),
                               "kev_date_added": kev.get(c), "lev": lev(c, snapshots)}
-                on_kev = use_kev and any(p["kev_date_added"] for p in per.values())
+                # Membership, not the date: an entry whose dateAdded did not parse is still on KEV.
+                on_kev = use_kev and any(c in kev for c in cves)
                 hot_epss = any((p["epss"] or 0) >= a.epss_threshold for p in per.values())
-                hot_lev = any(p["lev"] is not None and p["lev"] >= a.lev_threshold for p in per.values())
+                # LEV stands in for KEV (NIST CSWP 41), so kev: false turns it off too.
+                hot_lev = use_kev and any(p["lev"] is not None and p["lev"] >= a.lev_threshold for p in per.values())
                 applied, new = [], score
                 if on_kev or hot_epss or hot_lev:
                     if new < 9.0:
                         new = 9.0
                         applied.append("up:" + ",".join(
                             r for r, hit in (("kev", on_kev), ("epss", hot_epss), ("lev", hot_lev)) if hit))
-                elif use_down and new >= 7.0 and all(
-                        (p["epss"] or 0) < a.downgrade_epss and not p["kev_date_added"]
-                        and p["lev"] is not None and p["lev"] < a.downgrade_lev for p in per.values()):
+                # A CVE missing from the EPSS feed is unknown, not unlikely: never downgrade it.
+                elif use_down and full_window and new >= 7.0 and all(
+                        p["epss"] is not None and float(p["epss"]) < a.downgrade_epss and c not in kev
+                        and p["lev"] is not None and p["lev"] < a.downgrade_lev for c, p in per.items()):
                     new = down_one(new)
                     applied.append("down:likelihood")
                 if not_loaded and all((name, c) in not_loaded for c in cves) and row(new) < 3:
@@ -181,7 +206,7 @@ def main():
                     applied.append("down:runtime-relevance")
                 group_vulns = [vulns[i] for i in g.get("ids") or [] if i in vulns]
                 ssvc = {"automatable": automatable(group_vulns)}
-                if any(p["kev_date_added"] for p in per.values()):
+                if any(c in kev for c in cves):
                     ssvc["exploitation"] = "active"
                 g["override"] = {"original_max_severity": raw, "applied": applied, "snapshot": a.snapshot_tag,
                                  "cves": per, "ssvc": ssvc}
@@ -199,7 +224,7 @@ def main():
         json.dump(doc, f, indent=2)
 
     for name, ids, cves, old, new, applied in changes:
-        print(f"::notice title=epss-kev-override::{name} {ids} ({','.join(cves)}): "
+        print(f"::notice title=epss-kev-override::{esc(name)} {esc(ids)} ({','.join(cves)}): "
               f"{ROWS[row(old)][0]} {old} -> {ROWS[row(new)][0]} {new} [{' '.join(applied)}]")
     up = sum(1 for c in changes if any(x.startswith("up:") for x in c[5]))
     print(f"{up} finding(s) raised, {len(changes) - up} lowered")
@@ -215,7 +240,10 @@ def main():
             else:
                 f.write("| Package | Advisory | CVEs | From | To | Why |\n|---|---|---|---|---|---|\n")
                 for name, ids, cves, old, new, applied in changes:
-                    f.write(f"| {name} | {ids} | {', '.join(cves)} | {old} | {new} | {' '.join(applied)} |\n")
+                    f.write(f"| {cell(name)} | {cell(ids)} | {', '.join(cves)} | {old} | {new} | {' '.join(applied)} |\n")
+            # Attribution lines from docs/threat-feeds.md.
+            f.write("\nSource: CISA Known Exploited Vulnerabilities catalog (CC0 1.0)  \n"
+                    "EPSS scores by the FIRST EPSS SIG (https://www.first.org/epss/), generated by Empirical Security\n")
 
 
 if __name__ == "__main__":

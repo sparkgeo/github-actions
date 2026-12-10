@@ -147,9 +147,9 @@ move it (plan Step 25, Remediation SLA Table):
 
 | Rule | Condition, per advisory (all its CVE aliases) | Effect |
 |---|---|---|
-| Up | EPSS ≥ `epss-threshold` (default 0.10), or on CISA KEV, or NIST LEV ≥ 0.5 (counts as a KEV hit) | critical (9.0) |
-| Down, `downgrade: true` | CVSS high or critical, and every CVE has EPSS < 0.01, is not on KEV, and has LEV < 0.1 | one row down |
-| Runtime relevance, `runtime-relevance-file` | every CVE is `relevant: false` for that package in the #179 export | one row down, after the others |
+| Up | EPSS ≥ `epss-threshold` (default 0.10), or on CISA KEV, or NIST LEV ≥ 0.5 (counts as a KEV hit; `kev: false` turns off both) | critical (9.0) |
+| Down, `downgrade: true` | CVSS high or critical, and every CVE is in the EPSS feed with EPSS < 0.01, is not on KEV, and has LEV < 0.1. A CVE missing from the feed is unknown and blocks the downgrade, and so does EPSS history spanning less than 60 days | one row down |
+| Runtime relevance, `runtime-relevance-file` (composite input only: `dep-scan-app.yml` does not pass it until the #179 export exists) | every CVE is `relevant: false` for that package in every row of the #179 export; one workload that loads it, or does not know, keeps the row | one row down, after the others |
 
 A moved finding takes the floor score of its new row (9.0, 7.0, 4.0, 0.1), and
 each of its advisories the matching `database_specific.severity` label, which

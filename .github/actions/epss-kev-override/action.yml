@@ -32,7 +32,7 @@ inputs:
     description: "EPSS score at or above which a finding is raised to critical."
     default: "0.10"
   kev:
-    description: "Raise any finding whose CVE is on CISA KEV to critical."
+    description: "Raise any finding whose CVE is on CISA KEV, or has LEV >= lev-threshold, to critical. `false` turns off both."
     default: "true"
   lev-threshold:
     description: "NIST LEV at or above which a CVE counts as a KEV hit."
