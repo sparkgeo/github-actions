@@ -1415,6 +1415,8 @@ repos:
 
 **Install.** semgrep publishes no standalone binary, so the composite installs from PyPI with `pip install --require-hashes --no-deps` against `.github/actions/semgrep/requirements.txt`, a complete hash-locked set of semgrep and its dependencies. The lock overrides semgrep's `mcp==1.29.0` pin with a patched mcp; the header of the file gives the `uv pip compile` command to regenerate it. Bumps come from the central Renovate runner (#86).
 
+**DefectDojo (#20).** `defectdojo: true` re-imports the semgrep JSON from default-branch runs as the DefectDojo test `<sarif-category> <directory>` (default `semgrep .`; give each call on one directory its own `sarif-category`). A scan that covered no file or reported errors (for example a per-file timeout) is not imported, because the re-import would close findings it did not see. DefectDojo deduplicates semgrep findings on rule, file, line and CWE, so moving code closes the old finding and opens a new one (scan type `Semgrep JSON Report`: ERROR is High, WARNING is Medium), also after a failed gate, never from pull requests. Pass the two secrets as for [Dependency Scan (App)](#dependency-scan--app-osv-scanner).
+
 ### SAST Scan (CodeQL)
 
 The deep SAST tier. [CodeQL](https://codeql.github.com/) builds a database of the code and runs data-flow and taint queries that follow untrusted input across files and function calls, which pattern matching (`sast-precommit.yml`) cannot do. Alerts appear in the Security tab under Code scanning; the `codeql-gate` composite makes them a blocking check.
@@ -1445,7 +1447,57 @@ jobs:
 
 **Accepted risk.** The gate reads the SARIF from this run, not Code Scanning, so dismissing an alert in the Security tab does not stop it blocking. Exclude an accepted finding in a CodeQL config file passed as `config-file`: `query-filters` (exclude a query id) or `paths-ignore`, with the reason in a comment. The config file is read from the pull request's checkout, so put it under CODEOWNERS: a PR that edits it can switch queries off. Dismiss the alert in the Security tab as well, so the record is audited.
 
-**Private repositories.** Code Scanning upload needs GitHub Code Security. Set `sarif-upload: false`; the gate still runs on the SARIF kept as a workflow artifact.
+**Private repositories.** CodeQL's licence allows automated analysis (CI) only on open-source codebases (an OSI-approved licence); a private, non-open-source repository needs GitHub Code Security (GitHub Advanced Security), which also covers the Code Scanning upload. Without it, use `sast-precommit.yml` for SAST; #314 tracks Opengrep as the open-source option.
+
+**DefectDojo (#20).** `defectdojo: true` re-imports each language's SARIF from default-branch runs as its own DefectDojo test, `codeql <language>` (scan type `SARIF`), so one language's import never closes another's findings. A separate job imports one language at a time, because parallel first imports would race to create the DefectDojo product and engagement; a language whose analysis failed imports nothing. Call `sast-scan.yml` once per repository: two calls would share the `codeql <language>` tests and close each other's findings. Same secrets as the other gates (see [Dependency Scan (App)](#dependency-scan--app-osv-scanner)).
+
+### SAST deployment-branch gate (#20)
+
+A branch such as `main`, `staging` or `prod` is promotable when the SAST gates and the coverage threshold pass on the merge commit. There is no separate quality-gate server: SonarQube was dropped because SonarQube Cloud is paid and the free Community Build analyses only the main branch. Findings go to DefectDojo (#185), which keeps the history, trends and SLA deadlines across repositories.
+
+```yaml
+# .github/workflows/deploy-gate.yml  (in each consuming repo)
+name: Deployment gate
+on:
+  push:
+    branches: [main, staging, prod]
+jobs:
+  semgrep:
+    uses: sparkgeo/github-actions/.github/workflows/sast-precommit.yml@<SHA>
+    permissions:
+      contents: read
+      actions: read            # SARIF upload on private repositories
+      security-events: write
+    with:
+      actions-ref: <SHA>
+      fail-on-severity: high
+      defectdojo: true   # imports from the default branch only; staging/prod gate without importing
+    secrets:
+      DEFECTDOJO_URL: ${{ secrets.DEFECTDOJO_URL }}
+      DEFECTDOJO_TOKEN: ${{ secrets.DEFECTDOJO_TOKEN }}
+  codeql:   # open-source repositories, or private ones with GitHub Code Security
+    uses: sparkgeo/github-actions/.github/workflows/sast-scan.yml@<SHA>
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    with:
+      actions-ref: <SHA>
+      fail-on-severity: high
+      defectdojo: true
+    secrets:
+      DEFECTDOJO_URL: ${{ secrets.DEFECTDOJO_URL }}
+      DEFECTDOJO_TOKEN: ${{ secrets.DEFECTDOJO_TOKEN }}
+  tests:
+    uses: sparkgeo/github-actions/.github/workflows/test-python.yml@<SHA>   # or test-node.yml, test-go.yml
+    permissions:
+      contents: read
+    with:
+      actions-ref: <SHA>
+      coverage-threshold: 80
+```
+
+Make the gate jobs required checks on the deployment branches. DefectDojo imports run only from the default branch: `staging` and `prod` still gate, but code that exists only on those branches is not imported until it reaches the default branch. Not covered: SonarQube's maintainability metrics (code smells, duplication).
 
 ### Tagging standard
 

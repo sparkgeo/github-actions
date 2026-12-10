@@ -37,6 +37,14 @@ on:
         description: 'SARIF category; give each call its own when one workflow runs this more than once'
         default: 'semgrep'
         type: string
+      defectdojo:
+        description: 'Re-import the findings into DefectDojo from default-branch runs (needs the DEFECTDOJO_URL and DEFECTDOJO_TOKEN secrets; skipped when they are unset or on pull requests)'
+        default: false
+        type: boolean
+      defectdojo-environment:
+        description: 'DefectDojo environment for the import: production, staging, development or test'
+        default: 'production'
+        type: string
       actions-ref:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the semgrep
@@ -61,6 +69,11 @@ on:
       critical-count:
         description: 'CRITICAL findings'
         value: ${{ jobs.semgrep.outputs.critical-count }}
+    secrets:
+      DEFECTDOJO_URL:
+        required: false
+      DEFECTDOJO_TOKEN:
+        required: false
 
 # No permissions block: a reusable workflow inherits the caller job's granted
 # permissions. The caller grants `contents: read` (always) and adds
@@ -92,7 +105,9 @@ jobs:
           repository: sparkgeo/github-actions
           ref: ${{ inputs.actions-ref }}
           path: .sparkgeo-github-actions
-          sparse-checkout: .github/actions/semgrep
+          sparse-checkout: |
+            .github/actions/semgrep
+            .github/actions/defectdojo-import
           persist-credentials: false
 
       - id: semgrep
@@ -104,3 +119,36 @@ jobs:
           exclude: ${{ inputs.exclude }}
           sarif-upload: ${{ inputs.sarif-upload }}
           sarif-category: ${{ inputs.sarif-category }}
+
+      # DefectDojo hand-off (#185, #20). Imports only from the default branch
+      # (push, schedule or dispatch there): a pull request scans a changed tree,
+      # and its import would close the default branch's findings. Runs after a
+      # failed gate so the queue gets the findings, but not when the scan left
+      # no results file, scanned no file, or reported errors (a file that timed
+      # out reports nothing): the import closes every finding missing from it. continue-on-error: a DefectDojo outage or a bad token
+      # warns without failing the scan's check.
+      - name: Explain a skipped DefectDojo import
+        if: >-
+          ${{ !cancelled() && inputs.defectdojo && steps.semgrep.outputs.json != ''
+          && (steps.semgrep.outputs.scanned == '0' || steps.semgrep.outputs.errors != '0') }}
+        env:
+          SCANNED: ${{ steps.semgrep.outputs.scanned }}
+          ERRORS: ${{ steps.semgrep.outputs.errors }}
+        run: echo "::warning title=semgrep::DefectDojo import skipped (files scanned ${SCANNED}, errors ${ERRORS}); a partial result would close findings it did not see"
+
+      - name: Re-import into DefectDojo
+        if: >-
+          ${{ !cancelled() && inputs.defectdojo
+          && (github.event_name == 'schedule' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+          && steps.semgrep.outputs.json != '' && steps.semgrep.outputs.scanned != '0'
+          && steps.semgrep.outputs.errors == '0' }}
+        continue-on-error: true
+        uses: ./.sparkgeo-github-actions/.github/actions/defectdojo-import
+        with:
+          file: ${{ steps.semgrep.outputs.json }}
+          scan-type: Semgrep JSON Report
+          # The SARIF category tells two calls on one directory apart.
+          test-title: ${{ inputs.sarif-category }} ${{ inputs.directory }}
+          environment: ${{ inputs.defectdojo-environment }}
+          url: ${{ secrets.DEFECTDOJO_URL }}
+          token: ${{ secrets.DEFECTDOJO_TOKEN }}
