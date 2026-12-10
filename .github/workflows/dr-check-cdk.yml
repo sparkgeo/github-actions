@@ -1,0 +1,116 @@
+name: DR Check (CDK)
+
+# Reusable DR-readiness check for AWS CDK apps (SecOps plan Steps 8 and 19;
+# issue #94): synthesises with CDK_NAG=1 so the app registers cdk-nag's NIST
+# 800-53 rev 5 pack, keeps the backup and recovery rules
+# (policies/dr/cdk-nag-rules.txt), annotates each finding at the line that
+# created the construct, keeps one PR comment updated, and fails only on
+# strict-rules. Advisory by default, like dr-check-tofu.yml (#93).
+#
+# Deliberately does NOT use step-security/harden-runner: this workflow runs in
+# the caller's context and may be consumed by private repos where third-party
+# CI telemetry is not acceptable. The hosts it reaches: registry.npmjs.org
+# (or PyPI) for the app's dependencies and the aws-cdk CLI.
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: 'Directory holding cdk.json'
+        default: '.'
+        type: string
+      runtime:
+        description: 'node|python'
+        default: 'node'
+        type: string
+      rules:
+        description: 'Comma-separated cdk-nag rule names to report (default: resilience subset)'
+        default: ''
+        type: string
+      strict-rules:
+        description: 'Comma-separated rule names that fail the job'
+        default: ''
+        type: string
+      comment:
+        description: 'Keep one PR comment up to date with the findings (needs pull-requests: write)'
+        default: true
+        type: boolean
+      runs-on:
+        description: >-
+          Runner label. Default: Blacksmith x64. Use ubuntu-latest in repos
+          without the Blacksmith GitHub App (otherwise the job waits for a
+          runner until GitHub cancels it).
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      timeout-minutes:
+        description: 'Job timeout (dependency install plus cdk synth)'
+        default: 30
+        type: number
+      actions-ref:
+        description: >-
+          Ref or commit SHA of sparkgeo/github-actions to load the cdk-nag
+          composite from. Pin this to the SAME SHA you pinned dr-check-cdk.yml
+          to, so the whole workflow is immutable.
+        default: 'main'
+        type: string
+    outputs:
+      violation-count:
+        description: 'Resilience violations'
+        value: ${{ jobs.cdk-nag.outputs.violation-count }}
+      blocking-count:
+        description: 'Findings on strict-rules (they fail the job)'
+        value: ${{ jobs.cdk-nag.outputs.blocking-count }}
+
+# No permissions block: a reusable workflow inherits the caller job's granted
+# permissions. The caller grants `contents: read` and `pull-requests: write`
+# (the PR comment). See README.
+jobs:
+  cdk-nag:
+    name: cdk-nag resilience rules
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    # A newer push to the same ref replaces a running check of the same app.
+    concurrency:
+      group: dr-check-cdk-${{ github.repository }}-${{ github.workflow }}-${{ github.ref }}-${{ inputs.working-directory }}
+      cancel-in-progress: true
+    outputs:
+      violation-count: ${{ steps.nag.outputs.violation-count }}
+      blocking-count: ${{ steps.nag.outputs.blocking-count }}
+    steps:
+      - name: Checkout repository under test
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+          dissociate: true  # the composite checkout below shares the Blacksmith git mirror
+
+      # Load the composite action at the caller's actions-ref into a fixed
+      # path, then invoke it locally. Immutable only when actions-ref is a
+      # commit SHA (the Outcome step warns otherwise).
+      - name: Checkout cdk-nag composite action
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: |
+            .github/actions/cdk-nag
+            policies/dr
+          persist-credentials: false
+
+      - id: nag
+        uses: ./.sparkgeo-github-actions/.github/actions/cdk-nag
+        with:
+          working-directory: ${{ inputs.working-directory }}
+          runtime: ${{ inputs.runtime }}
+          rules: ${{ inputs.rules }}
+          strict-rules: ${{ inputs.strict-rules }}
+          comment: ${{ inputs.comment }}
+
+      - name: Outcome
+        if: ${{ always() }}
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          if ! [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning title=dr-check-cdk::actions-ref ${ACTIONS_REF} is not a commit SHA, so the check code can change under this pin; set it to the SHA dr-check-cdk.yml is pinned to"
+          fi
