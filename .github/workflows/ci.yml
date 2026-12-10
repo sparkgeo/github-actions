@@ -5114,12 +5114,13 @@ jobs:
 
   # Image mode of build-provenance (#285): push a tiny image to GHCR, attest
   # it by digest (provenance and SBOM pushed to the registry as OCI
-  # referrers), then verify from the registry. Pushes packages, so push to
-  # main only, never on PRs. A second image with no attestation must fail
-  # verification. Old versions are pruned in provenance-image-prune.
+  # referrers), then verify from the registry. Pushes packages, so it runs
+  # on push to main and on a manual dispatch, never on PRs. A second image
+  # with no attestation must fail verification. Old versions are pruned in
+  # provenance-image-prune.
   provenance-image-push:
     name: Build Provenance Image (push)
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 10
     permissions:
