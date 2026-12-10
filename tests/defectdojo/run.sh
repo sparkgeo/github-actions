@@ -103,7 +103,8 @@ case "${1:-}" in
     [ "$(api "findings/?test=${test_id}&active=true" | jq .count)" = "2" ] || fail "Trivy import closed SARIF findings"
 
     echo "== a bad token fails with the HTTP status"
-    must_fail "bad token" "returned HTTP 401" \
+    # DRF token auth sends no WWW-Authenticate header, so an invalid token is a 403.
+    must_fail "bad token" "returned HTTP 403" \
       imp_as "${URL}" not-a-token "${F}/findings.sarif" SARIF
 
     echo "== SLA setup assigns the non-production configuration"
