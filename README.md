@@ -1501,45 +1501,33 @@ Make the gate jobs required checks on the deployment branches. DefectDojo import
 
 ### SAST scheduled rescan (#21)
 
-The pull request scans and the deployment gate run only when code changes. A weekly run on the default branch picks up new semgrep rules and CodeQL queries without a new commit, and re-imports the results into DefectDojo. Both workflows already import on `schedule`, so the rescan is a second caller with `fail-on-severity: none`: nobody waits on a scheduled run, so it fails only when a scan breaks (for example semgrep scanned no file), never on findings.
+The pull request scans and the deployment gate run only when code changes. A weekly run on the default branch picks up new semgrep rules and CodeQL queries without a new commit, and re-imports the results into DefectDojo. Both workflows already import on `schedule`, so the rescan is a schedule on the deployment gate workflow above, not a second workflow: the same inputs mean the same DefectDojo tests (`<sarif-category> <directory>`, `codeql <language>`), and `sast-scan.yml` stays one call per repository. Change the gate example's trigger, threshold and concurrency:
 
 ```yaml
-# .github/workflows/sast-scheduled.yml  (in each consuming repo)
-name: SAST rescan
 on:
+  push:
+    branches: [main, staging, prod]
   schedule:
-    - cron: '0 2 * * 1'   # Mondays 02:00 UTC
+    - cron: '0 2 * * 1'   # Mondays 02:00 UTC, default branch
   workflow_dispatch:
+# One run per branch at a time, queued rather than cancelled: a rescan and a
+# push gate on main import into the same DefectDojo tests.
+concurrency:
+  group: deploy-gate-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   semgrep:
-    uses: sparkgeo/github-actions/.github/workflows/sast-precommit.yml@<SHA>
-    permissions:
-      contents: read
-      actions: read
-      security-events: write
+    # ... as above, with:
     with:
       actions-ref: <SHA>
-      fail-on-severity: none
+      # Report only on the schedule: nobody waits on it.
+      fail-on-severity: ${{ github.event_name == 'schedule' && 'none' || 'high' }}
       defectdojo: true
-    secrets:
-      DEFECTDOJO_URL: ${{ secrets.DEFECTDOJO_URL }}
-      DEFECTDOJO_TOKEN: ${{ secrets.DEFECTDOJO_TOKEN }}
-  codeql:   # same licence condition as the deployment gate
-    uses: sparkgeo/github-actions/.github/workflows/sast-scan.yml@<SHA>
-    permissions:
-      contents: read
-      actions: read
-      security-events: write
-    with:
-      actions-ref: <SHA>
-      fail-on-severity: none
-      defectdojo: true
-    secrets:
-      DEFECTDOJO_URL: ${{ secrets.DEFECTDOJO_URL }}
-      DEFECTDOJO_TOKEN: ${{ secrets.DEFECTDOJO_TOKEN }}
+  codeql:
+    # ... same fail-on-severity expression
 ```
 
-Give the rescan the same `directory`, `config` and `sarif-category` as the deployment gate, so both import into the same DefectDojo tests (`<sarif-category> <directory>`, `codeql <language>`). A finding that a rule update adds appears in DefectDojo as new on the next re-import; a rule that stops matching closes its findings. The trend views and SLA set-up are in [docs/gate-policy.md](docs/gate-policy.md#defectdojo-hand-off).
+With `fail-on-severity: none` a scheduled run fails only when a scan step itself breaks. A semgrep scan that covered no file or reported errors passes but is not imported, and says so in a warning: read the run's warnings. A finding that a rule update adds appears in DefectDojo as new on the next re-import; a rule that stops matching closes its findings. In a public repository GitHub disables `schedule` triggers after 60 days without repository activity, which is the case this rescan is for: `gh workflow enable deploy-gate.yml` turns it back on. The trend views and SLA set-up are in [docs/gate-policy.md](docs/gate-policy.md#defectdojo-hand-off).
 
 ### Tagging standard
 

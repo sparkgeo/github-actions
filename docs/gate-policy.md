@@ -231,7 +231,7 @@ dashboards are DefectDojo Pro and are not used:
 | Is one repository getting better? | the product's **Metrics** tab: open findings over time by severity (burndown), and findings opened and closed since a date |
 | Which repositories carry the most? | **Metrics** menu, product type metrics for `Sparkgeo`: findings opened in a period, per product and severity |
 | What is overdue? | the findings list sorted or filtered by SLA days; SLA-breach notifications to the people assigned to the product |
-| What did a rule update add? | the findings created by the weekly rescan (README, "SAST scheduled rescan"): new findings with no new commit |
+| What did a rule update add? | the test's import history: each re-import lists the findings it created, closed and reactivated. The weekly rescan (README, "SAST scheduled rescan") imports into the same tests as the push gate and adds no tag, so read the import dated by the rescan's run |
 
 A weekly rescan keeps the trend lines moving when no code changes, and a
 finding that a rule update adds shows up as new on that re-import, which
