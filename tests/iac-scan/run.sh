@@ -132,13 +132,19 @@ for f in blank bad missing; do
   run "$T/$f.json" none
   check "$f output fails closed" test "$rc" -ne 0
 done
-# tools.sh (#284): a requested helm or kustomize framework with a chart or
-# overlay but no binary on PATH fails; hidden directories are ignored.
+# tools.sh (#284): a requested helm or kustomize framework (or all) with a
+# chart or overlay but no usable tool on PATH fails; hidden directories are
+# ignored. helm must be v3 or later; kubectl stands in for kustomize.
 TOOLS="$ROOT/.github/actions/checkov/tools.sh"
 BASH_BIN="$(command -v bash)"
-mkdir -p "$T/bin" "$T/repo/chart" "$T/repo/overlay" "$T/repo/.hidden/c" "$T/tf"
+mkdir -p "$T/bin" "$T/repo/chart" "$T/repo/overlay" "$T/repo/.hidden/c" "$T/tf" "$T/kyml" "$T/oddname"
 ln -s "$(command -v find)" "$T/bin/find"
-touch "$T/repo/chart/Chart.yaml" "$T/repo/overlay/Kustomization" "$T/repo/.hidden/c/Chart.yaml"
+touch "$T/repo/chart/Chart.yaml" "$T/repo/overlay/kustomization.yaml" "$T/repo/.hidden/c/Chart.yaml" \
+  "$T/kyml/kustomization.yml" "$T/oddname/Kustomization"
+fake() {  # <dir> <name> <version output>: an executable that prints its version
+  mkdir -p "$1"; printf '#!/bin/sh\necho %s\n' "$3" > "$1/$2"; chmod +x "$1/$2"
+}
+fake "$T/helm3" helm v3.15.4+gabc; fake "$T/helm2" helm v2.17.0+gdef; fake "$T/kubectl" kubectl v1.31.0
 tools() {  # <frameworks> <directory> [extra PATH dir] -> rc in $rc, log in $T/log
   PATH="$T/bin${3:+:$3}" FRAMEWORKS="$1" DIRECTORY="$2" "$BASH_BIN" "$TOOLS" > "$T/log" 2>&1; rc=$?
 }
@@ -146,7 +152,17 @@ tools "terraform,helm" "$T/repo"
 check "helm asked, chart, no helm: fails" test "$rc" -eq 1
 check "helm missing: says why" grep -q '^::error title=checkov::frameworks asks for helm' "$T/log"
 tools "terraform, kustomize" "$T/repo"
-check "kustomize asked, Kustomization file, no kustomize: fails" test "$rc" -eq 1
+check "kustomize asked, kustomization.yaml, no kustomize or kubectl: fails" test "$rc" -eq 1
+tools "kustomize" "$T/kyml"
+check "kustomization.yml counts" test "$rc" -eq 1
+tools "kustomize" "$T/oddname"
+check "a file checkov does not scan (Kustomization) does not count" test "$rc" -eq 0
+tools "kustomize" "$T/repo" "$T/kubectl"
+check "kubectl stands in for kustomize" test "$rc" -eq 0
+tools "all" "$T/repo/chart"
+check "all includes helm" test "$rc" -eq 1
+tools "all" "$T/repo/overlay" "$T/helm3"
+check "all includes kustomize" test "$rc" -eq 1
 tools "terraform" "$T/repo"
 check "neither asked: passes" test "$rc" -eq 0
 tools "helm" "$T/tf"
@@ -154,9 +170,15 @@ check "helm asked, no chart: passes" test "$rc" -eq 0
 mkdir -p "$T/hidden-only/.sparkgeo-github-actions/x"; touch "$T/hidden-only/.sparkgeo-github-actions/x/Chart.yaml"
 tools "helm" "$T/hidden-only"
 check "chart only in a hidden directory: passes" test "$rc" -eq 0
-mkdir -p "$T/fake"; printf '#!/bin/sh\n' > "$T/fake/helm"; chmod +x "$T/fake/helm"
-tools "helm" "$T/repo" "$T/fake"
-check "helm on PATH: passes" test "$rc" -eq 0
+tools "helm" "$T/repo" "$T/helm3"
+check "helm v3 on PATH: passes" test "$rc" -eq 0
+tools "helm" "$T/repo" "$T/helm2"
+check "helm v2 does not count" test "$rc" -eq 1
+mkdir -p "$T/inj/a
+::warning::x"; touch "$T/inj/a
+::warning::x/Chart.yaml"
+tools "helm" "$T/inj"
+check "a newline in the path cannot start a workflow command" bash -c "! grep -q '^::warning::x' '$T/log'"
 rm -rf "$T"
 
 echo "$fails failure(s)"

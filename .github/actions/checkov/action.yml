@@ -126,10 +126,11 @@ runs:
           fi
         done
         bash "${GITHUB_ACTION_PATH}/tools.sh"
-        # --skip-download leaves out the severities a Prisma Cloud key would
-        # add, and with a key checkov uploads results to Prisma Cloud. The
-        # gate counts every finding as high (docs/gate-policy.md), so the key
-        # is dropped (#284).
+        # A Prisma Cloud key switches checkov to platform mode, which this
+        # offline composite (--skip-download, --skip-results-upload) does not
+        # support: no severities arrive, and checkov 3.3.25 can stop before
+        # scanning. The gate counts every finding as high
+        # (docs/gate-policy.md), so the key is dropped (#284).
         if [ -n "${BC_API_KEY:-}${PRISMA_API_URL:-}" ]; then
           echo "::warning title=checkov::BC_API_KEY / PRISMA_API_URL are ignored: this composite runs checkov offline and counts every finding as high"
         fi
@@ -144,7 +145,7 @@ runs:
         # default is ever overridden (CKV_IGNORE_HIDDEN_DIRECTORIES).
         args=(--directory "${DIRECTORY}" --framework "${FW[@]}"
               --skip-path '\.sparkgeo-github-actions'
-              --soft-fail --compact --skip-download
+              --soft-fail --compact --skip-download --skip-results-upload
               -o cli -o json -o sarif --output-file-path "${OUT}"
               --download-external-modules "${DOWNLOAD_EXTERNAL}")
         if [ -n "${SKIP_CHECKS}" ]; then args+=(--skip-check "${SKIP_CHECKS}"); fi
