@@ -74,6 +74,39 @@ gh issue list --label security-finding --state open -L 500 --json number,title,c
   | "\(.number)\t\($age) days open\t\(if ($out | length) == 0 then "no outcome" else ($out | join(",")) end)\t\(.title)"'
 ```
 
+Validated deprioritisation (the plan's KPI, #277): of the Critical and High findings decided in the quarter without a code fix, the share decided on evidence (`outcome:mitigate` or `outcome:monitor`: a prevented validation run, a control decomposition, a tested virtual patch, a reachability or VEX statement, #232) against `outcome:accept`. Open and closed findings both count, because Monitor and Accept findings stay open by design. Two values come from the issue timeline rather than the current labels:
+
+- **Decided in the quarter**: the date the finding's `outcome:*` label was last applied.
+- **Critical or High**: the highest `sla:*` label the finding ever carried. Mitigate moves the label one row lower, so the current label understates it.
+
+A finding with more than one `outcome:*` label is left out; the Decision coverage query above lists it. The command makes one timeline call per finding. Set the quarter in `FROM` and `TO`; `gh api` takes no `--repo`, so outside a clone of the private repo set `GH_REPO=<owner>/<repo>` first:
+
+```bash
+export FROM=2026-10-01 TO=2026-12-31
+gh issue list --label security-finding --state all -L 1000 --json number,labels --jq '
+  .[] | [.labels[].name | select(startswith("outcome:"))] as $o
+  | select(($o | length) == 1 and $o[0] != "outcome:fix")
+  | "\(.number) \($o[0])"' |
+while read -r n out; do
+  gh api --paginate "repos/{owner}/{repo}/issues/${n}/timeline" \
+    --jq '.[] | select(.event == "labeled") | [.created_at[0:10], .label.name] | @tsv' < /dev/null |
+  OUT="${out}" jq -R -s -r '
+    [split("\n")[] | select(length > 0) | split("\t") | {d: .[0], l: .[1]}] as $ev
+    | select(any($ev[]; .l == "sla:critical" or .l == "sla:high"))
+    | ([$ev[] | select(.l == env.OUT)] | last | .d) as $when
+    | select($when != null and $when >= env.FROM and $when <= env.TO)
+    | env.OUT'
+done | jq -R -s '
+  [split("\n")[] | select(length > 0)]
+  | reduce .[] as $o ({"outcome:mitigate": 0, "outcome:monitor": 0, "outcome:accept": 0}; .[$o] += 1)
+  | (.["outcome:mitigate"] + .["outcome:monitor"]) as $ev
+  | ($ev + .["outcome:accept"]) as $tot
+  | . + {evidence_share: (if $tot > 0 then "\($ev * 100 / $tot | floor)%" else "n/a" end),
+         accept_share: (if $tot > 0 then "\(.["outcome:accept"] * 100 / $tot | floor)%" else "n/a" end)}'
+```
+
+The output counts findings per outcome, plus `evidence_share` and `accept_share`. Target: the evidence share rises quarter on quarter, and Accept stays below 20% of the total at Standard and above. Baseline records the numbers with no target.
+
 Approved exceptions by expiry date, soonest first, read from the template's "Requested exception expiry" field:
 
 ```bash

@@ -26,11 +26,20 @@ Runs are owed on signals, not on the calendar. The scheduled runs are the floor.
 
 | Tier | Trigger | Validate within | Method | Owner |
 |---|---|---|---|---|
-| **High** | New internet-facing asset or open port from the external attack-surface scan (#184); KEV listing or CISA advisory naming a product in the asset register (#187); major production release or infrastructure-as-code change on a high-value asset; new public API or material API change; threat-intelligence spike on a technique or actor targeting the sector; regulatory change | 72 hours | Atomic Red Team or Caldera technique set for the advisory's TTPs; Stratus Red Team for cloud changes (#178); `nuclei` and DAST for the new endpoint; control decomposition where a live test is unsafe | Security owner |
+| **High** | New internet-facing asset or open port from the external attack-surface scan (#184); KEV listing or CISA advisory naming a product in the asset register (#187); major production release or infrastructure-as-code change on a high-value asset; new public API or material API change; threat-intelligence spike on a technique or actor targeting the sector; regulatory change | 72 hours | Atomic Red Team or Caldera technique set for the advisory's TTPs; Stratus Red Team for cloud changes (#178); `nuclei` and DAST for the new endpoint; for a CVE, its SigmaHQ `rules-emerging-threats` rule and its `nuclei-templates` check once published ([No exploit yet](#no-exploit-yet)); control decomposition where a live test is unsafe | Security owner |
 | **Medium** | SIEM, EDR, WAF, or email-gateway rule or policy change; new control onboarded; pre-production deployment of a high-value service; MDR or vendor platform upgrade | 7 days | The rule's own test case (section 7) plus the techniques the control claims to cover; re-run of the last campaign against the changed control | Rule or control owner |
 | **Low** | Routine maintenance, minor configuration change, non-production update | Next scheduled run | Scheduled weekly or monthly campaign | Security owner |
 
 Open an issue from the [validation trigger template](templates/validation-trigger.yml) for every High or Medium signal, in a private repo only (section 1). The triager applies `validation:high` or `validation:medium` from the form's Tier field the same day; the clock runs from the issue's creation either way. At Baseline the High tier is run by hand when a KEV entry or an unknown asset names something in the register. The deadlines are the plan's proposed values until the first quarter of data calibrates them.
+
+### No exploit yet
+
+A High trigger for a CVE usually lands before a working exploit is public. The 72-hour clock does not wait for one:
+
+1. The same day, run the post-exploitation techniques the advisory names under the production policy set, and confirm the matching rule fires. The section 1 rules of engagement apply as for any run: on a host in scope, non-destructive, with the stop procedure ready. Typical ones: the web or GIS server spawning a shell, a webshell written under the web root, a new outbound connection from the service.
+2. Take detection content from SigmaHQ [`rules-emerging-threats`](https://github.com/SigmaHQ/sigma/tree/master/rules-emerging-threats): rules for specific exploits, malware and actors, filed by year. Add the rule with its test case (section 7) and convert it with `sigma-cli` through `sigma-lint.yml` (#177), like any other rule. The rules are under the [Detection Rule License 1.1](https://github.com/SigmaHQ/Detection-Rule-License). Keep the rule's `author` field, a link to the rule in SigmaHQ, and a line saying it is under DRL 1.1 with a link to the licence. Converted SIEM queries drop the YAML fields, so carry the author into the alert (its name or description): the licence requires alerts from a match to keep it.
+3. When a [`nuclei-templates`](https://github.com/projectdiscovery/nuclei-templates) check for the CVE is published, run it against staging, and through the edge with [`dast-virtual-patch.yml`](../.github/workflows/dast-virtual-patch.yml) (#276) once a WAF rule is in place.
+4. Until the patch ships or a control is recorded as prevented, the finding keeps its full Step 25 row, unless the control decomposition (section 5) records every layer as prevented or detected. If the patch cannot ship in time, the usual *Mitigate* is a tested virtual patch: an [OWASP CRS](https://coreruleset.org/) rule or a custom rule on [ModSecurity](https://github.com/owasp-modsecurity/ModSecurity) or [Coraza](https://coraza.io/), recorded as prevented by `dast-virtual-patch.yml`.
 
 ## 4. Reading a result
 
@@ -61,6 +70,10 @@ A WAF virtual patch is one such layer. [`dast-virtual-patch.yml`](../.github/wor
 A finding fixed by a configuration, rule, or control change closes only after the technique is re-run and recorded as **prevented** or **detected**. The re-run result is linked on the ticket before it is closed. Code fixes close on the merged PR plus a passing re-scan; they do not need an emulation run.
 
 The same gate applies to a compensating control cited in a [security exception](templates/security-exception.yml): the control counts only with a *prevented* result attached.
+
+With DefectDojo's Jira integration and its webhook on, moving the Jira issue into any status in the *Done* category marks the linked DefectDojo finding Inactive and Mitigated, and a mapped Resolution marks it Risk Accepted or False Positive ([DefectDojo Jira guide](https://docs.defectdojo.com/connectors/os_jira/os__jira_guide/), Jira Status Changes; #185). For a finding under this gate, an engineer moves the Jira issue to a "ready for re-validation" status in the *In Progress* category, never *Done*. Only the security owner moves it to *Done*, after the re-run result is linked.
+
+A re-import by [`defectdojo-import`](../.github/actions/defectdojo-import/action.yml) with `close-old-findings` on (the default) also mitigates a finding the scanner no longer reports. For a finding under this gate that status is not the closure: the finding's issue, with the re-run result linked, is. The security owner closes the issue; reopen the DefectDojo finding if it was mitigated first.
 
 ## 7. Test-case schema
 
