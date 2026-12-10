@@ -2474,6 +2474,8 @@ jobs:
     with:
       directory: tests/sast-precommit/fixtures/clean
       sarif-upload: false
+      # On main the import step runs and skips without the secrets (#20).
+      defectdojo: true
       runs-on: blacksmith-2vcpu-ubuntu-2404
       actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
@@ -2556,6 +2558,8 @@ jobs:
     with:
       languages: actions
       sarif-upload: false
+      # On main the import step runs and skips without the secrets (#20).
+      defectdojo: true
       runs-on: blacksmith-2vcpu-ubuntu-2404
       actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
 

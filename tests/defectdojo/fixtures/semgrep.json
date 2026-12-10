@@ -1,0 +1,33 @@
+{
+  "version": "1.101.0",
+  "results": [
+    {
+      "check_id": "python.lang.security.audit.subprocess-shell-true.subprocess-shell-true",
+      "path": "app/run.py",
+      "start": {"line": 12, "col": 5, "offset": 210},
+      "end": {"line": 12, "col": 48, "offset": 253},
+      "extra": {
+        "message": "Found 'subprocess' function with 'shell=True'.",
+        "severity": "ERROR",
+        "metadata": {"cwe": ["CWE-78: Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')"], "references": ["https://semgrep.dev/docs/cheat-sheets/python-command-injection/"]},
+        "lines": "    subprocess.call(cmd, shell=True)",
+        "fingerprint": "requires login"
+      }
+    },
+    {
+      "check_id": "python.lang.security.audit.insecure-hash-algorithms-md5.insecure-hash-algorithm-md5",
+      "path": "app/hash.py",
+      "start": {"line": 4, "col": 12, "offset": 60},
+      "end": {"line": 4, "col": 33, "offset": 81},
+      "extra": {
+        "message": "Detected MD5 hash algorithm which is considered insecure.",
+        "severity": "WARNING",
+        "metadata": {"cwe": ["CWE-327: Use of a Broken or Risky Cryptographic Algorithm"]},
+        "lines": "    return hashlib.md5(data)",
+        "fingerprint": "requires login"
+      }
+    }
+  ],
+  "errors": [],
+  "paths": {"scanned": ["app/run.py", "app/hash.py"]}
+}

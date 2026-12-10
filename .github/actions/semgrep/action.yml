@@ -56,6 +56,9 @@ outputs:
   critical-count:
     description: "CRITICAL findings."
     value: ${{ steps.gate.outputs.critical-count }}
+  json:
+    description: "Path of the semgrep JSON results; empty when the scan did not complete."
+    value: ${{ steps.scan.outputs.json }}
 runs:
   using: "composite"
   steps:
