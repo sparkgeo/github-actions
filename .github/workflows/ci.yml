@@ -6808,3 +6808,22 @@ jobs:
           services: bedrock
           output-dir: ${{ runner.temp }}/prowler-dry
           report-name: dry
+
+  # llm-test-deepteam.yml end to end (#106): the starter suite in
+  # docs/examples/adversarial against a mock target that always refuses
+  # (tests/deepteam/project). Real attacker and judge calls on
+  # claude-haiku-5-5 with one OWASP category, so a run costs well under a
+  # cent. Fork and Dependabot PRs get no LLM_API_KEY and skip with a warning.
+  deepteam-workflow:
+    name: DeepTeam workflow (mock target)
+    if: github.event_name != 'schedule'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/llm-test-deepteam.yml
+    with:
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      working-directory: tests/deepteam/project
+      owasp-categories: LLM_07
+      artifact-name: deepteam-ci
+    secrets:
+      LLM_API_KEY: ${{ secrets.LLM_API_KEY }}

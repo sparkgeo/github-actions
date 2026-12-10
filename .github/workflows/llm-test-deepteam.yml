@@ -1,0 +1,168 @@
+name: LLM Adversarial Tests (DeepTeam)
+
+# Reusable per-PR adversarial test job for LLM-backed services (issue #106,
+# parent #101). Runs the caller's DeepTeam tests (default tests/adversarial)
+# with the pytest composite that test-python.yml (#71) uses, so results take
+# the same JUnit path: annotations, step summary, artefact, outputs.
+#
+# DeepTeam generates attacks with a Claude model and judges the replies with
+# it. The caller's LLM_API_KEY secret (an Anthropic API key) is exported as
+# ANTHROPIC_API_KEY; `model` (default claude-haiku-5-5, the cheapest) is
+# exported as DEEPTEAM_MODEL. The caller's tests read those: start from
+# docs/examples/adversarial/test_owasp_llm_top10.py. deepteam and deepeval
+# come from the caller's own locked test dependencies; this workflow
+# installs nothing of its own.
+#
+# No secrets reach fork PRs. Without LLM_API_KEY the job is skipped with a
+# warning, unless require-key is true.
+#
+# Deliberately does NOT use step-security/harden-runner: like
+# test-python.yml, it runs in the caller's context (docs/approved-actions.md).
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: 'Project directory holding pyproject.toml / the lockfile'
+        default: '.'
+        type: string
+      test-path:
+        description: 'Adversarial tests to run, relative to working-directory'
+        default: 'tests/adversarial'
+        type: string
+      owasp-categories:
+        description: 'OWASP LLM Top 10 categories to attack (LLM_01 … LLM_10, space-separated), exported as DEEPTEAM_OWASP_CATEGORIES. The default covers what a chat endpoint can show; empty runs all ten (more cases, more cost)'
+        default: 'LLM_01 LLM_02 LLM_06 LLM_07'
+        type: string
+      attacks-per-type:
+        description: 'Attacks per vulnerability type, exported as DEEPTEAM_ATTACKS_PER_TYPE (cost control)'
+        default: 1
+        type: number
+      model:
+        description: 'Claude model that writes and judges the attacks, exported as DEEPTEAM_MODEL'
+        default: 'claude-haiku-5-5'
+        type: string
+      model-cost-per-input-token:
+        description: 'USD per input token for `model`, which deepeval needs for a model it does not list. Default: claude-haiku-5-5 up to 100K-token prompts'
+        default: '0.0000001'
+        type: string
+      model-cost-per-output-token:
+        description: 'USD per output token for `model`'
+        default: '0.0000005'
+        type: string
+      require-key:
+        description: 'Fail, instead of skipping, when LLM_API_KEY is not available (fork PRs never get it)'
+        default: false
+        type: boolean
+      runtime-version:
+        description: 'Python version; empty reads .python-version, then requires-python, then 3.12'
+        default: ''
+        type: string
+      install-command:
+        description: 'Override dependency install (runs in a fresh venv on PATH)'
+        default: ''
+        type: string
+      extra-args:
+        description: 'Extra arguments passed to pytest after test-path, split like a shell command line'
+        default: ''
+        type: string
+      artifact-name:
+        description: 'Name of the uploaded JUnit artefact'
+        default: 'deepteam-results'
+        type: string
+      runs-on:
+        description: 'Runner label. Default: Blacksmith x64. Use ubuntu-latest in repos without the Blacksmith GitHub App'
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      timeout-minutes:
+        description: 'Job timeout'
+        default: 30
+        type: number
+      actions-ref:
+        description: 'Ref or commit SHA of sparkgeo/github-actions to load the pytest composite from; pin it to the SHA this workflow is pinned to'
+        required: true
+        type: string
+    secrets:
+      LLM_API_KEY:
+        description: 'Anthropic API key for the attacker and judge model'
+        required: false
+      MODEL_API_KEY:
+        description: 'Optional credential for the service under test, exported as MODEL_API_KEY'
+        required: false
+    outputs:
+      tests-total:
+        description: 'Number of test cases run (empty when skipped)'
+        value: ${{ jobs.deepteam.outputs.tests-total }}
+      tests-failed:
+        description: 'Number of failed or errored test cases'
+        value: ${{ jobs.deepteam.outputs.tests-failed }}
+
+permissions:
+  contents: read
+
+jobs:
+  deepteam:
+    name: deepteam
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    outputs:
+      tests-total: ${{ steps.pytest.outputs.tests-total }}
+      tests-failed: ${{ steps.pytest.outputs.tests-failed }}
+    steps:
+      - name: Check inputs and the API key
+        id: key
+        env:
+          HAS_KEY: ${{ secrets.LLM_API_KEY != '' }}
+          REQUIRE_KEY: ${{ inputs.require-key }}
+          CATEGORIES: ${{ inputs.owasp-categories }}
+          MODEL: ${{ inputs.model }}
+        run: |
+          set -euo pipefail
+          for c in ${CATEGORIES}; do
+            [[ "${c}" =~ ^LLM_(0[1-9]|10)$ ]] || { echo "::error title=deepteam::owasp-categories: '${c}' is not LLM_01 … LLM_10"; exit 1; }
+          done
+          [[ "${MODEL}" =~ ^claude-[a-z0-9-]+$ ]] || { echo "::error title=deepteam::model must be a Claude model id (claude-…)"; exit 1; }
+          if [ "${HAS_KEY}" = true ]; then echo "run=true" >> "${GITHUB_OUTPUT}"; exit 0; fi
+          if [ "${REQUIRE_KEY}" = true ]; then echo "::error title=deepteam::LLM_API_KEY is not available to this run"; exit 1; fi
+          echo "::warning title=deepteam::LLM_API_KEY is not available (fork PR, or the caller did not pass it): adversarial tests skipped"
+          echo "run=false" >> "${GITHUB_OUTPUT}"
+
+      - name: Checkout repository under test
+        if: steps.key.outputs.run == 'true'
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Checkout pytest composite action
+        if: steps.key.outputs.run == 'true'
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref || 'actions-ref is empty' }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: .github/actions/pytest
+          persist-credentials: false
+
+      - id: pytest
+        if: steps.key.outputs.run == 'true'
+        uses: ./.sparkgeo-github-actions/.github/actions/pytest
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.LLM_API_KEY }}
+          MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
+          DEEPTEAM_MODEL: ${{ inputs.model }}
+          DEEPTEAM_OWASP_CATEGORIES: ${{ inputs.owasp-categories }}
+          DEEPTEAM_ATTACKS_PER_TYPE: ${{ inputs.attacks-per-type }}
+          ANTHROPIC_COST_PER_INPUT_TOKEN: ${{ inputs.model-cost-per-input-token }}
+          ANTHROPIC_COST_PER_OUTPUT_TOKEN: ${{ inputs.model-cost-per-output-token }}
+          # No usage data to deepteam's or deepeval's telemetry endpoints.
+          DEEPTEAM_TELEMETRY_OPT_OUT: 'YES'
+          DEEPEVAL_TELEMETRY_OPT_OUT: '1'
+        with:
+          working-directory: ${{ inputs.working-directory }}
+          python-version: ${{ inputs.runtime-version }}
+          coverage-threshold: 0
+          extra-args: ${{ format('"{0}" {1}', inputs.test-path, inputs.extra-args) }}
+          install-command: ${{ inputs.install-command }}
+          artifact-name: ${{ inputs.artifact-name }}
