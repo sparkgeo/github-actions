@@ -40,6 +40,7 @@ results-parse-error.json|high|0|none|0|0/0/0/0
 results-nothing-scanned.json|high|1|none|0|0/0/0/0
 results-nothing-scanned.json|none|0|none|0|0/0/0/0
 results-clean.json|high|0|none|0|0/0/0/0
+results-security-severity.json|high|1|critical|3|1/3/0/0
 results-clean.json|none|0|none|0|0/0/0/0
 results-insecure.json|bogus|1||0|
 missing.json|high|1||0|

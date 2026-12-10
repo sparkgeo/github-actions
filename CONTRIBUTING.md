@@ -90,7 +90,7 @@ Dependabot keeps pinned SHAs current with automated PRs ([docs/dependabot.md](do
 
 ## Bumping a pinned tool
 
-Composites that download a release binary (gitleaks, tflint, syft, nuclei and others) check it against a SHA-256 recorded in the composite's `KNOWN` table, not against the release's own checksum file: whoever can replace a release asset can replace that file too. Dependabot does not bump these tools, because their versions are composite inputs, not action refs. To bump one:
+Composites that download a release binary (gitleaks, tflint, syft, nuclei and others) check it against a SHA-256 recorded in the composite's `KNOWN` table, not against the release's own checksum file: whoever can replace a release asset can replace that file too. Dependabot does not bump these tools, because their versions are composite inputs, not action refs. The same goes for the semgrep composite's Opengrep binary and its GitLab sast-rules pin (tag and commit in the install step, fetched from gitlab.com): no Dependabot ecosystem covers either, so whoever bumps them follows these steps. Opengrep publishes no checksum file: compare GitHub's asset digest with `sha256sum` of a local download (never run it). To bump one:
 
 1. In one PR, change the version input's default and add the new version's hash to the `KNOWN` table for every architecture the composite supports (x64 and arm64 where it runs on both). Keep the previous version's entries, so a caller that pins it by name keeps working; drop older ones. Then update every other copy of the old version and hash: find them with `git grep -n <old-version>` and `git grep -n <old-hash>`. Copies live in reusable workflow defaults, in `ci.yml` (`TFLINT_SHA256`, `CONFTEST_SHA256`, `GITLEAKS_SHA256`), in `cost-diff-tofu.yml` (terramate), and in twin composites (syft and supplier-sbom; kubeconform and sensor-rules-lint).
 2. Record each hash from two sources and require them to be equal: the asset's line in the release's checksum file, and GitHub's asset digest:
@@ -101,7 +101,7 @@ Composites that download a release binary (gitleaks, tflint, syft, nuclei and ot
    ```
 
    If they differ, do not bump: raise it in the PR. A release with no asset digest (older releases, source archives) uses a local download instead: `sha256sum` of the asset, which must equal the checksum file's line. Never run what you downloaded.
-3. A caller that pins a version other than the default passes the matching `*-sha256` input (`version-sha256`, `syft-sha256`, `terramate_sha256`, `opengrep-sha256`, ...) with the hash for the runner architecture its job uses: 64 lower-case hex digits, without a `sha256:` prefix. Without it the install fails.
+3. A caller that pins a version other than the default passes the matching `*-sha256` input (`version-sha256`, `syft-sha256`, `terramate_sha256`, the semgrep composite's `opengrep-sha256`, ...) with the hash for the runner architecture its job uses: 64 lower-case hex digits, without a `sha256:` prefix. Without it the install fails.
 
 ## Adding a new action
 

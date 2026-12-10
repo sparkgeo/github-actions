@@ -133,25 +133,36 @@ runs:
         [ -n "${SHA}" ] || { echo "::error title=opengrep::no recorded SHA-256 for opengrep ${OPENGREP_VERSION} (${ARCH}); pass opengrep-sha256"; exit 1; }
         [[ "${SHA}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::opengrep-sha256 must be 64 lower-case hex digits (no sha256: prefix)"; exit 1; }
         BIN="${RUNNER_TEMP}/opengrep"
-        curl -sSfL -o "${BIN}" "https://github.com/opengrep/opengrep/releases/download/v${OPENGREP_VERSION}/opengrep_linux_${ARCH}"
+        curl -sSfL --retry 3 --max-time 120 -o "${BIN}" "https://github.com/opengrep/opengrep/releases/download/v${OPENGREP_VERSION}/opengrep_linux_${ARCH}"
         echo "${SHA}  ${BIN}" | sha256sum -c --quiet
         chmod +x "${BIN}"
         "${BIN}" --version
-        if [ "${CONFIG}" != "p/default" ]; then exit 0; fi
+        CONFIG="${CONFIG#"${CONFIG%%[![:space:]]*}"}"; CONFIG="${CONFIG%"${CONFIG##*[![:space:]]}"}"
+        if [ "${CONFIG}" != "p/default" ]; then
+          # Registry packs and auto need the Semgrep registry.
+          while IFS= read -r c; do
+            c="${c#"${c%%[![:space:]]*}"}"; c="${c%"${c##*[![:space:]]}"}"
+            case "${c}" in p/*|r/*|auto) echo "::error title=opengrep::config '${c}' is a Semgrep registry rule set; with engine: opengrep pass local rule paths (or the default p/default for pinned GitLab sast-rules)"; exit 1 ;; esac
+          done < <(tr ',' '\n' <<< "${CONFIG}")
+          exit 0
+        fi
         # Default rules: GitLab sast-rules at a pinned commit (tag v2.10.2).
-        # Only the MIT language directories and rules/lgpl (LGPL-3.0):
-        # rules/gitlab is under the GitLab EE licence and rules/lgpl-cc
-        # carries the Commons Clause.
+        # Each rule file's header gives its licence (MIT, Apache-2.0,
+        # GPL-2.0 or LGPL-3.0, all open source). rules/gitlab is under the
+        # GitLab EE licence and rules/lgpl-cc carries the Commons Clause:
+        # both are left out.
         RULES="${RUNNER_TEMP}/sast-rules"
         git init -q "${RULES}"
-        git -C "${RULES}" fetch -q --depth 1 https://gitlab.com/gitlab-org/security-products/sast-rules.git refs/tags/v2.10.2
+        timeout 120 git -C "${RULES}" fetch -q --depth 1 https://gitlab.com/gitlab-org/security-products/sast-rules.git refs/tags/v2.10.2
         got="$(git -C "${RULES}" rev-parse 'FETCH_HEAD^{commit}')"
         [ "${got}" = 83144bd2ec7d3200cda96347fa923f81c8ad8413 ] || { echo "::error title=opengrep::sast-rules v2.10.2 is ${got}, expected 83144bd2ec7d3200cda96347fa923f81c8ad8413"; exit 1; }
         git -C "${RULES}" checkout -q FETCH_HEAD
         # Opengrep 2.1.0 cannot parse this rule's C# pattern `(...) => true;`
-        # and exits 2 on any rule parse error.
-        rm "${RULES}/csharp/crypto/rule-CertificateValidationDisabled.yml"
-        echo "config=${RULES}/c,${RULES}/csharp,${RULES}/go,${RULES}/java,${RULES}/javascript,${RULES}/python,${RULES}/rules/lgpl" >> "${GITHUB_OUTPUT}"
+        # and exits 2 on any rule parse error. -f: a second call in one job
+        # reuses the checkout.
+        rm -f "${RULES}/csharp/crypto/rule-CertificateValidationDisabled.yml"
+        echo "::notice title=opengrep::sast-rules csharp CertificateValidationDisabled left out: Opengrep ${OPENGREP_VERSION} cannot parse its pattern"
+        echo "config=${RULES}/c,${RULES}/csharp,${RULES}/go,${RULES}/java,${RULES}/javascript,${RULES}/python,${RULES}/scala,${RULES}/rules/lgpl" >> "${GITHUB_OUTPUT}"
 
     - name: Scan
       id: scan
