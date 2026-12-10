@@ -240,12 +240,22 @@ def parse_urlhaus(text):
 
 def parse_advisories(text):
     """cisagov/CSAF TLP:WHITE advisories (IT, OT, VA) as assembled by the mirror:
-    {"documents": [{"published": <changes.csv time>, "csaf": <CSAF 2.0 document>}]}.
+    {"documents": [{"changed": <changes.csv time>, "csaf": <CSAF 2.0 document>}]}.
 
     One entry per document, keyed by its cisa.gov page (else its CSAF file URL).
-    first_seen is when CISA published the file (changes.csv), not the vendor's
-    initial_release_date, which can be weeks earlier. meta.products holds the
-    vendor, family and product names from the product tree, for matching."""
+    first_seen is when CISA first published the advisory: the "CISA
+    Republication" revision of a republished vendor advisory (whose
+    initial_release_date is the vendor's, weeks earlier), else
+    initial_release_date, else the changes.csv time. A revision of an old
+    advisory changes the file, not first_seen, so it is not new. meta.products
+    holds the vendor, family and product names (product tree branches and
+    full_product_names), for matching."""
+    def first_published(tracking, changed):
+        reps = [parse_ts(r.get("date")) for r in tracking.get("revision_history") or []
+                if "cisa republication" in str(r.get("summary") or "").lower()]
+        reps = [t for t in reps if t]
+        return min(reps) if reps else parse_ts(tracking.get("initial_release_date")) or parse_ts(changed)
+
     def names(branches, out):
         for b in branches or []:
             if b.get("category") in ("vendor", "product_family", "product_name") and isinstance(b.get("name"), str):
@@ -261,8 +271,11 @@ def parse_advisories(text):
             next((u for u in refs if u.startswith("https://raw.githubusercontent.com/cisagov/CSAF/")), None)
         cves = sorted({v["cve"].upper() for v in doc.get("vulnerabilities") or []
                        if isinstance(v.get("cve"), str) and CVE_RE.fullmatch(v["cve"].upper())})
-        products = sorted(names((doc.get("product_tree") or {}).get("branches"), set()) - {""})
-        return entry(url, "advisory", 100, first_seen=parse_ts(item.get("published")),
+        tree = doc.get("product_tree") or {}
+        products = names(tree.get("branches"), set())
+        products |= {p["name"].strip() for p in tree.get("full_product_names") or [] if isinstance(p.get("name"), str)}
+        products = sorted(products - {""})
+        return entry(url, "advisory", 100, first_seen=first_published(d.get("tracking") or {}, item.get("changed")),
                      meta={"id": d["tracking"]["id"], "title": (d.get("title") or "").strip(),
                            "cves": cves, "products": products})
 
@@ -353,7 +366,8 @@ def main():
         print(f"::error title={title}::cannot parse {esc(args.input)}: {type(exc).__name__}: {esc(exc)}")
         return 1
     # vulnrichment follows the 30-day KEV window, so empty and shrinking are both normal.
-    windowed = args.feed == "vulnrichment"
+    # Windowed feeds hold what changed in the last N days, so their size swings.
+    windowed = args.feed in ("vulnrichment", "advisories")
     if not entries and not windowed:
         print(f"::error title={title}::feed has no usable entries ({skipped} skipped)")
         return 1

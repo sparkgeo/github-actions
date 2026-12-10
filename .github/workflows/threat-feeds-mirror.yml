@@ -123,8 +123,9 @@ jobs:
           # CISA advisories (#288): the cisa.gov RSS answers 403 to automated
           # clients, so read cisagov/CSAF instead. Each TLP:WHITE set (IT, OT, VA)
           # lists its files in changes.csv ("<year>/<name>.json",<time>, quoted in VA);
-          # fetch those published in the last 30 days, the longest kev-trigger
-          # window, each wrapped with its publication time.
+          # the time is the file's last change. Fetch those changed in the last
+          # 30 days (the longest kev-trigger window), each wrapped with that time;
+          # normalize.py takes first publication from the document itself.
           csaf() (
             CS="${RAW}/csaf"; BASE="https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files"
             mkdir -p "${CS}" || exit 1
@@ -135,24 +136,26 @@ jobs:
               tr -d '"\r' < "${CS}/${set}.csv" | awk -F, -v cutoff="${CUTOFF}" -v set="${set}" \
                 '$1 ~ /^[0-9][0-9][0-9][0-9]\/[a-z0-9-]+\.json$/ && $2 >= cutoff { print set "/" $1 "," $2 }' >> "${CS}.list" || exit 1
             done
+            # Newest change per file first; a bulk re-publish keeps the newest 500.
+            sort -t, -k2,2r "${CS}.list" | awk -F, '!seen[$1]++' > "${CS}.sorted" || exit 1
+            if [ "$(wc -l < "${CS}.sorted")" -gt 500 ]; then
+              echo "::warning title=threat-feeds advisories::$(wc -l < "${CS}.sorted") files changed in 30 days; keeping the newest 500"
+            fi
             want=0; got=0; misses=0; deadline=$((SECONDS + 300))
-            while IFS=, read -r path published; do
+            while IFS=, read -r path changed; do
               want=$((want + 1))
-              if [ "${want}" -gt 500 ]; then
-                echo "::error title=threat-feeds advisories::over 500 advisories in 30 days; the changes.csv format may have changed"; exit 1
-              fi
               if [ "${SECONDS}" -ge "${deadline}" ] || [ "${misses}" -ge 5 ]; then
                 echo "::error title=threat-feeds advisories::stopped at ${path} (deadline or ${misses} misses in a row)"; exit 1
               fi
               out="${CS}/$(tr / _ <<< "${path}")"
               if curl -sSfL --max-time 20 --retry 1 -o "${out}.raw" "${BASE}/${path%%/*}/white/${path#*/}" \
-                && jq --arg published "${published}" '{published: $published, csaf: .}' "${out}.raw" > "${out}"; then
+                && jq --arg changed "${changed}" '{changed: $changed, csaf: .}' "${out}.raw" > "${out}"; then
                 got=$((got + 1)); misses=0
               else
                 echo "::warning title=threat-feeds advisories::could not fetch ${path}"; rm -f "${out}"; misses=$((misses + 1))
               fi
               rm -f "${out}.raw"
-            done < <(sort -t, -k1,1 -u "${CS}.list")
+            done < <(head -n 500 "${CS}.sorted")
             echo "advisories: ${got} of ${want} CSAF documents"
             if [ "${got}" -eq 0 ] || [ $((got * 2)) -lt "${want}" ]; then
               echo "::error title=threat-feeds advisories::only ${got} of ${want} documents fetched"; exit 1

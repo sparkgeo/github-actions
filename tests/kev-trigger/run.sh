@@ -34,7 +34,8 @@ python3 -I "${MATCH}" --feeds-dir "${TMP}/feeds" --products "${FIX}/products.jso
 # forensic triage: public exposure and KEV forensicTriage=Yes (Vulnrichment says technical impact partial)
 [ "$(q '.matches[] | select(.id == "CVE-2026-88779") | .forensic_triage')" = "true" ] || fail "forensic triage on a public asset with KEV forensicTriage yes"
 [ "$(q '.matches[] | select(.id == "CVE-2026-88779") | .ssvc.automatable')" = "yes" ] || fail "ssvc from vulnrichment"
-# advisories: the OSGeo advisory matches GeoServer through its product tree (the title does not name it); the old ICS one has expired
+# advisories: the OSGeo advisory matches GeoServer through its product tree (the title does not name it); the old ICS one has expired;
+# the revised GeoServer advisory changed on 10-04 but was first published 08-20, so it is not new
 [ "$(q '[.matches[] | select(.kind == "advisory")] | length')" = "1" ] || fail "one advisory match"
 [ "$(q '.matches[] | select(.kind == "advisory") | .product')" = "GeoServer" ] || fail "geoserver advisory"
 [ "$(q '.matches[] | select(.kind == "advisory") | .cves | join(",")')" = "CVE-2026-55555" ] || fail "advisory cve extraction"

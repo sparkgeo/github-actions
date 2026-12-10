@@ -1,13 +1,19 @@
 {
  "documents": [
   {
-   "published": "2026-10-04T12:00:00Z",
    "csaf": {
     "document": {
      "title": "Zammad GmbH Zammad privilege management",
      "tracking": {
       "id": "VA-26-277-01",
-      "initial_release_date": "2026-01-01T00:00:00Z"
+      "initial_release_date": "2026-10-04T12:00:00Z",
+      "revision_history": [
+       {
+        "number": "1",
+        "date": "2026-10-04T12:00:00Z",
+        "summary": "Initial publication"
+       }
+      ]
      },
      "references": [
       {
@@ -47,18 +53,36 @@
         }
        ]
       }
+     ],
+     "full_product_names": [
+      {
+       "product_id": "CSAFPID-0001",
+       "name": "Zammad 6.4"
+      }
      ]
     }
-   }
+   },
+   "changed": "2026-10-04T12:00:00Z"
   },
   {
-   "published": "2026-09-30T15:30:00.000000Z",
    "csaf": {
     "document": {
      "title": "OSGeo multiple vulnerabilities",
      "tracking": {
       "id": "ICSA-26-273-01",
-      "initial_release_date": "2026-01-01T00:00:00Z"
+      "initial_release_date": "2026-09-18T00:00:00.000000Z",
+      "revision_history": [
+       {
+        "number": "1",
+        "date": "2026-09-18T00:00:00.000000Z",
+        "summary": "Publication Date"
+       },
+       {
+        "number": "2",
+        "date": "2026-09-30T15:30:00.000000Z",
+        "summary": "Initial CISA Republication of OSGeo advisory"
+       }
+      ]
      },
      "references": [
       {
@@ -96,16 +120,16 @@
       }
      ]
     }
-   }
+   },
+   "changed": "2026-09-30T15:30:00.000000Z"
   },
   {
-   "published": "2026-01-05T10:00:00Z",
    "csaf": {
     "document": {
      "title": "Old ICS advisory with no CVE",
      "tracking": {
       "id": "ICSA-26-005-01",
-      "initial_release_date": "2026-01-01T00:00:00Z"
+      "initial_release_date": "2026-01-05T10:00:00Z"
      },
      "references": [
       {
@@ -122,16 +146,16 @@
     "product_tree": {
      "branches": []
     }
-   }
+   },
+   "changed": "2026-01-05T10:00:00Z"
   },
   {
-   "published": "2026-10-03T00:00:00Z",
    "csaf": {
     "document": {
      "title": "No usable link",
      "tracking": {
       "id": "VA-26-276-09",
-      "initial_release_date": "2026-01-01T00:00:00Z"
+      "initial_release_date": "2026-10-03T00:00:00Z"
      },
      "references": [
       {
@@ -145,6 +169,45 @@
      ]
     },
     "vulnerabilities": [],
+    "product_tree": {
+     "branches": []
+    }
+   },
+   "changed": "2026-10-03T00:00:00Z"
+  },
+  {
+   "changed": "2026-10-04T09:00:00Z",
+   "csaf": {
+    "document": {
+     "title": "GeoServer XXE (update B)",
+     "tracking": {
+      "id": "ICSA-26-232-02",
+      "initial_release_date": "2026-08-20T00:00:00Z",
+      "revision_history": [
+       {
+        "number": "1",
+        "date": "2026-08-20T00:00:00Z",
+        "summary": "Initial Publication"
+       },
+       {
+        "number": "2",
+        "date": "2026-10-04T09:00:00Z",
+        "summary": "Update B: added fixed versions"
+       }
+      ]
+     },
+     "references": [
+      {
+       "category": "self",
+       "url": "https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/2026/icsa-26-232-02.json"
+      }
+     ]
+    },
+    "vulnerabilities": [
+     {
+      "cve": "CVE-2026-44444"
+     }
+    ],
     "product_tree": {
      "branches": []
     }
