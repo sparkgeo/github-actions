@@ -853,9 +853,9 @@ jobs:
 
 checkov publishes Linux x86_64 binaries only, so the job must run on a Linux x64 runner; the composite fails with a clear error on anything else.
 
-**What fails the job besides findings.** A `directory` that does not exist; a `.checkov.yaml` / `.checkov.yml` in `directory` or the repo root (it could switch checks off, so the composite refuses it); checkov writing no report. Files checkov cannot parse are not scanned, so they block like a finding (warning only at `critical` / `none`). A directory with no files of the selected `frameworks` passes with a warning.
+**What fails the job besides findings.** A `directory` that does not exist; a `.checkov.yaml` / `.checkov.yml` in `directory` or the repo root (it could switch checks off, so the composite refuses it); checkov writing no report. Files checkov cannot parse are not scanned, so they block like a finding (warning only at `critical` / `none`). A directory with no files of the selected `frameworks` passes with a warning. `helm` and `kustomize` call the `helm` or `kustomize` binary, and checkov skips the framework silently when it is missing: if the directory holds a `Chart.yaml` or `kustomization.yaml` and checkov wrote no report for that framework, the gate blocks (warning only at `critical` / `none`).
 
-**Severity.** The community checkov CLI attaches no severity to findings (that needs a Prisma Cloud API key), so every failed check counts as `high`: `high`, `medium`, and `low` block on any finding, `critical` and `none` never block (see [gate policy](docs/gate-policy.md)). Use `none` for an advisory rollout on a repo with existing findings, then switch to `high`.
+**Severity.** The community checkov CLI attaches no severity to findings (that needs a Prisma Cloud API key), so every failed check counts as `high`: `high`, `medium`, and `low` block on any finding, `critical` and `none` never block (see [gate policy](docs/gate-policy.md)). With a key in the environment (`BC_API_KEY`), each finding counts at its own severity, so a CRITICAL finding blocks at `critical` and a LOW one does not block at `high`. Use `none` for an advisory rollout on a repo with existing findings, then switch to `high`.
 
 **Suppressing a finding.** Put the skip comment inside the resource block, with a reason; it is reviewed like code:
 

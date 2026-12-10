@@ -7,10 +7,12 @@ description: |
   Installs the pinned checkov release binary and verifies it against the
   sha256 recorded here (the project publishes no checksum file). Produces
   SARIF (optionally uploaded to the Security tab) and one annotation per
-  failed check. Gate semantics follow docs/gate-policy.md: without a Prisma
-  Cloud API key checkov reports no severities, so every finding counts as
-  `high`; `fail-on-severity: high` (default) blocks on any finding, `none`
-  reports only.
+  failed check. Gate semantics follow docs/gate-policy.md: a finding counts
+  at the severity checkov gives it (only with a Prisma Cloud API key) and as
+  `high` when it gives none, so without a key `fail-on-severity: high`
+  (default) blocks on any finding; `none` reports only. A requested `helm`
+  or `kustomize` framework that produced no report, while the directory
+  holds a chart or overlay, blocks too (the tool's binary is missing).
 
   Intentional exceptions use the inline skip syntax inside the resource:
     # checkov:skip=CKV_AWS_20:reason
@@ -175,6 +177,7 @@ runs:
         RESULTS_JSON: ${{ steps.scan.outputs.json }}
         FAIL_ON: ${{ inputs.fail-on-severity }}
         DIRECTORY: ${{ inputs.directory }}
+        FRAMEWORKS: ${{ inputs.frameworks }}
       run: bash "${GITHUB_ACTION_PATH}/gate.sh"
 
     # After the gate, so annotations and the gate result appear even when the
