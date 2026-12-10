@@ -1,0 +1,51 @@
+name: "GCP OIDC Auth"
+description: |
+  Authenticates to Google Cloud through Workload Identity Federation by
+  impersonating a service account. No service account key is stored.
+  Required permissions on calling job: id-token: write, contents: read
+
+  Sets the request reason to '{owner/repo}-{run_id}' so the token calls show
+  in Cloud Audit Logs with the workflow run that made them. Override with
+  request-reason only if you need another value.
+
+  The provider's attribute condition must admit only sparkgeo repositories,
+  and the service account binding must name the repo and ref (or
+  environment). See docs/oidc-trust-policies.md.
+
+  Run actions/checkout before this action: it writes a gha-creds-*.json file
+  into the workspace and deletes it when the job ends.
+inputs:
+  workload-identity-provider:
+    description: "Full provider name: projects/<NUMBER>/locations/global/workloadIdentityPools/<POOL>/providers/<PROVIDER>"
+    required: true
+  service-account:
+    description: "Service account email to impersonate (e.g. deploy@my-project.iam.gserviceaccount.com)"
+    required: true
+  project-id:
+    description: "Default project for later gcloud and SDK calls. Defaults to the service account's project."
+    default: ""
+  token-format:
+    description: "Set to 'access_token' to also output an OAuth access token (for docker login to Artifact Registry). Default: credentials file only."
+    default: ""
+  request-reason:
+    description: "Override the X-Goog-Request-Reason value. Defaults to '{owner/repo}-{run_id}'."
+    default: ""
+outputs:
+  project-id:
+    description: "The project later calls use by default"
+    value: ${{ steps.auth.outputs.project_id }}
+  access-token:
+    description: "OAuth access token; set only when token-format is 'access_token'"
+    value: ${{ steps.auth.outputs.access_token }}
+runs:
+  using: "composite"
+  steps:
+    - name: Authenticate to Google Cloud via OIDC
+      id: auth
+      uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093  # v3.0.0
+      with:
+        workload_identity_provider: ${{ inputs.workload-identity-provider }}
+        service_account: ${{ inputs.service-account }}
+        project_id: ${{ inputs.project-id }}
+        token_format: ${{ inputs.token-format }}
+        request_reason: ${{ inputs.request-reason || format('{0}-{1}', github.repository, github.run_id) }}
