@@ -69,6 +69,31 @@ Renovate's cooldown applies to the PRs it opens. Lock-file maintenance, pins and
 
 Each has an exclusion list for a security fix that must land early (`minimumReleaseAgeExclude`; npm 12's `min-release-age-exclude`, while on npm 11 a run with `--min-release-age=0` is the way round; `exclude-newer-package = { name = false }`); use it per package and say why in the commit.
 
+## Proxy registry
+
+SecOps plan Step 3 Advanced (issue #231): every build pulls through one internal proxy, the public registries are blocked at the build network, and a package found malicious is quarantined once for every project. The proxy is platform infrastructure, not something this repository runs; this repository makes its reusable workflows pull through it.
+
+| Ecosystem | Proxy (one of) | Org variable | Client setting written by `registry-config` |
+|---|---|---|---|
+| npm (npm, pnpm) | Nexus Repository CE (npm proxy repo) or Verdaccio | `REGISTRY_NPM_URL` | `registry=` in `~/.npmrc`; npm rewrites `registry.npmjs.org` URLs in `package-lock.json` to it. A project `.npmrc`, or `actions/setup-node` with `registry-url`, takes precedence; yarn 1 keeps the URLs in `yarn.lock` |
+| PyPI (pip, uv) | Nexus CE (PyPI proxy repo) or devpi | `REGISTRY_PYPI_URL` (the simple index, ending `/simple/` or `/+simple/`) | `index-url` in `pip.conf`; default `[[index]]` in `uv.toml`. An existing `uv.toml` the composite did not write is left alone (set its index by hand); `configured` then says `pip`, not `pypi` |
+| Go modules | Nexus CE (Go proxy repo) or Athens | `REGISTRY_GO_URL` | `GOPROXY` in the go env file, no `direct` fallback; checksums still verified, through the proxy's `/sumdb/` when it serves one, else directly against `sum.golang.org` (block that host to force the proxy) |
+| Docker Hub images | Nexus CE (Docker proxy repo) or `registry:2` as a pull-through cache | `REGISTRY_DOCKER_MIRROR` | `registry-mirrors` in `/etc/docker/daemon.json` (dockerd restarted; skipped with a warning when containers already run). Best effort: dockerd falls back to Docker Hub when the mirror fails |
+| Hugging Face models (Step 26) | the proxy or the model gateway | `REGISTRY_HF_URL` | returned as the `hf-endpoint` output; the step that pulls models sets `HF_ENDPOINT` from it |
+
+Every URL must be https (plain http is accepted only for localhost) and must not carry credentials; the composite fails the step otherwise. Nexus CE (EPL) covers all four package ecosystems in one place within its usage limits; Verdaccio, devpi and Athens are the single-ecosystem alternatives. All variables are empty by default, so nothing changes until a proxy exists.
+
+**Workflows that call it.** `lint-precommit.yml` today (a caller opts out with `registry-proxy: false`; an `actions-ref` older than the composite skips the step; Linux runners only) (pre-commit hook environments install from npm, PyPI and Go). Every new reusable workflow that installs packages calls it first; the test, verify, dependency-scan and model-scan workflows in open pull requests add the step when they merge.
+
+**Blocking the bypass.** With `harden-runner` in block mode (#83), a repository that opts in drops `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `proxy.golang.org`, `sum.golang.org` and the Docker Hub hosts from its job's `allowed-endpoints`, so a client that ignores the proxy fails the build instead of passing quietly. `lint-precommit.yml` does not run `harden-runner` (see its header), so there the proxy is advisory: a hook that ignores user-level config, a lockfile URL on another host, or a Docker pull the mirror fails reaches the public registry unblocked. The `registry-config` CI job proves the client side: with Verdaccio and pypiserver running on the runner and the public registries blackholed, `npm ci` of a lockfile pointing at `registry.npmjs.org` and `pip install` both succeed through the proxies.
+
+**At the proxy.**
+
+- Quarantine: a GuardDog finding (#229) or an OpenSSF `MAL-*` advisory on a package gets that name and version blocked in the proxy (Nexus: a routing rule or a deleted component plus a block rule; Verdaccio: a `packages` entry with no `access`), so every repository stops pulling it at once.
+- Cooldown: the five-day release cooldown moves to the proxy (Nexus routing rules on publish date, a Verdaccio uplink filter plugin) instead of each repository's `minimumReleaseAge`; keep the per-repository settings above until the proxy enforces it.
+- Credentials: when the proxy needs them, store them as org secrets (or use OIDC where the proxy supports it) and add them to the same files; not built yet because no proxy has been chosen.
+- Renovate looks up versions on its own: point its `registryUrls` at the proxy in the shared preset once the proxy exists.
+
 ## Running the central runner
 
 The runner lives in a private repository, not here: autodiscovery covers every repository the App is installed on, private ones included, and Renovate's log names each repository and its outdated dependencies, while this repository's run logs are public. Copy [`examples/renovate/renovate.yml`](examples/renovate/renovate.yml) to `.github/workflows/renovate.yml` and [`examples/renovate/renovate-global.json`](examples/renovate/renovate-global.json) to `.github/renovate-global.json` in that private repository.

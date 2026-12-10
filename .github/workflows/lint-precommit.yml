@@ -22,6 +22,14 @@ on:
           once your hooks/plugins are known to have arm64 builds.
         default: 'blacksmith-2vcpu-ubuntu-2404'
         type: string
+      registry-proxy:
+        description: >-
+          Point package clients at the org proxy registry when the org's
+          REGISTRY_* variables are set (#231). false skips the step, for a
+          runner without sudo or systemd or a caller that must not have
+          dockerd restarted.
+        default: true
+        type: boolean
       actions-ref:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the pre-commit
@@ -56,6 +64,18 @@ jobs:
           ref: ${{ inputs.actions-ref }}
           path: .sparkgeo-github-actions
           persist-credentials: false
+
+      # Hook environments (pip, npm, go, docker) pull through the org proxy
+      # registry when its variables are set (#231); a no-op otherwise.
+      - name: Point package clients at the org proxy registry
+        # An actions-ref older than the composite skips it instead of failing.
+        if: ${{ inputs.registry-proxy && hashFiles('.sparkgeo-github-actions/.github/actions/registry-config/action.yml') != '' }}
+        uses: ./.sparkgeo-github-actions/.github/actions/registry-config
+        with:
+          npm-url: ${{ vars.REGISTRY_NPM_URL }}
+          pypi-url: ${{ vars.REGISTRY_PYPI_URL }}
+          go-url: ${{ vars.REGISTRY_GO_URL }}
+          docker-mirror: ${{ vars.REGISTRY_DOCKER_MIRROR }}
 
       - uses: ./.sparkgeo-github-actions/.github/actions/pre-commit
         with:
