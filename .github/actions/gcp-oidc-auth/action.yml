@@ -4,9 +4,10 @@ description: |
   impersonating a service account. No service account key is stored.
   Required permissions on calling job: id-token: write, contents: read
 
-  Sets the request reason to '{owner/repo}-{run_id}' so the token calls show
-  in Cloud Audit Logs with the workflow run that made them. Override with
-  request-reason only if you need another value.
+  Cloud Audit Logs record each token exchange and impersonation call with
+  the job's sub claim (repo plus branch or environment). The action's own STS
+  exchange also carries X-Goog-Request-Reason '{owner/repo}-{run_id}'; later
+  gcloud and SDK calls do not.
 
   The provider's attribute condition must admit only sparkgeo repositories,
   and the service account binding must name the repo and ref (or
@@ -22,13 +23,13 @@ inputs:
     description: "Service account email to impersonate (e.g. deploy@my-project.iam.gserviceaccount.com)"
     required: true
   project-id:
-    description: "Default project for later gcloud and SDK calls. Defaults to the service account's project."
+    description: "Default project for later gcloud and SDK calls. Defaults to the project in the service account email; set it for an account outside <project>.iam.gserviceaccount.com (e.g. the default compute service account)."
     default: ""
   token-format:
-    description: "Set to 'access_token' to also output an OAuth access token (for docker login to Artifact Registry). Default: credentials file only."
+    description: "'' (credentials file only) or 'access_token' to also output an OAuth access token (for docker login to Artifact Registry). 'id_token' is not supported: the composite does not pass an audience."
     default: ""
   request-reason:
-    description: "Override the X-Goog-Request-Reason value. Defaults to '{owner/repo}-{run_id}'."
+    description: "Override the X-Goog-Request-Reason on the action's own STS exchange. Defaults to '{owner/repo}-{run_id}'."
     default: ""
 outputs:
   project-id:
