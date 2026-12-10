@@ -35,6 +35,27 @@ on:
           for ARM; the composite installs the matching binary.
         default: 'blacksmith-2vcpu-ubuntu-2404'
         type: string
+      epss-override:
+        description: >-
+          Advanced tier: raise findings with EPSS >= epss-threshold, on CISA KEV,
+          or NIST LEV >= 0.5 to critical before the gate (docs/gate-policy.md).
+          Reads the threat-feeds mirror releases of sparkgeo/github-actions.
+        default: false
+        type: boolean
+      epss-threshold:
+        description: 'EPSS score that raises a finding to critical (with epss-override)'
+        default: '0.10'
+        type: string
+      downgrade:
+        description: >-
+          With epss-override: drop high and critical findings one row when
+          EPSS < 0.01, not on KEV and LEV < 0.1
+        default: false
+        type: boolean
+      feeds-ref:
+        description: 'Threat-feeds snapshot to read: latest, or a date (YYYY-MM-DD) to reproduce an earlier run'
+        default: 'latest'
+        type: string
       actions-ref:
         description: >-
           Ref or commit SHA of sparkgeo/github-actions to load the osv-scanner
@@ -68,9 +89,101 @@ jobs:
           path: .sparkgeo-github-actions
           persist-credentials: false
 
-      - uses: ./.sparkgeo-github-actions/.github/actions/osv-scanner
+      - id: osv
+        uses: ./.sparkgeo-github-actions/.github/actions/osv-scanner
         with:
           directory: ${{ inputs.directory }}
           fail-on-severity: ${{ inputs.fail-on-severity }}
           fail-on-malicious: ${{ inputs.fail-on-malicious }}
           sarif-upload: ${{ inputs.sarif-upload }}
+          gate: ${{ !inputs.epss-override }}
+
+      # EPSS/KEV override (#80): fetch the threat-feeds snapshot, adjust the
+      # findings, then gate. Talks only to GitHub.
+      # The override steps run after a failed SARIF upload too, as the
+      # composite's own gate does; a failed feed or override fails the job.
+      - id: feeds
+        if: ${{ !cancelled() && inputs.epss-override && steps.osv.outputs.json != '' }}
+        uses: ./.sparkgeo-github-actions/.github/actions/threat-feeds
+        with:
+          feeds: kev,epss
+          ref: ${{ inputs.feeds-ref }}
+
+      # LEV needs older EPSS scores: the dated mirror releases 30 and 60 days
+      # before the snapshot's mirror run. A missing release (mirror younger than 60 days,
+      # or a failed day) is skipped; with no history LEV is unknown and
+      # nothing is downgraded. Fetched outside the threat-feeds composite
+      # because it caches one directory per release.
+      - name: Fetch EPSS history for LEV
+        id: history
+        if: ${{ !cancelled() && inputs.epss-override && steps.feeds.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FEEDS_DIR: ${{ steps.feeds.outputs.feeds-dir }}
+          TAG: ${{ steps.feeds.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # Dated tags are named after the mirror run's UTC date. A dated tag
+          # gives the day; for threat-feeds-latest use the EPSS file's own
+          # fetch date (the composite's fetched-at is the oldest feed, which
+          # can be a carried-forward KEV file).
+          if [[ "${TAG}" =~ ^threat-feeds-([0-9]{4}-[0-9]{2}-[0-9]{2})$ ]]; then
+            day="${BASH_REMATCH[1]}"
+          else
+            day="$(jq -r '.fetched_at // ""' "${FEEDS_DIR}/epss.json")"
+            day="${day:0:10}"
+          fi
+          : > "${RUNNER_TEMP}/epss-history.txt"
+          if [[ ! "${day}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+            echo "::notice title=epss-kev-override::snapshot has no fetch date; LEV computed without history"
+            { echo "files="; echo "tag=${TAG}"; } >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          # threat-feeds-latest is updated in place: record the dated tag of
+          # the same snapshot so a result can be reproduced with feeds-ref.
+          if [ "${TAG}" = "threat-feeds-latest" ]; then
+            echo "tag=threat-feeds-${day}" >> "${GITHUB_OUTPUT}"
+          else
+            echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          fi
+          for back in 30 60; do
+            tag="threat-feeds-$(date -u -d "${day} - ${back} days" +%F)"
+            dir="${RUNNER_TEMP}/epss-history/${tag}"
+            mkdir -p "${dir}"
+            if ! gh release download "${tag}" -R sparkgeo/github-actions -D "${dir}" -p epss.json -p SHA256SUMS 2>/dev/null; then
+              echo "::notice title=epss-kev-override::no ${tag} release; LEV computed without it"
+              continue
+            fi
+            # A release that exists but does not match its checksums is an
+            # integrity failure, not a missing day: stop before it moves a row.
+            if ! grep -q '  epss\.json$' "${dir}/SHA256SUMS" \
+              || ! (cd "${dir}" && sha256sum -c --ignore-missing --quiet SHA256SUMS); then
+              echo "::error title=epss-kev-override::${tag} epss.json does not match its SHA256SUMS"
+              exit 1
+            fi
+            echo "${dir}/epss.json" >> "${RUNNER_TEMP}/epss-history.txt"
+          done
+          {
+            echo "files<<EOF"
+            cat "${RUNNER_TEMP}/epss-history.txt"
+            echo "EOF"
+          } >> "${GITHUB_OUTPUT}"
+
+      - id: override
+        if: ${{ !cancelled() && inputs.epss-override && steps.history.outcome == 'success' }}
+        uses: ./.sparkgeo-github-actions/.github/actions/epss-kev-override
+        with:
+          findings-file: ${{ steps.osv.outputs.json }}
+          feeds-dir: ${{ steps.feeds.outputs.feeds-dir }}
+          snapshot-tag: ${{ steps.history.outputs.tag }}
+          epss-threshold: ${{ inputs.epss-threshold }}
+          epss-history: ${{ steps.history.outputs.files }}
+          downgrade: ${{ inputs.downgrade }}
+
+      - if: ${{ !cancelled() && inputs.epss-override && steps.override.outcome == 'success' }}
+        uses: ./.sparkgeo-github-actions/.github/actions/severity-gate
+        with:
+          findings-file: ${{ steps.override.outputs.findings-file }}
+          tool: osv-scanner
+          fail-on-severity: ${{ inputs.fail-on-severity }}
+          fail-on-malicious: ${{ inputs.fail-on-malicious }}
