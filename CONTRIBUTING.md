@@ -103,6 +103,8 @@ Composites that download a release binary (gitleaks, tflint, syft, nuclei and ot
    If they differ, do not bump: raise it in the PR. A release with no asset digest (older releases, source archives) uses a local download instead: `sha256sum` of the asset, which must equal the checksum file's line. Never run what you downloaded.
 3. A caller that pins a version other than the default passes the matching `*-sha256` input (`version-sha256`, `syft-sha256`, `terramate_sha256`, the semgrep composite's `opengrep-sha256`, ...) with the hash for the runner architecture its job uses: 64 lower-case hex digits, without a `sha256:` prefix. Without it the install fails.
 
+**CISA CSAF signing key.** The threat-feeds mirror checks every CSAF advisory against the key in `.github/actions/threat-feeds/cisa-csaf-signing-key.asc`, whose fingerprint is pinned in `csaf-verify.sh` (#313). If CISA rotates its key, every advisory fails its signature check with `NO_PUBKEY` in the warning, and the `advisories` feed fails. To rotate: take the new fingerprint from `public_openpgp_keys` in https://www.cisa.gov/sites/default/files/csaf/provider-metadata.json, download the key file it names, and check with `gpg --show-keys` that the file holds that fingerprint and nothing else. Then replace the key file and `FPR`, and refresh the signed fixture in `tests/threat-feeds/fixtures/` with a current advisory and its `.asc`.
+
 ## Adding a new action
 
 1. Create a GitHub issue (parent + context sub-issues where applicable)
