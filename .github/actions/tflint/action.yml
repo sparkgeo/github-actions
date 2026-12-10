@@ -13,8 +13,11 @@ description: |
   Required permissions on calling job: contents: read
 inputs:
   version:
-    description: "tflint version to install (no leading 'v')."
+    description: "tflint version to install (no leading 'v'). Another version than the default needs version-sha256."
     default: "0.63.1"
+  version-sha256:
+    description: "SHA-256 of tflint_linux_<arch>.zip for a non-default version (the recorded value is used for the default). It is checked against the download for the calling job's runner architecture."
+    default: ""
   directory:
     description: "Directory to lint from (recursively)."
     default: "."
@@ -38,17 +41,24 @@ runs:
       shell: bash
       env:
         TFLINT_VERSION: ${{ inputs.version }}
+        TFLINT_SHA256: ${{ inputs.version-sha256 }}
       run: |
         set -euo pipefail
         TMP="$(mktemp -d)"
         BASE="https://github.com/terraform-linters/tflint/releases/download/v${TFLINT_VERSION}"
         # RUNNER_ARCH is set by the runner (X64, ARM64); asset names differ per tool.
         case "${RUNNER_ARCH}" in X64) ARCH=amd64 ;; ARM64) ARCH=arm64 ;; *) echo "::error::unsupported runner architecture ${RUNNER_ARCH}"; exit 1 ;; esac
-        # Keep the published asset name so the checksum line matches the file.
+        # Recorded from the release's checksums.txt and the GitHub asset
+        # digest, both equal. That file is no longer used at run time: it comes
+        # from the same place as the binary.
+        declare -A KNOWN=(
+          [0.63.1/amd64]=8441a7d97df20431f19c9b9d27ff4c63e308c964e86660bc7cc0cf7bbe0725e8
+          [0.63.1/arm64]=6d858ca7f11858c3fe3c5e29cc746823abccb55e2d2e2da130fa7ad7ea4eecb8
+        )
+        SHA="${TFLINT_SHA256:-${KNOWN[${TFLINT_VERSION}/${ARCH}]:-}}"
+        [ -n "${SHA}" ] || { echo "::error title=tflint::no recorded SHA-256 for tflint ${TFLINT_VERSION} (${ARCH}); pass version-sha256"; exit 1; }
         curl -sSfL -o "${TMP}/tflint_linux_${ARCH}.zip" "${BASE}/tflint_linux_${ARCH}.zip"
-        curl -sSfL -o "${TMP}/checksums.txt" "${BASE}/checksums.txt"
-        # Verify the downloaded binary against the published checksum before use.
-        ( cd "${TMP}" && grep " tflint_linux_${ARCH}.zip\$" checksums.txt | sha256sum -c - )
+        echo "${SHA}  ${TMP}/tflint_linux_${ARCH}.zip" | sha256sum -c --quiet
         unzip -q "${TMP}/tflint_linux_${ARCH}.zip" -d "${TMP}"
         # Installed to RUNNER_TEMP and invoked by absolute path; avoids GITHUB_PATH.
         install "${TMP}/tflint" "${RUNNER_TEMP}/tflint"

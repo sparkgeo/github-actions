@@ -20,8 +20,11 @@ description: |
   Required permissions on calling job: contents: read
 inputs:
   version:
-    description: "conftest version to install (no leading 'v')."
+    description: "conftest version to install (no leading 'v'). Another version than the default needs version-sha256."
     default: "0.71.1"
+  version-sha256:
+    description: "SHA-256 of conftest_<version>_Linux_<arch>.tar.gz for a non-default version (the recorded value is used for the default). It is checked against the download for the calling job's runner architecture."
+    default: ""
   charts-dir:
     description: "Directory containing Helm charts (each chart = a dir with Chart.yaml). Empty to skip."
     default: "charts"
@@ -54,17 +57,25 @@ runs:
       shell: bash
       env:
         CONFTEST_VERSION: ${{ inputs.version }}
+        CONFTEST_SHA256: ${{ inputs.version-sha256 }}
       run: |
         set -euo pipefail
         TMP="$(mktemp -d)"
         BASE="https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}"
         # RUNNER_ARCH is set by the runner (X64, ARM64); asset names differ per tool.
         case "${RUNNER_ARCH}" in X64) ARCH=x86_64 ;; ARM64) ARCH=arm64 ;; *) echo "::error::unsupported runner architecture ${RUNNER_ARCH}"; exit 1 ;; esac
+        # Recorded from the release's checksums.txt and the GitHub asset
+        # digest, both equal. That file is no longer used at run time: it comes
+        # from the same place as the binary.
+        declare -A KNOWN=(
+          [0.71.1/x86_64]=c3f6b2a753bd56e377a1e51a95ae3e057f926f2e9139f7d5b5dfbbaf810f7985
+          [0.71.1/arm64]=218c682e110ae7e826dc14a746a6f9b43eb782643dbe730b771fd305634e3f47
+        )
+        SHA="${CONFTEST_SHA256:-${KNOWN[${CONFTEST_VERSION}/${ARCH}]:-}}"
+        [ -n "${SHA}" ] || { echo "::error title=k8s-policy::no recorded SHA-256 for conftest ${CONFTEST_VERSION} (${ARCH}); pass version-sha256"; exit 1; }
         ASSET="conftest_${CONFTEST_VERSION}_Linux_${ARCH}.tar.gz"
         curl -sSfL --retry 3 --max-time 120 -o "${TMP}/${ASSET}" "${BASE}/${ASSET}"
-        curl -sSfL --retry 3 --max-time 120 -o "${TMP}/checksums.txt" "${BASE}/checksums.txt"
-        # Verify the downloaded archive against the published checksum before use.
-        ( cd "${TMP}" && grep " ${ASSET}\$" checksums.txt | sha256sum -c - )
+        echo "${SHA}  ${TMP}/${ASSET}" | sha256sum -c --quiet
         tar -xzf "${TMP}/${ASSET}" -C "${TMP}" conftest
         # Installed to RUNNER_TEMP and invoked by absolute path; avoids GITHUB_PATH.
         install "${TMP}/conftest" "${RUNNER_TEMP}/conftest"

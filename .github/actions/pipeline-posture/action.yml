@@ -39,11 +39,17 @@ inputs:
     description: "poutine scope org: a GitHub App installation token or a fine-grained token with read-only metadata and contents. Legitify v1.0.11 does not accept fine-grained tokens and needs a classic token (admin:org, read:org, repo and hook scopes), which grants write: another reason it is off by default."
     default: ""
   poutine-version:
-    description: "poutine release (with the leading v)."
+    description: "poutine release (with the leading v). Another version than the default needs poutine-sha256."
     default: "v1.1.6"
+  poutine-sha256:
+    description: "SHA-256 of poutine_Linux_<arch>.tar.gz for a non-default poutine-version (the recorded value is used for the default). It is checked against the download for the calling job's runner architecture."
+    default: ""
   legitify-version:
-    description: "Legitify release (with the leading v)."
+    description: "Legitify release (with the leading v). Another version than the default needs legitify-sha256."
     default: "v1.0.11"
+  legitify-sha256:
+    description: "SHA-256 of legitify_<version>_linux_<arch>.tar.gz for a non-default legitify-version (the recorded value is used for the default). It is checked against the download for the calling job's runner architecture."
+    default: ""
   sarif-upload:
     description: "Upload SARIF to the Security tab."
     default: "true"
@@ -78,6 +84,7 @@ runs:
       shell: bash
       env:
         VERSION: ${{ inputs.poutine-version }}
+        POUTINE_SHA256: ${{ inputs.poutine-sha256 }}
       run: |
         set -euo pipefail
         case "${RUNNER_ARCH}" in
@@ -85,12 +92,20 @@ runs:
           ARM64) ARCH=arm64 ;;
           *) echo "::error title=pipeline-posture::no poutine build for ${RUNNER_ARCH}"; exit 1 ;;
         esac
+        # Recorded from the release's poutine_<version>_checksums.txt and the GitHub asset
+        # digest, both equal. That file is no longer used at run time: it comes
+        # from the same place as the binary.
+        declare -A KNOWN=(
+          [v1.1.6/x86_64]=abde716599a65608b023a69ed9316e5f083a7bca48612151c2720835883757ea
+          [v1.1.6/arm64]=460c90300c6329106b551c150682d12e457365f6436a6cbbd08fe79eb9a98131
+        )
+        SHA="${POUTINE_SHA256:-${KNOWN[${VERSION}/${ARCH}]:-}}"
+        [ -n "${SHA}" ] || { echo "::error title=pipeline-posture::no recorded SHA-256 for poutine ${VERSION} (${ARCH}); pass poutine-sha256"; exit 1; }
         TMP="$(mktemp -d)"
         BASE="https://github.com/boostsecurityio/poutine/releases/download/${VERSION}"
         TARBALL="poutine_Linux_${ARCH}.tar.gz"
         curl -sSfL -o "${TMP}/${TARBALL}" "${BASE}/${TARBALL}"
-        curl -sSfL -o "${TMP}/checksums.txt" "${BASE}/poutine_${VERSION#v}_checksums.txt"
-        ( cd "${TMP}" && grep " ${TARBALL}\$" checksums.txt | sha256sum -c - )
+        echo "${SHA}  ${TMP}/${TARBALL}" | sha256sum -c --quiet
         tar -xzf "${TMP}/${TARBALL}" -C "${TMP}" poutine
         # Installed to RUNNER_TEMP and invoked by absolute path; avoids GITHUB_PATH.
         install "${TMP}/poutine" "${RUNNER_TEMP}/poutine"
@@ -147,6 +162,7 @@ runs:
       shell: bash
       env:
         VERSION: ${{ inputs.legitify-version }}
+        LEGITIFY_SHA256: ${{ inputs.legitify-sha256 }}
         SCOPE: ${{ inputs.scope }}
         ORG: ${{ github.repository_owner }}
         REPO: ${{ github.repository }}
@@ -160,12 +176,21 @@ runs:
           ARM64) ARCH=arm64 ;;
           *) echo "::error title=pipeline-posture::no Legitify build for ${RUNNER_ARCH}"; exit 1 ;;
         esac
+        # Recorded from the release's legitify_<version>_SHA256SUMS and a
+        # local download, both equal (the 2024 release has no GitHub asset
+        # digest). That file is no longer used at run time: it comes from
+        # the same place as the binary.
+        declare -A KNOWN=(
+          [v1.0.11/amd64]=90a8df588c7c2a334c8397ac74b614f411adb8cdf14b6472b7a7cfbe7ef57bdd
+          [v1.0.11/arm64]=a0d76859fc8f5fe7285d51420b44277eda81501ed226c393083c35290b6c2de2
+        )
+        SHA="${LEGITIFY_SHA256:-${KNOWN[${VERSION}/${ARCH}]:-}}"
+        [ -n "${SHA}" ] || { echo "::error title=pipeline-posture::no recorded SHA-256 for Legitify ${VERSION} (${ARCH}); pass legitify-sha256"; exit 1; }
         TMP="$(mktemp -d)"
         BASE="https://github.com/Legit-Labs/legitify/releases/download/${VERSION}"
         TARBALL="legitify_${VERSION#v}_linux_${ARCH}.tar.gz"
         curl -sSfL -o "${TMP}/${TARBALL}" "${BASE}/${TARBALL}"
-        curl -sSfL -o "${TMP}/SHA256SUMS" "${BASE}/legitify_${VERSION#v}_SHA256SUMS"
-        ( cd "${TMP}" && grep " ${TARBALL}\$" SHA256SUMS | sha256sum -c - )
+        echo "${SHA}  ${TMP}/${TARBALL}" | sha256sum -c --quiet
         tar -xzf "${TMP}/${TARBALL}" -C "${TMP}" legitify
         OUT="${RUNNER_TEMP}/legitify.sarif"
         if [ "${SCOPE}" = "org" ]; then TARGET=(--org "${ORG}"); else TARGET=(--repo "${REPO}"); fi

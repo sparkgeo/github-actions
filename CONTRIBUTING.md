@@ -32,6 +32,9 @@ Every PR that adds or modifies a workflow or composite action must satisfy all o
 [ ] A reusable workflow that loads composites from this repository takes an
     `actions-ref` input with `required: true` and no default (#282), so a caller
     who pins the workflow by SHA also pins the composites. CI fails on a default.
+[ ] A composite that downloads a binary verifies it against a SHA-256 committed in
+    this repo, never only against a checksum file from the same release
+    (see Bumping a pinned tool below)
 
 [ ] Workflow calls a model (reviewer, triage, tester, scanner, pentest agent)? Follow docs/ai-security-agent-rule.md:
     a row in docs/ai-agents.md, one key per agent, read-only, trusted PRs only, never a required check
@@ -80,6 +83,21 @@ gh api repos/actions/checkout/commits/v6 --jq '.sha'
 ```
 
 Dependabot keeps pinned SHAs current with automated PRs ([docs/dependabot.md](docs/dependabot.md)) — do not update SHAs manually unless fixing a security incident.
+
+## Bumping a pinned tool
+
+Composites that download a release binary (gitleaks, tflint, syft, nuclei and others) check it against a SHA-256 recorded in the composite's `KNOWN` table, not against the release's own checksum file: whoever can replace a release asset can replace that file too. Dependabot does not bump these tools, because their versions are composite inputs, not action refs. To bump one:
+
+1. In one PR, change the version input's default and replace the `KNOWN` entries with the new version's hash for every architecture the composite supports (x64 and arm64 where it runs on both). Update any reusable workflow default and `ci.yml` pin of the same version.
+2. Record each hash from two sources and require them to be equal: the asset's line in the release's checksum file, and GitHub's asset digest:
+
+   ```bash
+   gh release download v<version> -R <owner>/<repo> -p <checksum-file> -O - | grep ' <asset>$'
+   gh api repos/<owner>/<repo>/releases/tags/v<version> --jq '.assets[] | select(.name=="<asset>") | .digest'
+   ```
+
+   If they differ, or the release has no digest, do not bump: raise it in the PR.
+3. A caller that pins a version other than the default passes the matching `*-sha256` input (`version-sha256`, `syft-sha256`, `terramate_sha256`, ...) with the hash for the runner architecture its job uses. Without it the install fails.
 
 ## Adding a new action
 

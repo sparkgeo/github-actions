@@ -7,9 +7,13 @@ inputs:
     required: false
     default: "1.10.0"
   terramate_version:
-    description: "Terramate version to install"
+    description: "Terramate version to install (with or without a leading v; 'latest' is not accepted). Another version than the default needs terramate_sha256."
     required: false
     default: "0.14.7"
+  terramate_sha256:
+    description: "SHA-256 of terramate_<version>_linux_<arch>.tar.gz for a non-default terramate_version (the recorded value is used for the default). It is checked against the download for the calling job's runner architecture."
+    required: false
+    default: ""
 runs:
   using: "composite"
   steps:
@@ -25,23 +29,30 @@ runs:
       shell: bash
       env:
         TERRAMATE_VERSION: ${{ inputs.terramate_version }}
+        TERRAMATE_SHA256: ${{ inputs.terramate_sha256 }}
       run: |
         set -euo pipefail
         case "${RUNNER_ARCH}" in X64) ARCH=x86_64 ;; ARM64) ARCH=arm64 ;; *) echo "::error::unsupported runner architecture ${RUNNER_ARCH}"; exit 1 ;; esac
-        # Accept "0.14.7", "v0.14.7" or "latest" (discouraged: unpinned), as the upstream action did.
+        # Accept "0.14.7" or "v0.14.7". "latest" cannot be pinned to a hash.
         VERSION="${TERRAMATE_VERSION#v}"
         if [ "${VERSION}" = latest ]; then
-          echo "::warning::terramate_version 'latest' is unpinned; pin a version"
-          VERSION="$(curl -sSfL -o /dev/null -w '%{url_effective}' https://github.com/terramate-io/terramate/releases/latest)"
-          VERSION="${VERSION##*/v}"
+          echo "::error title=terramate-opentofu-setup::terramate_version 'latest' is not accepted; pin a version (and pass terramate_sha256 for a non-default one)"
+          exit 1
         fi
+        # Recorded from the release's checksums.txt and the GitHub asset
+        # digest, both equal. That file is no longer used at run time: it comes
+        # from the same place as the binary.
+        declare -A KNOWN=(
+          [0.14.7/x86_64]=ea4af9ba034ca25be9aaa09cc3b33c2d182be986ce12bb5c5b1681aa22ef83e4
+          [0.14.7/arm64]=c8683b1ddf842ae9c0f0cffcfa28dc5d1e5f06f6aa9052f8804e11f93ddf5d24
+        )
+        SHA="${TERRAMATE_SHA256:-${KNOWN[${VERSION}/${ARCH}]:-}}"
+        [ -n "${SHA}" ] || { echo "::error title=terramate-opentofu-setup::no recorded SHA-256 for terramate ${VERSION} (${ARCH}); pass terramate_sha256"; exit 1; }
         TMP="$(mktemp -d)"
         BASE="https://github.com/terramate-io/terramate/releases/download/v${VERSION}"
         TARBALL="terramate_${VERSION}_linux_${ARCH}.tar.gz"
         curl -sSfL -o "${TMP}/${TARBALL}" "${BASE}/${TARBALL}"
-        curl -sSfL -o "${TMP}/checksums.txt" "${BASE}/checksums.txt"
-        # Verify the downloaded archive against the published checksum before use.
-        ( cd "${TMP}" && grep " ${TARBALL}\$" checksums.txt | sha256sum -c - )
+        echo "${SHA}  ${TMP}/${TARBALL}" | sha256sum -c --quiet
         tar -xzf "${TMP}/${TARBALL}" -C "${TMP}" terramate
         # On PATH for the steps below (and the caller's), as the upstream action
         # did; sudo only when needed, so container jobs running as root work too.

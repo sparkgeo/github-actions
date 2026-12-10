@@ -42,9 +42,17 @@ on:
         description: 'nuclei release (no leading v); bump with the pinned-tool review'
         default: '3.11.1'
         type: string
+      version-sha256:
+        description: 'SHA-256 of nuclei_<version>_linux_<arch>.zip; needed only for a non-default version, for the runner architecture of runs-on'
+        default: ''
+        type: string
       templates-version:
         description: 'nuclei-templates release (no leading v); bump with the pinned-tool review'
         default: '10.5.4'
+        type: string
+      templates-sha256:
+        description: 'SHA-256 of the nuclei-templates source archive of the tag; needed only for a non-default templates-version'
+        default: ''
         type: string
       sarif-upload:
         description: 'Upload SARIF to the GitHub Security tab'
@@ -113,7 +121,9 @@ jobs:
           rate-limit: ${{ inputs.rate-limit }}
           concurrency: ${{ inputs.concurrency }}
           version: ${{ inputs.version }}
+          version-sha256: ${{ inputs.version-sha256 }}
           templates-version: ${{ inputs.templates-version }}
+          templates-sha256: ${{ inputs.templates-sha256 }}
           headers: ${{ secrets.SCAN_HEADERS }}
           sarif-upload: ${{ inputs.sarif-upload }}
 
