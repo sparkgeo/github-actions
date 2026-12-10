@@ -9,6 +9,10 @@ finding uid, and:
   --fail-on-severity (docs/gate-policy.md; informational never blocks);
 - appends a summary table to --summary (GITHUB_STEP_SUMMARY);
 - writes blocking-count and fail-count to --output (GITHUB_OUTPUT);
+- with --exclude-from, drops findings whose uid is also in that file (the
+  AI-services run repeats Bedrock and SageMaker checks a compliance
+  framework already ran) and, with --ocsf-out, writes what is left as OCSF
+  for the DefectDojo import;
 - writes --sarif when given. prowler's own SARIF writer is meant for IaC: it
   uses the resource name as a file path, so two resources with the same name
   in different regions collide. Here each result is located at
@@ -27,23 +31,40 @@ LEVEL = {"critical": "error", "high": "error", "medium": "warning", "low": "note
 SCORE = {"critical": "9.0", "high": "7.0", "medium": "4.0", "low": "2.0", "informational": "0.0"}
 
 
-def load(paths):
-    seen = {}
-    for path in paths:
+def read(path):
+    try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
-        if not isinstance(data, list):
-            sys.exit(f"::error title=prowler::{path} is not a prowler OCSF array")
-        for item in data:
+    except (OSError, ValueError) as e:
+        print(f"::error title=prowler::cannot read {path}: {e}")
+        sys.exit(2)
+    if not isinstance(data, list):
+        print(f"::error title=prowler::{path} is not a prowler OCSF array")
+        sys.exit(2)
+    return data
+
+
+def uid_of(item):
+    return (item.get("finding_info") or {}).get("uid") or json.dumps(item, sort_keys=True)
+
+
+def load(paths, exclude=frozenset()):
+    seen = {}
+    for path in paths:
+        for item in read(path):
             if item.get("status_code") != "FAIL" or item.get("status") == "Suppressed":
                 continue
-            uid = (item.get("finding_info") or {}).get("uid") or json.dumps(item, sort_keys=True)
-            seen.setdefault(uid, item)
+            uid = uid_of(item)
+            if uid not in exclude:
+                seen.setdefault(uid, item)
     return list(seen.values())
 
 
 def severity(item):
-    return str(item.get("severity") or "informational").lower()
+    # A severity prowler does not normally emit counts as high (fail closed),
+    # as unscored findings do in the checkov gate.
+    sev = str(item.get("severity") or "").lower()
+    return sev if sev in LEVEL else "high"
 
 
 def location(item):
@@ -96,12 +117,18 @@ def main():
     p.add_argument("files", nargs="+")
     p.add_argument("--fail-on-severity", required=True, choices=ORDER + ["none"])
     p.add_argument("--sarif")
+    p.add_argument("--exclude-from", help="OCSF file whose finding uids are dropped")
+    p.add_argument("--ocsf-out", help="write the kept failed findings as OCSF")
     p.add_argument("--summary")
     p.add_argument("--output")
     p.add_argument("--title", default="Prowler")
     a = p.parse_args()
 
-    findings = load(a.files)
+    exclude = frozenset(uid_of(i) for i in read(a.exclude_from)) if a.exclude_from else frozenset()
+    findings = load(a.files, exclude)
+    if a.ocsf_out:
+        with open(a.ocsf_out, "w", encoding="utf-8") as f:
+            json.dump(findings, f)
     counts = {s: 0 for s in ["critical", "high", "medium", "low", "informational"]}
     by_check = {}
     for item in findings:

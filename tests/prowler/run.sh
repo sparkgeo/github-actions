@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Unit checks for the prowler composite's report.py (issue #78): gate counts,
-# de-duplication across runs, muted and passed findings, SARIF locations.
+# Unit checks for the prowler composite (issue #78): report.py gate counts,
+# de-duplication across runs, muted and passed findings, SARIF locations,
+# unreadable input; scan.sh input refusals with DRY_RUN=1.
 # With CHECK_IMAGE=1 (ci.yml), also pulls the composite's pinned image and
 # checks that the default compliance framework and every bedrock_/sagemaker_
 # check named in README.md exist in it.
@@ -24,8 +25,45 @@ for t in critical:1 high:2 medium:4 low:5 none:0; do
   if [ "${want}" -gt 0 ]; then [ "${rc}" = 1 ] || fail "${lvl}: exit ${rc}, want 1"; else [ "${rc}" = 0 ] || fail "${lvl}: exit ${rc}, want 0"; fi
 done
 if python3 -I "${R}" "${F}/compliance.ocsf.json" --fail-on-severity moderate > /dev/null 2>&1; then fail "alias moderate accepted"; fi
+# Unreadable input fails closed with exit 2, not the gate's exit 1.
 echo '{"not": "a list"}' > "${TMP}/bad.ocsf.json"
-if python3 -I "${R}" "${TMP}/bad.ocsf.json" --fail-on-severity none > /dev/null 2>&1; then fail "non-array OCSF accepted"; fi
+: > "${TMP}/empty.ocsf.json"
+head -c 200 "${F}/compliance.ocsf.json" > "${TMP}/cut.ocsf.json"
+for f in bad empty cut missing; do
+  rc=0; python3 -I "${R}" "${TMP}/${f}.ocsf.json" --fail-on-severity none > /dev/null 2>&1 || rc=$?
+  [ "${rc}" = 2 ] || fail "${f} OCSF: exit ${rc}, want 2"
+done
+
+echo "== unexpected severity and status"
+# MANUAL is not a failure; a severity prowler does not normally emit counts as high.
+jq '[.[0] | .status_code = "MANUAL"] + [.[0] | .severity = "Unknown" | .finding_info.uid = "odd-1"]' "${F}/compliance.ocsf.json" > "${TMP}/odd.ocsf.json"
+: > "${TMP}/out"
+rc=0; python3 -I "${R}" "${TMP}/odd.ocsf.json" --fail-on-severity high --output "${TMP}/out" > /dev/null || rc=$?
+grep -qx "blocking-count=1" "${TMP}/out" && grep -qx "fail-count=1" "${TMP}/out" && [ "${rc}" = 1 ] || fail "odd severity: exit ${rc}, $(cat "${TMP}/out")"
+
+echo "== exclude-from"
+# The AI fixture repeats one compliance finding; only its own failures stay.
+python3 -I "${R}" "${F}/ai-services.ocsf.json" --exclude-from "${F}/compliance.ocsf.json" --fail-on-severity none --ocsf-out "${TMP}/ai-only.json" > /dev/null
+python3 -I "${R}" "${F}/ai-services.ocsf.json" --fail-on-severity none --ocsf-out "${TMP}/ai-all.json" > /dev/null
+all="$(jq length "${TMP}/ai-all.json")" only="$(jq length "${TMP}/ai-only.json")"
+[ "${only}" -ge 1 ] && [ "${only}" -lt "${all}" ] || fail "exclude-from: ${only} of ${all} kept"
+jq -e --slurpfile c "${F}/compliance.ocsf.json" '[.[].finding_info.uid] - [$c[0][].finding_info.uid] | length == ('"${only}"')' "${TMP}/ai-only.json" > /dev/null || fail "exclude-from kept a compliance uid"
+
+echo "== scan.sh inputs (DRY_RUN)"
+S="${HERE}/../../.github/actions/prowler/scan.sh"
+IMG="docker.io/prowlercloud/prowler:1@sha256:$(printf '0%.0s' {1..64})"
+scan() { env DRY_RUN=1 GITHUB_OUTPUT=/dev/null PROVIDER=aws COMPLIANCE= SERVICES= REGIONS= OUT="${TMP}/o" NAME=r IMAGE="${IMG}" "$@" "${S}"; }
+refuse() { if scan "$@" > /dev/null 2>&1; then fail "scan.sh accepted $*"; fi; }
+refuse PROVIDER=gcp
+refuse IMAGE=docker.io/prowlercloud/prowler:5.53.0
+refuse NAME=-z
+refuse NAME='a/b'
+refuse COMPLIANCE=cis_7.0_aws SERVICES=bedrock
+refuse SERVICES='bedrock,--push-to-cloud'
+refuse REGIONS='us-east-1 /etc'
+got="$(scan SERVICES=$'bedrock,\nsagemaker' REGIONS=$'us-east-1\n  ca-central-1' | tr '\n' ' ')"
+case "${got}" in *"--service bedrock sagemaker --region us-east-1 ca-central-1 "*) ;; *) fail "multi-line values: ${got}" ;; esac
+[ ! -e "${TMP}/o" ] || fail "DRY_RUN created the output dir"
 
 echo "== sarif and summary"
 python3 -I "${R}" "${F}/compliance.ocsf.json" --fail-on-severity none --sarif "${TMP}/c.sarif" --summary "${TMP}/sum.md" > /dev/null

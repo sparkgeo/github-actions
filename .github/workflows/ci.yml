@@ -6798,32 +6798,13 @@ jobs:
           CHECK_IMAGE: 1
         run: tests/prowler/run.sh
 
-      - name: Composite refuses compliance and services together
-        id: both
-        continue-on-error: true
+      # Every refusal is tested in run.sh against scan.sh; this checks the
+      # composite reaches scan.sh with its inputs (DRY_RUN stops before docker).
+      - name: Composite runs scan.sh with its inputs
         uses: ./.github/actions/prowler
-        with:
-          compliance: cis_7.0_aws
-          services: bedrock
-          output-dir: ${{ runner.temp }}/prowler-both
-          report-name: both
-
-      - name: Composite refuses a value that reads as a flag
-        id: flag
-        continue-on-error: true
-        uses: ./.github/actions/prowler
-        with:
-          services: bedrock,--push-to-cloud
-          output-dir: ${{ runner.temp }}/prowler-flag
-          report-name: flag
-
-      - name: Both refusals failed before docker ran
         env:
-          BOTH: ${{ steps.both.outcome }}
-          FLAG: ${{ steps.flag.outcome }}
-          TMP: ${{ runner.temp }}
-        run: |
-          set -euo pipefail
-          [ "${BOTH}" = failure ] || { echo "::error::compliance+services ended '${BOTH}', expected failure"; exit 1; }
-          [ "${FLAG}" = failure ] || { echo "::error::flag-like service ended '${FLAG}', expected failure"; exit 1; }
-          if [ -e "${TMP}/prowler-both" ] || [ -e "${TMP}/prowler-flag" ]; then echo "::error::output dir created: input was not refused first"; exit 1; fi
+          DRY_RUN: 1
+        with:
+          services: bedrock
+          output-dir: ${{ runner.temp }}/prowler-dry
+          report-name: dry
