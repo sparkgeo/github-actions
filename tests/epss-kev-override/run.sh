@@ -125,6 +125,11 @@ run "${LODASH}" nokev --epss-history "${HIST[@]}" --kev false
 [ "$(sev nokev CVE-2020-8203)" = "7.4" ] || fail "LEV raised with kev false"
 [ "$(sev nokev CVE-2025-13465)" = "9.0" ] || fail "EPSS uplift lost with kev false"
 
+echo "== downgrade boundary: exactly 7.0 drops to medium"
+jq '(.results[].packages[].groups[] | select(.aliases | index("CVE-2021-23337")) | .max_severity) = "7.0"' "${LODASH}" > "${TMP}/lodash-7.json"
+run "${TMP}/lodash-7.json" seven --epss-history "${HIST[@]}" --downgrade true
+[ "$(sev seven CVE-2021-23337)" = "4.0" ] || fail "7.0 not lowered: $(sev seven CVE-2021-23337)"
+
 echo "== EPSS threshold is inclusive"
 run "${LODASH}" edge --epss-threshold 0.15
 [ "$(sev edge CVE-2025-13465)" = "9.0" ] || fail "EPSS equal to the threshold not raised"
@@ -144,6 +149,12 @@ jq '.entries += [{"workload": "default/worker", "cve": "CVE-2021-23337", "packag
 run "${LODASH}" rtmix --runtime-relevance "${TMP}/rt-mixed.json"
 [ "$(sev rtmix CVE-2021-23337)" = "8.1" ] || fail "dropped although another workload loads it"
 [ "$(sev rtmix CVE-2020-28500)" = "7.0" ] || fail "unanimous not-loaded entry no longer drops"
+jq '.entries |= map(select(.cve != "CVE-2026-4800"))' "${FIX}/runtime-relevance.json" > "${TMP}/rt-partial.json"
+run "${LODASH}" rtpart --runtime-relevance "${TMP}/rt-partial.json"
+[ "$(sev rtpart CVE-2021-23337)" = "8.1" ] || fail "dropped with one CVE of the group not marked"
+jq '.entries |= map(.package = "underscore")' "${FIX}/runtime-relevance.json" > "${TMP}/rt-otherpkg.json"
+run "${LODASH}" rtpkg --runtime-relevance "${TMP}/rt-otherpkg.json"
+[ "$(sev rtpkg CVE-2021-23337)" = "8.1" ] || fail "dropped on another package's entries"
 echo '{"generated_at": "2026-10-07T03:00:00Z"}' > "${TMP}/rt-bad.json"
 run "${LODASH}" rtbad --runtime-relevance "${TMP}/rt-bad.json"
 [ "${rc}" -eq 1 ] || fail "export without entries accepted (rc ${rc})"
