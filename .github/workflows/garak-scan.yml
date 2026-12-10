@@ -89,7 +89,7 @@ jobs:
     timeout-minutes: ${{ inputs.timeout-minutes }}
     # One scan per target at a time.
     concurrency:
-      group: llm-scan-garak-${{ github.repository }}-${{ inputs.target-config }}-${{ inputs.target-name }}
+      group: garak-scan-${{ github.repository }}-${{ inputs.target-config }}-${{ inputs.target-name }}
       cancel-in-progress: false
     outputs:
       over-threshold: ${{ steps.garak.outputs.over-threshold }}
@@ -166,7 +166,7 @@ jobs:
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 10
     concurrency:
-      group: llm-scan-garak-issue-${{ github.repository }}-${{ inputs.target-config }}-${{ inputs.target-name }}
+      group: garak-scan-issue-${{ github.repository }}-${{ inputs.target-config }}-${{ inputs.target-name }}
       cancel-in-progress: false
     steps:
       - name: Checkout the issue script

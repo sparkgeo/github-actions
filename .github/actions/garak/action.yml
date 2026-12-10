@@ -7,7 +7,7 @@ description: |
   Installs garak 0.17.0 with CPU-only PyTorch from a hash-locked
   requirements.txt (every package pinned and hashed). Writes JSONL and HTML
   reports to `report-dir`; does not fail on hits: read `over-threshold`
-  (llm-scan-garak.yml opens a tracking issue and fails the job).
+  (garak-scan.yml opens a tracking issue and fails the job).
 
   The API key, when the endpoint needs one, comes from the TARGET_API_KEY
   environment variable of the calling step and is exposed to garak only as

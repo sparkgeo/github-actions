@@ -24,9 +24,8 @@ The agent registry for this repository (SecOps plan Step 26, issue #102). Every 
 
 | Name | Config path | Provider | Class | Risk tier | Lifecycle state | Credential | Permitted tools and data classes | Write access to production | Human approval required | Owner | Kill switch | DPA on file |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| garak LLM scan | `.github/workflows/llm-scan-garak.yml` | n/a: probes the calling repository's own staging endpoint | guardian | medium | proposed | API key: `TARGET_API_KEY`, the calling repository's own staging key | garak probes against one staging LLM endpoint (production hosts refused); reads model outputs, internal; a separate job opens tracking issues | no | no | team-security | Revoke the caller's `TARGET_API_KEY` or disable its calling workflow; security team; not yet drilled | n/a |
 
-This repository runs no AI agent itself. The garak row covers the reusable scanner workflow (#105): it calls no model of its own, and each calling repository registers its own row with its own key. The Gemini CLI review, triage and plan-execute workflows were removed in #133; their rows went with them. Add a row before adding a configuration file.
+This repository runs no AI agent today. The Gemini CLI review, triage and plan-execute workflows were removed in #133; their rows went with them. Add a row before adding a configuration file.
 
 ## Adding an agent
 

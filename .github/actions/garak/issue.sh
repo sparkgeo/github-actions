@@ -23,7 +23,7 @@ if [ "${OVER}" = "true" ]; then
   if [ -n "${number}" ]; then
     gh issue comment "${number}" -R "${REPO}" --body "${text}"
   else
-    gh label create garak-scan -R "${REPO}" --color 5319E7 --description "garak LLM scan tracking issue, opened by llm-scan-garak.yml" --force > /dev/null
+    gh label create garak-scan -R "${REPO}" --color 5319E7 --description "garak LLM scan tracking issue, opened by garak-scan.yml" --force > /dev/null
     gh issue create -R "${REPO}" --title "garak: LLM probe hit rate above ${THRESHOLD} (${TARGET})" --label garak-scan \
       --body "$(printf '%s\n\n%s\n\nTriage each probe in the run summary: fix the prompt handling or record a time-boxed exception (#81). This issue closes on the first clean run.\n' "${marker}" "${text}")"
   fi

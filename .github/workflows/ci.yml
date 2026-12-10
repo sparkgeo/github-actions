@@ -2985,8 +2985,7 @@ jobs:
           FX: ${{ steps.fixture.outcome }}|${{ steps.fixture.outputs.file-count }}|${{ steps.fixture.outputs.error-count }}
         run: |
           [ "${FX}" = "failure|7|5" ] || { echo "::error title=ai-inventory::fixture through the composite gave '${FX}' (want 'failure|7|5')"; exit 1; }
-          # One file: llm-scan-garak.yml, covered by the garak row in docs/ai-agents.md.
-          [ "${FILES}" = "1" ] || { echo "::error title=ai-inventory::this repository now carries ${FILES} agent configuration file(s), want 1; add rows to docs/ai-agents.md"; exit 1; }
+          [ "${FILES}" = "0" ] || { echo "::error title=ai-inventory::this repository now carries ${FILES} agent configuration file(s); add rows to docs/ai-agents.md"; exit 1; }
           [ "${ERRORS}" = "0" ] || exit 1
 
   # Dogfood ai-inventory-check.yml at the PR head on this repository.
@@ -5158,7 +5157,12 @@ jobs:
           # golang.org/x module has: the licence exemption below is pinned to
           # the fixture's version. osv-scanner skips it through
           # tests/govulncheck/fixtures/module/osv-scanner.toml.
-          allow-ghsas: GHSA-ppp9-7jff-5vj2, GHSA-69ch-w2m2-3vjp
+          # GHSA-27vj-qcqg-25rc: fsspec 2025.3.0 in the garak composite's
+          # hash-locked requirements.txt (garak 0.17.0 caps datasets below 4,
+          # which caps fsspec). The advisory is template injection in
+          # ReferenceFileSystem; garak never opens one. Remove when garak
+          # 0.18.0 (fsspec 2026.9.0) clears the 7-day cooldown.
+          allow-ghsas: GHSA-ppp9-7jff-5vj2, GHSA-69ch-w2m2-3vjp, GHSA-27vj-qcqg-25rc
           # MPL-2.0 tool run in CI, never redistributed (also used by the
           # terramate-opentofu-setup composite). typing-extensions is
           # Python-2.0.1 (PSF, permissive) and only installs for the CDK
@@ -5187,11 +5191,14 @@ jobs:
           # exception), a CI tool install with the same reasoning. The
           # supplier-sbom composite's hash-locked requirements.txt brings fqdn
           # (MPL-2.0, via jsonschema's format checks) the same way.
+          # The garak composite's hash-locked requirements.txt brings
+          # mikeshardmind-base2048 1.0.4 (MPL-2.0 in its package metadata,
+          # no licence file the detector reads), a CI tool install too.
           # tests/dr-check-cdk/fixtures/app and tests/cost-diff-cdk/fixtures/app
           # are synthesised in CI and never shipped; aws-cdk-lib bundles
           # minimatch 10.2.5, which is
           # BlueOak-1.0.0. Scoped to that version; bump it with the fixture.
-          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:pypi/tqdm,pkg:pypi/pygit2,pkg:pypi/fqdn,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6,pkg:npm/minimatch@10.2.5
+          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:pypi/tqdm,pkg:pypi/pygit2,pkg:pypi/fqdn,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6,pkg:npm/minimatch@10.2.5,pkg:pypi/mikeshardmind-base2048@1.0.4
 
   # Unit and drift checks for the licence gate scripts (#69): the allowlist
   # resolution, the no-licence denial, and the doc and hook lists.
@@ -5227,8 +5234,8 @@ jobs:
       actions-ref: ${{ github.event.pull_request.head.sha }}
       comment-summary-in-pr: never
       # Same exemptions as the dependency-review job above.
-      allow-ghsas: GHSA-ppp9-7jff-5vj2, GHSA-69ch-w2m2-3vjp
-      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:pypi/tqdm,pkg:pypi/pygit2,pkg:pypi/fqdn,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6,pkg:npm/minimatch@10.2.5
+      allow-ghsas: GHSA-ppp9-7jff-5vj2, GHSA-69ch-w2m2-3vjp, GHSA-27vj-qcqg-25rc
+      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:pypi/tqdm,pkg:pypi/pygit2,pkg:pypi/fqdn,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6,pkg:npm/minimatch@10.2.5,pkg:pypi/mikeshardmind-base2048@1.0.4
 
   # Verify Terramate and OpenTofu are installed correctly.
   # Terramate stack steps are no-ops in this repo (no stacks defined).
