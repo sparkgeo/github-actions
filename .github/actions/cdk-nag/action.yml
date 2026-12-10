@@ -74,6 +74,7 @@ runs:
       run: |
         set -euo pipefail
         case "${RUNTIME}" in
+          # Mirrors .github/actions/infracost/synth.sh (cost-diff-cdk.yml); change both.
           node) if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi ;;
           python)
             python3 -m venv "${RUNNER_TEMP}/cdk-venv"

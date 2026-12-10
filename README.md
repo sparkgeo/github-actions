@@ -15,6 +15,7 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | Serverless Scan | [`serverless-scan.yml`](.github/workflows/serverless-scan.yml) | `workflow_call` | Reusable serverless gate — trivy over Lambda deployment packages and layers, curated checkov checks plus the `SPK_SLS_*` custom policies (own role, no wildcard grants, declared log group with retention, dead-letter queue, no secrets in the environment), and a shared-role check over JSON and YAML templates (#183; see [`docs/serverless.md`](docs/serverless.md)) |
 | E2E | [`e2e-playwright.yml`](.github/workflows/e2e-playwright.yml) | `workflow_call` | Reusable Playwright gate — browsers and dependencies cached, optional sharding, one check annotation per failure, traces on failure, merged HTML report |
 | Cost Diff (OpenTofu) | [`cost-diff-tofu.yml`](.github/workflows/cost-diff-tofu.yml) | `workflow_call` | Reusable PR cost gate — plans changed Terramate stacks (or one OpenTofu root) on base and head with a read-only OIDC role, prices both with Infracost, keeps one updating PR comment with the diff and the cost gate line, fails above the thresholds |
+| Cost Diff (CDK) | [`cost-diff-cdk.yml`](.github/workflows/cost-diff-cdk.yml) | `workflow_call` | Reusable Infracost diff for AWS CDK apps: synthesises base and head, prices every CloudFormation template, keeps one PR comment updated, gates through the shared threshold, lists resource types Infracost could not estimate. Inputs: `working-directory`, `runtime`, `synth-args`, `role-arn`, `aws-region`, `usage-file`, `max-monthly-increase`, `max-percent-increase`, `cdk-version`, `artifact-name`, `runs-on`, `timeout-minutes`, `actions-ref` (#90) |
 | Threat Feeds Mirror | [`threat-feeds-mirror.yml`](.github/workflows/threat-feeds-mirror.yml) | `schedule` (daily), `workflow_dispatch` | Mirrors CISA KEV, EPSS, Feodo Tracker, the CISA advisories RSS and the Vulnrichment SSVC records of recent KEV entries (plus ThreatFox and URLhaus when `ABUSECH_AUTH_KEY` is set) into one normalised, checksummed snapshot per day, published as release assets (`threat-feeds-latest` and dated tags) for the `threat-feeds` composite |
 | IOC Check | [`ioc-check.yml`](.github/workflows/ioc-check.yml) | `workflow_call` | Reusable gate — matches IPs, CIDRs, domains and URLs in IaC, container and dependency sources against the Feodo Tracker (default), ThreatFox and URLhaus C2 and malware feeds; advisory by default; changed files only on PRs, one updating PR comment; `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#110) |
 | Dependency Reputation | [`dependency-reputation.yml`](.github/workflows/dependency-reputation.yml) | `workflow_call` | Reusable gate — for every dependency added in a PR, asks deps.dev for OSV malicious-package advisories, the upstream OpenSSF Scorecard and release recency; blocks on `MAL-*` and on a score below `min-scorecard`; one updating PR comment |
@@ -2312,6 +2313,36 @@ Each finding is annotated at the first stack frame inside the app. CDK records t
 An acknowledgement (`Validations.of(construct).acknowledge({ id, reason })`, which replaced `NagSuppressions` in cdk-nag 3; see [ADR 0002](docs/adr/0002-cdk-nag-3-validation-report.md) for why the check is built on cdk-nag 3) is listed with its reason. A reason under 20 characters is reported, and on a strict rule it does not count. Use the same reason conventions as the OpenTofu check: the tier, or the `security-exception` issue number ([`docs/dr-checklist.md`](docs/dr-checklist.md)).
 
 `cdk synth` exits non-zero whenever cdk-nag reports an error. The composite expects that and reads `cdk.out/validation-report.json`; a missing report fails the job, because it means the app never registered cdk-nag. `tests/dr-check-cdk/fixtures/app` is a small CDK app with deliberate gaps. The `dr-check-cdk` CI job synthesises it and checks the counts.
+
+### Cost Diff (CDK)
+
+[`cost-diff-cdk.yml`](.github/workflows/cost-diff-cdk.yml) is the CDK counterpart of the OpenTofu cost diff (issue #90, plan Step 18). Infracost prices CloudFormation templates, and `cdk synth` produces them. The workflow synthesises the app on the PR base and the head. `synth.sh` copies every `*.template.json`, stages' nested assemblies included, to `<stack>/plan.json`, so the same `infracost` composite, config builder and threshold gate (#91) apply unchanged.
+
+```yaml
+jobs:
+  cost-cdk:
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: sparkgeo/github-actions/.github/workflows/cost-diff-cdk.yml@<SHA>
+    with:
+      working-directory: infra
+      runtime: node              # or python
+      synth-args: --all
+      max-monthly-increase: 200  # USD; 0 = comment only
+      actions-ref: <SHA>
+      # runs-on: ubuntu-latest   # repos without the Blacksmith GitHub App
+    secrets:
+      INFRACOST_API_KEY: ${{ secrets.INFRACOST_API_KEY }}
+```
+
+The workflow runs on `pull_request` only, and fails on any other event. Fork PRs, Dependabot PRs and every other bot PR (Renovate included) skip with a notice: forks and Dependabot get no secrets, and a bot dependency bump would run an upstream maintainer's install scripts with the API key and the role. Give each call in one run its own `artifact-name`: it names the artefact and the PR comment marker. A failed comment does not fail the gate.
+
+**Trust.** `npm ci` (or pip) and `cdk synth` run the pull request's code in the job, so PR code can reach every later step, including the cost gate: the gate is a review aid, not a control against a hostile PR author. Treat `INFRACOST_API_KEY` and the comment token as visible to anyone who can open a same-repo pull request, and pin `actions-ref` to the same SHA as the workflow (the default `main` floats, #282). Known limits: a stack the PR deletes or renames is synthesised on the base only, so its removal is not priced, and a renamed stack shows as a new one. A head with no CDK app at `working-directory`, or no stacks, is not priced; the comment says so.
+
+No AWS credentials are needed unless the app performs context lookups (`Vpc.fromLookup`, hosted zones). In that case pass `role-arn` for a read-only role and grant `id-token: write`. PR code runs with that role, so give it the `DenyDataPlaneReads` statement from [`docs/oidc-trust-policies.md`](docs/oidc-trust-policies.md), as for the OpenTofu plan role; the credentials are cleared before pricing. That statement denies `ssm:GetParameter`, which `StringParameter.valueFromLookup` needs: commit `cdk.context.json` so CI reuses cached lookups, or exclude only those parameter ARNs from the deny. When the base ref has no CDK app at `working-directory` (a new app), every resource on the head counts as added and the gate applies to that total. Infracost covers fewer CloudFormation resource types than Terraform ones: the PR comment lists skipped resources, and the job summary totals every resource type it did not estimate. Every stack in the synthesised assembly is priced: stack names in `synth-args` do not narrow it, because `cdk synth` writes the whole assembly. Synth builds assets (Lambda bundles, Docker images); if that slows the job, pass context flags in `synth-args` that the app reads to skip them.
+
+`tests/cost-diff-cdk/run.sh` (14 checks) synthesises `tests/cost-diff-cdk/fixtures/app` (a plain stack and one inside a `Stage`) through `synth-pair.sh` and checks the template layout, the new-app and no-head-app paths, the usage-file path on the base, the `synth.sh` error exits and cleanup, the generated Infracost config and the not-estimated summary. Infracost itself needs an API key, so CI does not run it, and the Python runtime has no fixture.
 
 ## Consuming repo CI setup
 
