@@ -9,10 +9,10 @@ GATE="$ROOT/.github/actions/semgrep/gate.sh"
 [ -f "$GATE" ] || { echo "FAIL: $GATE missing"; exit 1; }
 
 fails=0
-# fixture | fail-on | rc | max-severity | annotations | critical/error/warning/info counts
-while IFS='|' read -r fixture fail_on want_rc want_max want_annot want_counts; do
+# fixture | fail-on | rc | max-severity | annotations | critical/error/warning/info counts | USE_SECURITY_SEVERITY (default false)
+while IFS='|' read -r fixture fail_on want_rc want_max want_annot want_counts use_ss; do
   out="$(mktemp)"; log="$(mktemp)"; summary="$(mktemp)"
-  export GITHUB_OUTPUT="$out" GITHUB_STEP_SUMMARY="$summary" RESULTS_JSON="$HERE/fixtures/$fixture" FAIL_ON="$fail_on"
+  export GITHUB_OUTPUT="$out" GITHUB_STEP_SUMMARY="$summary" RESULTS_JSON="$HERE/fixtures/$fixture" FAIL_ON="$fail_on" USE_SECURITY_SEVERITY="${use_ss:-false}"
   : > "$out"
   bash "$GATE" > "$log" 2>&1; rc=$?
   got_max="$(grep '^max-severity=' "$out" | cut -d= -f2-)"
@@ -40,7 +40,8 @@ results-parse-error.json|high|0|none|0|0/0/0/0
 results-nothing-scanned.json|high|1|none|0|0/0/0/0
 results-nothing-scanned.json|none|0|none|0|0/0/0/0
 results-clean.json|high|0|none|0|0/0/0/0
-results-security-severity.json|high|1|critical|3|1/3/0/0
+results-security-severity.json|high|1|critical|3|1/3/0/0|true
+results-security-severity.json|high|1|high|3|0/1/1/1|false
 results-clean.json|none|0|none|0|0/0/0/0
 results-insecure.json|bogus|1||0|
 missing.json|high|1||0|
