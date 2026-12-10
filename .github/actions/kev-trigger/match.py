@@ -185,7 +185,8 @@ def main():
         if published is None or published < cutoff:
             continue
         m = e.get("meta", {})
-        for p in hits(m.get("title", ""), products):
+        # The title and the CSAF product tree's vendor and product names.
+        for p in hits(" ".join([m.get("title") or ""] + list(m.get("products") or [])), products):
             exposure, owners = product_context(p, register)
             matches.append({
                 "kind": "advisory", "id": e["value"], "title": m.get("title"), "cves": m.get("cves", []),

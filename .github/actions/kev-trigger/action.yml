@@ -18,7 +18,7 @@ inputs:
     description: "Asset register (assets[].repo, assets[].tags.exposure and .owner), JSON; optional. Records without a repo are ignored."
     default: ""
   window-days:
-    description: "How far back a KEV dateAdded or advisory pubDate may be to count as new."
+    description: "How far back a KEV dateAdded or advisory publication time may be to count as new."
     default: "7"
   output:
     description: "Where to write matches.json (default: $RUNNER_TEMP/kev-trigger/matches.json)."
