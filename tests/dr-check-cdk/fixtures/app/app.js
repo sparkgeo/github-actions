@@ -1,8 +1,8 @@
 // Fixture CDK app for tests/dr-check-cdk (issue #94). Synthesised in CI,
 // never deployed. Deliberate resilience gaps for cdk-nag's NIST 800-53 rev 5
-// pack: a single-AZ RDS instance and a DynamoDB table outside any backup
-// plan, a DynamoDB table without point-in-time recovery, and an unversioned
-// S3 bucket. One bucket acknowledges its rules with a reason, one with a
+// pack: a single-AZ RDS instance outside any backup plan, a DynamoDB table
+// outside any backup plan and without point-in-time recovery, and an
+// unversioned S3 bucket. One bucket acknowledges its rules with a reason, one with a
 // reason too short to explain anything.
 const { App, Stack, Validations, RemovalPolicy } = require("aws-cdk-lib");
 const dynamodb = require("aws-cdk-lib/aws-dynamodb");

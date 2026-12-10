@@ -15,8 +15,9 @@ description: |
   On a pull request it keeps one comment updated with the findings
   (pull-requests: write); elsewhere the table goes to the job summary only.
   Synthesis failing on cdk-nag errors is expected and does not fail the step.
-  A missing validation report does, because it means the app did not
-  register cdk-nag.
+  A missing validation report does. aws-cdk-lib writes one on every synth,
+  so a report without a NIST 800-53 section only warns: the app is fully
+  clean or it does not register cdk-nag.
 
   Required permissions on the calling job: contents: read, plus
   pull-requests: write for the PR comment.
@@ -91,11 +92,13 @@ runs:
         set -euo pipefail
         # A Python app's `python3 app.py` runs from the venv; PATH is set for this command only.
         [ "${RUNTIME}" != "python" ] || PATH="${RUNNER_TEMP}/cdk-venv/bin:${PATH}"
+        # A report left by an earlier synth would pass for this one if synth now fails before writing it.
+        rm -f cdk.out/validation-report.json
         status=0
         npx --yes "aws-cdk@${CDK_VERSION}" synth --quiet > "${RUNNER_TEMP}/cdk-synth.txt" 2>&1 || status=$?
         if [ ! -f cdk.out/validation-report.json ]; then
           cat "${RUNNER_TEMP}/cdk-synth.txt"
-          echo "::error title=dr-check-cdk::no cdk.out/validation-report.json (synth exit ${status}). Does the app add NIST80053R5Checks when CDK_NAG=1? See docs/examples/dr/cdk."
+          echo "::error title=dr-check-cdk::no cdk.out/validation-report.json (synth exit ${status}); see the synth log above. The app must add NIST80053R5Checks when CDK_NAG=1 (docs/examples/dr/cdk)."
           exit 1
         fi
         echo "cdk synth exit ${status} (non-zero is expected when cdk-nag reports errors)"
@@ -115,10 +118,15 @@ runs:
         python3 -I "${GITHUB_ACTION_PATH}/report.py" --report "${WORKDIR}/cdk.out/validation-report.json" --rules "${RULES}" \
           --strict "${STRICT}" --min-reason "${MIN_REASON}" --root "${WORKDIR}" --comment "${RUNNER_TEMP}/dr-check-cdk.md" \
           >> "${GITHUB_OUTPUT}" || status=$?
+        # 1 is "strict rules block" (the Gate step); 2 (a missing rules file, an unreadable report) fails here.
+        [ "${status}" -le 1 ] || exit "${status}"
         echo "status=${status}" >> "${GITHUB_OUTPUT}"
 
+    # Fork and Dependabot PRs get a read-only token: skip, as the sibling actions do. The comment is
+    # advisory, so an API error (permissions, size) warns instead of hiding the strict-rules gate below.
     - name: Post or update the PR comment
-      if: inputs.comment == 'true' && github.event_name == 'pull_request'
+      if: ${{ inputs.comment == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
+      continue-on-error: true
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
@@ -127,12 +135,18 @@ runs:
       run: |
         set -euo pipefail
         BODY="$(cat "${RUNNER_TEMP}/dr-check-cdk.md")"
-        id="$(gh api "repos/${REPO}/issues/${PR}/comments" --paginate \
-          --jq '[.[] | select(.body | startswith("<!-- dr-check-cdk -->")) | .id][0] // empty')"
+        # One comment per app: its first line is the marker with the working directory. Only a
+        # github-actions[bot] comment is ours to edit; a user comment carrying the marker is never touched.
+        MARKER="$(head -n 1 "${RUNNER_TEMP}/dr-check-cdk.md")"
+        id="$(gh api --paginate "repos/${REPO}/issues/${PR}/comments?per_page=100" \
+          | MARKER="${MARKER}" jq -r '.[] | select(.user.login == "github-actions[bot]" and ((.body | split("\n"))[0] == env.MARKER)) | .id' \
+          | head -n 1)"
         if [ -n "${id}" ]; then
-          gh api -X PATCH "repos/${REPO}/issues/comments/${id}" -f body="${BODY}" > /dev/null
+          gh api -X PATCH "repos/${REPO}/issues/comments/${id}" -f body="${BODY}" > /dev/null \
+            || echo "::warning title=dr-check-cdk::could not update the PR comment (needs pull-requests: write); the findings are in the job summary"
         else
-          gh api -X POST "repos/${REPO}/issues/${PR}/comments" -f body="${BODY}" > /dev/null
+          gh api -X POST "repos/${REPO}/issues/${PR}/comments" -f body="${BODY}" > /dev/null \
+            || echo "::warning title=dr-check-cdk::could not post the PR comment (needs pull-requests: write); the findings are in the job summary"
         fi
 
     - name: Gate on strict-rules

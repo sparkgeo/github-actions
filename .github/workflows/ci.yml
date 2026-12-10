@@ -4784,8 +4784,9 @@ jobs:
           # supplier-sbom composite's hash-locked requirements.txt brings fqdn
           # (MPL-2.0, via jsonschema's format checks) the same way.
           # tests/dr-check-cdk/fixtures/app is synthesised in CI and never
-          # shipped; aws-cdk-lib bundles minimatch, which is BlueOak-1.0.0.
-          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:pypi/tqdm,pkg:pypi/pygit2,pkg:pypi/fqdn,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6,pkg:npm/minimatch
+          # shipped; aws-cdk-lib bundles minimatch 10.2.5, which is
+          # BlueOak-1.0.0. Scoped to that version; bump it with the fixture.
+          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:pypi/tqdm,pkg:pypi/pygit2,pkg:pypi/fqdn,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6,pkg:npm/minimatch@10.2.5
 
   # Unit and drift checks for the licence gate scripts (#69): the allowlist
   # resolution, the no-licence denial, and the doc and hook lists.
@@ -4822,7 +4823,7 @@ jobs:
       comment-summary-in-pr: never
       # Same exemptions as the dependency-review job above.
       allow-ghsas: GHSA-ppp9-7jff-5vj2, GHSA-69ch-w2m2-3vjp
-      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:pypi/tqdm,pkg:pypi/pygit2,pkg:pypi/fqdn,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6,pkg:npm/minimatch
+      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:pypi/tqdm,pkg:pypi/pygit2,pkg:pypi/fqdn,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6,pkg:npm/minimatch@10.2.5
 
   # Verify Terramate and OpenTofu are installed correctly.
   # Terramate stack steps are no-ops in this repo (no stacks defined).
@@ -5569,3 +5570,38 @@ jobs:
           [ "${OUTCOME}" = "failure" ] || { echo "::error title=dr-check-cdk::strict RDSMultiAZSupport did not fail (${OUTCOME})"; exit 1; }
           [ "${VIOLATIONS}" = "8" ] || { echo "::error title=dr-check-cdk::expected 8 resilience violations, got ${VIOLATIONS}"; exit 1; }
           [ "${WEAK}/${BLOCKING}" = "1/1" ] || { echo "::error title=dr-check-cdk::expected 1 weak acknowledgement and 1 blocking, got ${WEAK}/${BLOCKING}"; exit 1; }
+
+  # The reusable workflow as consumers call it: the sparse composite checkout
+  # at actions-ref, input wiring and the output mapping, on the same fixture
+  # app with no strict rules (advisory: it must pass and report 8).
+  dr-check-cdk-workflow:
+    name: DR Check CDK (workflow)
+    uses: ./.github/workflows/dr-check-cdk.yml
+    permissions:
+      contents: read
+    with:
+      working-directory: tests/dr-check-cdk/fixtures/app
+      comment: false
+      actions-ref: ${{ github.event.pull_request.head.sha }}
+
+  dr-check-cdk-workflow-verify:
+    name: DR Check CDK (workflow outputs)
+    needs: dr-check-cdk-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Advisory run reported the fixture's findings and blocked nothing
+        env:
+          VIOLATIONS: ${{ needs.dr-check-cdk-workflow.outputs.violation-count }}
+          BLOCKING: ${{ needs.dr-check-cdk-workflow.outputs.blocking-count }}
+        run: |
+          if [ "${VIOLATIONS}/${BLOCKING}" != "8/0" ]; then
+            echo "::error title=dr-check-cdk::workflow reported ${VIOLATIONS:-no} violations and ${BLOCKING:-no} blocking, expected 8 and 0"
+            exit 1
+          fi
