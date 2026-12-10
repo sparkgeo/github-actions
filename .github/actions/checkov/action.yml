@@ -10,7 +10,9 @@ description: |
   failed check. Gate semantics follow docs/gate-policy.md: without a Prisma
   Cloud API key checkov reports no severities, so every finding counts as
   `high`; `fail-on-severity: high` (default) blocks on any finding, `none`
-  reports only.
+  reports only. A Prisma Cloud key in the environment is ignored. The
+  `helm` and `kustomize` frameworks need their binary on PATH; the step
+  fails when a chart or overlay would otherwise be skipped silently.
 
   Intentional exceptions use the inline skip syntax inside the resource:
     # checkov:skip=CKV_AWS_20:reason
@@ -123,6 +125,16 @@ runs:
             exit 1
           fi
         done
+        bash "${GITHUB_ACTION_PATH}/tools.sh"
+        # A Prisma Cloud key switches checkov to platform mode, which this
+        # offline composite (--skip-download, --skip-results-upload) does not
+        # support: no severities arrive, and checkov 3.3.25 can stop before
+        # scanning. The gate counts every finding as high
+        # (docs/gate-policy.md), so the key is dropped (#284).
+        if [ -n "${BC_API_KEY:-}${PRISMA_API_URL:-}" ]; then
+          echo "::warning title=checkov::BC_API_KEY / PRISMA_API_URL are ignored: this composite runs checkov offline and counts every finding as high"
+        fi
+        unset BC_API_KEY PRISMA_API_URL
         # A fresh directory per run, so a second call in the same job cannot
         # read the first call's reports.
         OUT="$(mktemp -d "${RUNNER_TEMP}/checkov-out.XXXXXX")"
@@ -133,7 +145,7 @@ runs:
         # default is ever overridden (CKV_IGNORE_HIDDEN_DIRECTORIES).
         args=(--directory "${DIRECTORY}" --framework "${FW[@]}"
               --skip-path '\.sparkgeo-github-actions'
-              --soft-fail --compact --skip-download
+              --soft-fail --compact --skip-download --skip-results-upload
               -o cli -o json -o sarif --output-file-path "${OUT}"
               --download-external-modules "${DOWNLOAD_EXTERNAL}")
         if [ -n "${SKIP_CHECKS}" ]; then args+=(--skip-check "${SKIP_CHECKS}"); fi
