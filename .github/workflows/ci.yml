@@ -4269,12 +4269,6 @@ jobs:
     name: Registry Config
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 20
-  # Runtime sensor rules lint (#16): the composite on a good fixture of each
-  # sensor, then every pass/fail fixture case.
-  sensor-rules-lint:
-    name: Sensor Rules Lint
-    runs-on: blacksmith-2vcpu-ubuntu-2404
-    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -4354,7 +4348,35 @@ jobs:
           sudo cat /etc/docker/daemon.json
           [ "$(sudo jq -c '."registry-mirrors"' /etc/docker/daemon.json)" = '["http://localhost:5000","https://old.example.invalid/"]' ]
           sudo jq -S 'del(."registry-mirrors")' /etc/docker/daemon.json | diff - "${RUNNER_TEMP}/daemon-keys.json"
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411  # v2.19.4
+
+  # Dogfood falco-rules-lint.yml (#16) on both sensors' good fixtures, with the
+  # composites from this PR's head.
+  falco-rules-lint-workflow:
+    name: Falco rules lint workflow (${{ matrix.sensor }})
+    if: github.event_name == 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        sensor: [falco, tetragon]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/falco-rules-lint.yml
+    with:
+      sensor: ${{ matrix.sensor }}
+      rules-dir: tests/runtime-sensor/fixtures/${{ matrix.sensor }}-good
+      actions-ref: ${{ github.event.pull_request.head.sha }}
+
+  # Runtime sensor rules lint (#16): the composite on a good fixture of each
+  # sensor, then every pass/fail fixture case.
+  sensor-rules-lint:
+    name: Sensor Rules Lint
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
           egress-policy: audit
 

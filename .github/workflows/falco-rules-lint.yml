@@ -22,7 +22,7 @@ on:
         default: 'falco'
         type: string
       allow-enforcement:
-        description: 'tetragon: allow Sigkill/Override/NotifyEnforcer/Signal actions (Advanced tier only)'
+        description: 'tetragon: allow Sigkill/Override/NotifyEnforcer/Signal/Set actions (Advanced tier only)'
         default: false
         type: boolean
       actions-ref:

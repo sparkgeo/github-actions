@@ -49,11 +49,32 @@ on:
         description: 'falco: falcosidekick webhook to forward alerts to (e.g. the Wazuh manager); empty disables sidekick'
         default: ''
         type: string
+      tetragon-chart-version:
+        description: 'tetragon Helm chart version to deploy (change tetragon-chart-sha256 with it)'
+        default: '1.7.1'
+        type: string
+      tetragon-chart-sha256:
+        default: '79ec0f7d35b6fcad99ca317348deac136c00b674430c28be17aa818d2015c632'
+        type: string
+      falco-image:
+        description: 'Falco image for the rules lint, pinned by digest; change it with falco-chart-version so rules are checked against the Falco that is deployed'
+        default: 'falcosecurity/falco@sha256:788f1129c542171813083d4afc61b16730a47dde8c23d9c39370acef996349b6'
+        type: string
+      extra-values:
+        description: 'Extra Helm values file in the calling repository (resource limits, tolerations, image digests)'
+        default: ''
+        type: string
+      allow-enforcement:
+        description: 'tetragon: allow Sigkill/Override/NotifyEnforcer/Signal/Set actions (Advanced tier only, after a Step 40 emulation test)'
+        default: false
+        type: boolean
       actions-ref:
         description: >-
-          Ref or commit SHA of sparkgeo/github-actions to load the composites
-          from. Pin this to the SAME SHA you pinned this workflow to.
-        default: 'main'
+          Commit SHA of sparkgeo/github-actions to load the composites from:
+          the SAME SHA you pinned this workflow to. Required, and refused
+          unless it is a 40-character SHA, because this code runs with a role
+          that installs privileged DaemonSets.
+        required: true
         type: string
       runs-on:
         description: >-
@@ -70,7 +91,17 @@ jobs:
     name: Deploy runtime sensor
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 30
+    concurrency:
+      group: falco-deploy-${{ inputs.cluster-name }}
+      cancel-in-progress: false
     steps:
+      - name: actions-ref is a commit SHA
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          set -euo pipefail
+          [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error title=falco-deploy::actions-ref must be a 40-character commit SHA, got '${ACTIONS_REF}'"; exit 1; }
+
       - name: Checkout repository with the rules
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
@@ -88,6 +119,8 @@ jobs:
         with:
           sensor: ${{ inputs.sensor }}
           rules-dir: ${{ inputs.rules-dir }}
+          falco-image: ${{ inputs.falco-image }}
+          allow-enforcement: ${{ inputs.allow-enforcement }}
 
       - uses: ./.sparkgeo-github-actions/.github/actions/aws-oidc-auth
         with:
@@ -106,4 +139,7 @@ jobs:
           rules-dir: ${{ inputs.rules-dir }}
           falco-chart-version: ${{ inputs.falco-chart-version }}
           falco-chart-sha256: ${{ inputs.falco-chart-sha256 }}
+          tetragon-chart-version: ${{ inputs.tetragon-chart-version }}
+          tetragon-chart-sha256: ${{ inputs.tetragon-chart-sha256 }}
+          extra-values: ${{ inputs.extra-values }}
           sidekick-webhook: ${{ inputs.sidekick-webhook }}

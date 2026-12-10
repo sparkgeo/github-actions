@@ -8,11 +8,15 @@
 #           may use its macros and lists. No kernel driver is needed.
 # tetragon: TracingPolicy / TracingPolicyNamespaced files are checked with
 #           kubeconform against schemas generated from the Tetragon CRDs
-#           (policies/tetragon/schemas), and any enforcement action fails
-#           unless ALLOW_ENFORCEMENT is true (Advanced tier: needs a Step 40
+#           (policies/tetragon/schemas), and any enforcement action (Sigkill, Override, NotifyEnforcer,
+#           Signal, Set) fails unless ALLOW_ENFORCEMENT is true (Advanced tier: needs a Step 40
 #           emulation test and a kill switch first).
 set -euo pipefail
 
+if [ ! -d "${RULES_DIR}" ]; then
+  echo "::warning title=sensor-rules-lint::rules-dir ${RULES_DIR} does not exist; only the sensor's default rules will be deployed"
+  exit 0
+fi
 mapfile -t files < <(find "${RULES_DIR}" -type f \( -name '*.yaml' -o -name '*.yml' \) 2>/dev/null | sort)
 if [ "${#files[@]}" -eq 0 ]; then
   echo "::notice title=sensor-rules-lint::no rules files under ${RULES_DIR}; nothing to validate"
@@ -40,12 +44,49 @@ case "${SENSOR}" in
     "${KUBECONFORM}" -strict -summary -output text \
       -schema-location "${SCHEMA_DIR}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" "${files[@]}" || rc=1
     if [ "${ALLOW_ENFORCEMENT}" != "true" ]; then
-      # Actions that kill, override a return value, or signal the process.
-      while IFS=: read -r file line text; do
-        action="$(grep -oE 'Sigkill|Override|NotifyEnforcer|Signal' <<< "${text}")"
+      # Actions that kill, override a return value, signal the process or set
+      # an argument value. The
+      # YAML is parsed (flow style, quotes, comments and anchors all count); a
+      # wide line match is the fallback when PyYAML is missing.
+      while IFS=: read -r file line action; do
         echo "::error file=${file},line=${line},title=sensor-rules-lint (tetragon)::enforcement action ${action} is Advanced tier only; set allow-enforcement after a Step 40 emulation test"
         rc=1
-      done < <(grep -nHE '^[[:space:]]*-?[[:space:]]*action:[[:space:]]*"?(Sigkill|Override|NotifyEnforcer|Signal)"?[[:space:]]*$' "${files[@]}" || true)
+      done < <(python3 -I - "${files[@]}" <<'PY'
+import re, sys
+ENFORCE = {"Sigkill", "Override", "NotifyEnforcer", "Signal", "Set"}
+try:
+    import yaml
+except ImportError:
+    yaml = None
+for path in sys.argv[1:]:
+    text = open(path, encoding="utf-8").read()
+    if yaml is None:
+        for n, line in enumerate(text.splitlines(), 1):
+            for m in re.finditer(r"""['"]?action['"]?\s*:\s*['"]?(Sigkill|Override|NotifyEnforcer|Signal|Set)\b""", line):
+                print(f"{path}:{n}:{m.group(1)}")
+        continue
+    seen = set()
+    def walk(node):
+        if id(node) in seen:
+            return
+        seen.add(id(node))
+        if isinstance(node, yaml.MappingNode):
+            for k, v in node.value:
+                if isinstance(k, yaml.ScalarNode) and k.value == "action" and isinstance(v, yaml.ScalarNode) and v.value in ENFORCE:
+                    print(f"{path}:{k.start_mark.line + 1}:{v.value}")
+                walk(k)
+                walk(v)
+        elif isinstance(node, yaml.SequenceNode):
+            for v in node.value:
+                walk(v)
+    try:
+        for doc in yaml.compose_all(text, Loader=yaml.SafeLoader):
+            if doc is not None:
+                walk(doc)
+    except yaml.YAMLError as e:
+        print(f"{path}:1:unparseable YAML ({str(e).splitlines()[0]})")
+PY
+)
     fi
     exit "${rc}"
     ;;

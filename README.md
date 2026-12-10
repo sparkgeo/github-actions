@@ -78,7 +78,7 @@ All action references in this repo are pinned to full commit SHAs. See [CONTRIBU
 | Container Verify | [`container-verify.yml`](.github/workflows/container-verify.yml) | `workflow_call` | Reusable cosign pre-deploy gate — blocks unless the image digest carries a signature from the expected workflow identity, repository (`source-repository`, required) and ref (`source-ref`). Output `identity` (empty for bundle-format signatures). `runs-on` defaults to Blacksmith x64; `actions-ref` defaults to `main`: pin it to the same SHA as the workflow (#282) |
 | Sigma Lint | [`sigma-lint.yml`](.github/workflows/sigma-lint.yml) | `workflow_call` | Reusable gate for detection as code: `sigma check` on the rules, one test case per rule (technique, source, expect), conversion to the SIEM backend (splunk, lucene/esql for Elastic, opensearch_lucene, kusto, secops, loki, ...) as `<rule id>.txt`, uploaded as `artifact-name` (default `sigma-<backend>`) on a push to the default branch. Outputs `rule-count`, `converted-count`, `missing-test-count`, `error-count` (#177) |
 | Falco Rules Lint | [`falco-rules-lint.yml`](.github/workflows/falco-rules-lint.yml) | `workflow_call` | Reusable PR gate for runtime-sensor rules — `falco --validate` on custom Falco rules, or kubeconform + no-enforcement check on Tetragon TracingPolicies |
-| Falco Deploy | [`falco-deploy.yml`](.github/workflows/falco-deploy.yml) | `workflow_call` | Reusable EKS deploy of the runtime sensor (Falco, or Tetragon) with the repo's custom rules; lints first; OIDC auth |
+| Falco Deploy | [`falco-deploy.yml`](.github/workflows/falco-deploy.yml) | `workflow_call` | Reusable EKS deploy of the runtime sensor (Falco, or Tetragon) with the repo's custom rules; lints first; OIDC auth; one run per cluster at a time. Inputs: `cluster-name`, `aws-role-arn`, `aws-region` (required), `sensor`, `rules-dir`, `falco-chart-version`/`-sha256`, `tetragon-chart-version`/`-sha256`, `falco-image` (lint image; change it with the chart), `allow-enforcement` (default `false`), `extra-values`, `sidekick-webhook`, `runs-on`, `actions-ref` (required: the 40-character SHA you pinned the workflow to). The role needs `eks:DescribeCluster` and an EKS access entry that can install DaemonSets, namespaces and cluster-scoped resources (in practice `AmazonEKSClusterAdminPolicy`); scope its OIDC trust to the platform repo's main branch |
 
 ## Composite Actions
 
@@ -167,7 +167,7 @@ gh api repos/sparkgeo/github-actions/commits/main --jq '.sha'
 | Privacy Review Gate | [`privacy-review-gate`](.github/actions/privacy-review-gate/action.yml) | Reads the PR, its reviews, the privacy team and the privado-report artefact through the API, decides whether review is needed and whether it is complete, posts one updating comment | `privacy-paths`, `ropa-path`, `retention-path`, `privacy-owner` (default: `sparkgeo/privacy`), `privacy-reviewers`, `pia-link-pattern` (default: `docs/pia/`), `pia-heading`, `label` (default: `privacy-review`), `use-privado-signal` (default: `true`), `privado-name`, `token` (team read only), `comment` |
 | cdk-nag | [`cdk-nag`](.github/actions/cdk-nag/action.yml) | Installs the app's dependencies (node or python), synthesises with `CDK_NAG=1` through a pinned `aws-cdk` CLI, reads `cdk.out/validation-report.json`, reports resilience violations and acknowledgements (flagging reasons under `min-reason-length`), updates one PR comment, gates on `strict-rules` | `working-directory` (default: `.`), `runtime` (default: `node`), `rules` (default: the policy file), `strict-rules` (default: `""`), `min-reason-length` (default: `20`), `cdk-version` (default: `2.1145.0`), `install` (default: `true`), `comment` (default: `true`) |
 | Sensor Rules Lint | [`sensor-rules-lint`](.github/actions/sensor-rules-lint/action.yml) | Validates Falco rules (`falco --validate` after the default rules, pinned image, no kernel driver) or Tetragon TracingPolicies (kubeconform against schemas from the v1.7.1 CRDs in `policies/tetragon/schemas`; enforcement actions fail) | `sensor` (default: `falco`), `rules-dir` (default: `.falco`), `falco-image`, `allow-enforcement` (default: `false`) |
-| Runtime Sensor | [`runtime-sensor`](.github/actions/runtime-sensor/action.yml) | Installs or upgrades Falco (chart 9.2.0, modern eBPF, custom rules, optional falcosidekick webhook) or Tetragon (chart 1.7.1, TracingPolicies applied) into the current kubectl context; charts pinned by SHA-256 | `sensor`, `rules-dir`, `namespace`, `falco-chart-version`/`-sha256`, `tetragon-chart-version`/`-sha256`, `sidekick-webhook`, `extra-values` |
+| Runtime Sensor | [`runtime-sensor`](.github/actions/runtime-sensor/action.yml) | Installs or upgrades Falco (chart 9.2.0, modern eBPF, custom rules, optional falcosidekick webhook) or Tetragon (chart 1.7.1, TracingPolicies applied) into the current kubectl context; charts pinned by SHA-256; `helm --atomic`; Tetragon applies exactly the linted files, labelled, and deletes policies an earlier deploy applied that are gone from `rules-dir`; the Falco namespace is labelled `pod-security.kubernetes.io/enforce=privileged` | `sensor`, `rules-dir`, `namespace`, `falco-chart-version`/`-sha256`, `tetragon-chart-version`/`-sha256`, `sidekick-webhook` (http(s), no credentials in the URL), `extra-values`, `timeout` |
 
 ### GitHub Actionlint
 
@@ -2364,7 +2364,7 @@ No AWS credentials are needed unless the app performs context lookups (`Vpc.from
 
 ### Runtime threat detection (Falco, Tetragon)
 
-SecOps plan Step 41 (issue #16): an eBPF sensor on every cluster node reports shells in containers, credential reads, privilege escalation and unexpected connections at runtime, which build-time scanners cannot see. Falco is the default; Tetragon (`sensor: tetragon`) is the alternative, observe-only at Standard tier: a TracingPolicy with `Sigkill`, `Override`, `NotifyEnforcer` or `Signal` fails the lint until `allow-enforcement: true`, which needs a Step 40 emulation test and a kill switch first.
+SecOps plan Step 41 (issue #16): an eBPF sensor on every cluster node reports shells in containers, credential reads, privilege escalation and unexpected connections at runtime, which build-time scanners cannot see. Falco is the default; Tetragon (`sensor: tetragon`) is the alternative, observe-only at Standard tier: a TracingPolicy with `Sigkill`, `Override`, `NotifyEnforcer`, `Signal` or `Set` (in any YAML spelling) fails the lint until `allow-enforcement: true`, which needs a Step 40 emulation test and a kill switch first.
 
 ```yaml
 # .github/workflows/falco.yml in the platform repo
@@ -2394,10 +2394,12 @@ jobs:
       cluster-name: prescient-prod
       aws-role-arn: arn:aws:iam::<account>:role/falco-deploy
       aws-region: us-west-2
-      sidekick-webhook: http://wazuh-manager:55000/falco   # optional: alerts to the SIEM (Step 9)
+      sidekick-webhook: https://wazuh-manager.example.internal/falco   # optional: alerts to the SIEM (Step 9)
 ```
 
 Custom Falco rules may use the macros and lists from Falco's default `falco_rules.yaml` (for example `spawned_process`, `container`, `shell_binaries`); rules from the incubating or sandbox files are not loaded during the lint. CI installs each sensor on a kind cluster with the fixture rules, starts a shell in a workload (Falco) or reads its `/etc/shadow` (Tetragon), and requires the alert.
+
+Deleting a TracingPolicy file and deploying removes that policy from the cluster; the immediate kill switch is `kubectl delete tracingpolicy <name>`. The chart images come from the chart's defaults (tags), so the chart SHA-256 pins the manifests but not the image bytes; pin digests through `extra-values` where that matters.
 
 ## Consuming repo CI setup
 
