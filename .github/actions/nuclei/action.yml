@@ -160,12 +160,16 @@ runs:
           v="${h#*:}"; v="${v#"${v%%[![:space:]]*}"}"; [ -z "${v}" ] || echo "::add-mask::${v}"
           args+=(-H "${h}")
         done <<< "${HEADERS}"
-        # -or keeps request/response pairs (and so any SCAN_HEADERS value) out of the exports.
+        # -or keeps request/response pairs out of the exports; curl-command (below) still carries the -H headers.
         # Output streams to the log, so a job that times out still shows how far the scan got.
         "${RUNNER_TEMP}/nuclei" "${args[@]}" 2>&1 | tee "${OUT}/nuclei.txt"
         # After 30 errors (-mhe) nuclei drops the host, skips the remaining templates and still exits 0.
         if grep -q 'from target list as found unresponsive' "${OUT}/nuclei.txt"; then
           echo "::error title=nuclei::the target stopped answering during the scan, so templates were skipped; lower rate-limit or check the target"; exit 1
+        fi
+        # nuclei redacts only a few header names in curl-command, so drop it: a custom auth header would land in the export.
+        if [ -s "${OUT}/nuclei.json" ]; then
+          jq 'map(del(."curl-command"))' "${OUT}/nuclei.json" > "${OUT}/nuclei.json.tmp" && mv "${OUT}/nuclei.json.tmp" "${OUT}/nuclei.json"
         fi
         echo "results=${OUT}/nuclei.json" >> "${GITHUB_OUTPUT}"
         [ -s "${OUT}/nuclei.sarif" ] && echo "sarif=${OUT}/nuclei.sarif" >> "${GITHUB_OUTPUT}" || true

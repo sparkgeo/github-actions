@@ -17,6 +17,13 @@ description: |
   it is the PR's own copy: protect it with CODEOWNERS and required
   code-owner review, as for any gate exception file.
 
+  scan: full runs zap-full-scan.py instead, for the scheduled scan (#68):
+  the spider plus active rules, which send attack payloads, so only against
+  staging. Its JSON report covers the whole ZAP session, so the gate counts
+  only alerts at target-url's origin and fails when nothing there was
+  scanned; max-scan-minutes stops the active scan so the reports are still
+  written.
+
   Required permissions on the calling job: contents: read.
 inputs:
   target-url:
@@ -29,8 +36,14 @@ inputs:
     description: "docs/gate-policy.md level that fails the job: critical, high, medium, low or none. ZAP High is high (critical blocks on High too), Medium medium, Low low."
     default: "high"
   spider-minutes:
-    description: "Whole minutes the spider runs (zap-baseline.py -m)."
+    description: "Whole minutes the spider runs (-m)."
     default: "1"
+  scan:
+    description: "baseline (passive rules, zap-baseline.py) or full (passive and active rules, zap-full-scan.py; attack payloads, staging only)."
+    default: "baseline"
+  max-scan-minutes:
+    description: "scan: full only. Minutes after which ZAP stops the active scan and reports what it found (0 = no limit)."
+    default: "20"
   report-dir:
     description: "Directory the reports are written to."
     default: "zap-report"
@@ -65,12 +78,20 @@ runs:
         TARGET: ${{ inputs.target-url }}
         RULES: ${{ inputs.rules-file }}
         MINUTES: ${{ inputs.spider-minutes }}
+        SCAN: ${{ inputs.scan }}
+        MAX_MINUTES: ${{ inputs.max-scan-minutes }}
         OUT: ${{ inputs.report-dir }}
         IMAGE: ${{ inputs.image }}
       run: |
         set -euo pipefail
         case "${TARGET}" in http://*|https://*) ;; *) echo "::error title=zap-baseline::target-url must start with http:// or https://"; exit 1 ;; esac
         [[ "${MINUTES}" =~ ^[1-9][0-9]*$ ]] || { echo "::error title=zap-baseline::spider-minutes must be a whole number of minutes, got '${MINUTES}'"; exit 1; }
+        case "${SCAN}" in
+          baseline) script=zap-baseline.py ;;
+          full) script=zap-full-scan.py
+                [[ "${MAX_MINUTES}" =~ ^[0-9]+$ ]] || { echo "::error title=zap-baseline::max-scan-minutes must be a whole number, got '${MAX_MINUTES}'"; exit 1; } ;;
+          *) echo "::error title=zap-baseline::scan must be baseline or full, got '${SCAN}'"; exit 1 ;;
+        esac
         mkdir -p "${OUT}"
         # The image runs as the zap user (uid 1000), not the runner's; it must be able to write the reports.
         # The directory holds only this run's reports.
@@ -79,6 +100,8 @@ runs:
         # alerts on the target's context (not redirect hosts). -g, -n, -p, -i, -l, -U, --hook or
         # --autooff switch to the legacy path, whose JSON report covers every host: gate.py would then count those too.
         args=(-t "${TARGET}" -J zap.json -r zap.html -w zap.md -I -m "${MINUTES}")
+        # zap-full-scan.py has only the legacy path; the gate filters its report to the target (--target).
+        [ "${SCAN}" != full ] || args+=(-z "-config scanner.maxScanDurationInMins=${MAX_MINUTES}")
         if [ -n "${RULES}" ]; then
           [ -f "${RULES}" ] || { echo "::error title=zap-baseline::rules-file not found: ${RULES}"; exit 1; }
           # ZAP exits 3 on a malformed rules file, which reads like an unreachable target: check it first.
@@ -88,7 +111,7 @@ runs:
         fi
         status=0
         # Host network so localhost targets work; no added privileges for the scanner.
-        docker run --rm --network host --cap-drop ALL --security-opt no-new-privileges -v "$(realpath "${OUT}"):/zap/wrk:rw" "${IMAGE}" zap-baseline.py "${args[@]}" \
+        docker run --rm --network host --cap-drop ALL --security-opt no-new-privileges -v "$(realpath "${OUT}"):/zap/wrk:rw" "${IMAGE}" "${script}" "${args[@]}" \
           > "${OUT}/zap-output.txt" 2>&1 || status=$?
         # 0 pass, 1 a FAIL rule matched, 2 warnings (not with -I); anything else is a ZAP error.
         if [ "${status}" -gt 2 ] || [ ! -s "${OUT}/zap.json" ]; then
@@ -105,6 +128,11 @@ runs:
         OUT: ${{ inputs.report-dir }}
         RULES: ${{ inputs.rules-file }}
         FAIL_ON: ${{ inputs.fail-on-severity }}
+        SCAN: ${{ inputs.scan }}
+        TARGET: ${{ inputs.target-url }}
       run: |
         set -euo pipefail
-        python3 -I "${GITHUB_ACTION_PATH}/gate.py" --report "${OUT}/zap.json" --fail-on-severity "${FAIL_ON}" --rules "${RULES}" >> "${GITHUB_OUTPUT}"
+        extra=()
+        [ "${SCAN}" != full ] || extra=(--target "${TARGET}" --title "ZAP full scan")
+        python3 -I "${GITHUB_ACTION_PATH}/gate.py" --report "${OUT}/zap.json" --fail-on-severity "${FAIL_ON}" --rules "${RULES}" \
+          "${extra[@]}" >> "${GITHUB_OUTPUT}"
