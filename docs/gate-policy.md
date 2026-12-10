@@ -223,7 +223,7 @@ there: they are hard-blocked in CI and rotated at once.
 
 **Trends (#21).** One DefectDojo product per repository, all in the
 `Sparkgeo` product type, with one `ci` engagement and one test per tool and
-directory, as in the table above. The open-source views are enough; custom
+directory (CodeQL: one per language), as in the table above. The open-source views are enough; custom
 dashboards are DefectDojo Pro and are not used:
 
 | Question | Where in DefectDojo |
