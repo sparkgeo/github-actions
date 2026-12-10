@@ -125,10 +125,18 @@ jobs:
           # lists its files in changes.csv ("<year>/<name>.json",<time>, quoted in VA);
           # the time is the file's last change. Fetch those changed in the last
           # 30 days (the longest kev-trigger window), each wrapped with that time;
-          # normalize.py takes first publication from the document itself.
+          # normalize.py takes first publication from the document itself. Each
+          # document's detached signature (<file>.asc) is checked against the
+          # pinned CISA key (#313).
           csaf() (
             CS="${RAW}/csaf"; BASE="https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files"
             mkdir -p "${CS}" || exit 1
+            # Each document must carry a good signature by CISA's pinned CSAF key
+            # (#313), checked in a throwaway keyring that holds only that key.
+            CSAFV=.github/actions/threat-feeds/csaf-verify.sh
+            GPGH="$(mktemp -d)" || exit 1
+            "${CSAFV}" keyring "${GPGH}" || exit 1
+            badsig=0
             CUTOFF="$(date -u -d '30 days ago' +%FT%TZ)" || exit 1
             : > "${CS}.list" || exit 1
             for set in IT OT VA; do
@@ -156,16 +164,21 @@ jobs:
                 echo "::warning title=threat-feeds advisories::5-minute deadline reached at ${path}; keeping the ${got} documents fetched"
                 break
               fi
-              out="${CS}/$(tr / _ <<< "${path}")"
-              if curl -sSfL --max-time 20 --retry 1 -o "${out}.raw" "${BASE}/${path%%/*}/white/${path#*/}" \
-                && jq --arg changed "${changed}" '{changed: $changed, csaf: .}' "${out}.raw" > "${out}"; then
+              out="${CS}/$(tr / _ <<< "${path}")"; url="${BASE}/${path%%/*}/white/${path#*/}"
+              # A document that fails its signature check counts as a miss.
+              if ! curl -sSfL --max-time 20 --retry 1 -o "${out}.raw" "${url}" \
+                || ! curl -sSfL --max-time 20 --retry 1 -o "${out}.raw.asc" "${url}.asc"; then
+                echo "::warning title=threat-feeds advisories::could not fetch ${path} or its signature"; misses=$((misses + 1))
+              elif ! "${CSAFV}" verify "${GPGH}" "${out}.raw" "${out}.raw.asc"; then
+                echo "::warning title=threat-feeds advisories::signature check failed for ${path}"; misses=$((misses + 1)); badsig=$((badsig + 1))
+              elif jq --arg changed "${changed}" '{changed: $changed, csaf: .}' "${out}.raw" > "${out}"; then
                 got=$((got + 1)); misses=0
               else
-                echo "::warning title=threat-feeds advisories::could not fetch ${path}"; rm -f "${out}"; misses=$((misses + 1))
+                echo "::warning title=threat-feeds advisories::could not parse ${path}"; rm -f "${out}"; misses=$((misses + 1))
               fi
-              rm -f "${out}.raw"
+              rm -f "${out}.raw" "${out}.raw.asc"
             done < <(head -n "${MAX}" "${CS}.sorted")
-            echo "advisories: ${got} of ${want} CSAF documents"
+            echo "advisories: ${got} of ${want} CSAF documents (${badsig} failed the signature check)"
             if [ "${got}" -eq 0 ] || [ $((got * 2)) -lt "${want}" ]; then
               echo "::error title=threat-feeds advisories::only ${got} of ${want} documents fetched"; exit 1
             fi

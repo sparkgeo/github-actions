@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Checks normalize.py against trimmed real feed samples, and the threat-feeds
-# composite's verify.sh against a built snapshot. Needs python3, jq and sha256sum.
+# composite's verify.sh against a built snapshot, and csaf-verify.sh against a
+# real CISA CSAF advisory and its signature. Needs python3, jq, sha256sum and gpg.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NORM="${HERE}/../../.github/actions/threat-feeds/normalize.py"
 VERIFY="${HERE}/../../.github/actions/threat-feeds/verify.sh"
+CSAFV="${HERE}/../../.github/actions/threat-feeds/csaf-verify.sh"
 FIX="${HERE}/fixtures"
 NOW="2026-10-07T00:00:00Z"
 TMP="$(mktemp -d)"
@@ -268,5 +270,29 @@ jq -c '.schema_version = 2' "${TMP}/kev.json" > "${SNAP}/kev.json"
 (cd "${SNAP}" && sha256sum kev.json epss.json > SHA256SUMS)
 vrun "${SNAP}" 3 kev
 [ "${rc}" -ne 0 ] || fail "verify: schema_version 2 passed"
+
+echo "== csaf-verify.sh: pinned key signs a real advisory"
+DOC="${FIX}/csaf-icsma-26-344-01.json"
+"${CSAFV}" keyring "${TMP}/gpg" || fail "csaf: keyring"
+"${CSAFV}" verify "${TMP}/gpg" "${DOC}" "${DOC}.asc" || fail "csaf: good signature rejected"
+
+echo "== csaf-verify.sh: tampered advisory fails"
+sed 's/"category"/"Category"/' "${DOC}" > "${TMP}/tampered.json"
+cmp -s "${DOC}" "${TMP}/tampered.json" && fail "csaf: tamper did not change the fixture"
+if "${CSAFV}" verify "${TMP}/gpg" "${TMP}/tampered.json" "${DOC}.asc"; then fail "csaf: tampered advisory passed"; fi
+
+echo "== csaf-verify.sh: signature by another key fails"
+export GNUPGHOME="${TMP}/other"; mkdir -m 700 "${GNUPGHOME}"
+gpg --batch --quiet --passphrase '' --quick-gen-key "not cisa <x@example.invalid>" ed25519 sign never 2>/dev/null
+gpg --batch --quiet --armor --detach-sign -o "${TMP}/other.asc" "${DOC}" 2>/dev/null
+unset GNUPGHOME
+if "${CSAFV}" verify "${TMP}/gpg" "${DOC}" "${TMP}/other.asc"; then fail "csaf: other key's signature passed"; fi
+# The same signature also fails with the other key in the keyring: only the pinned fingerprint counts.
+gpg --homedir "${TMP}/other" --batch --armor --export > "${TMP}/other.pub" 2>/dev/null
+gpg --homedir "${TMP}/gpg" --batch --quiet --import "${TMP}/other.pub" 2>/dev/null
+if "${CSAFV}" verify "${TMP}/gpg" "${DOC}" "${TMP}/other.asc"; then fail "csaf: other key passed once imported"; fi
+
+echo "== csaf-verify.sh: missing signature fails"
+if "${CSAFV}" verify "${TMP}/gpg" "${DOC}" "${TMP}/absent.asc"; then fail "csaf: missing signature passed"; fi
 
 echo "all threat-feeds checks passed"
