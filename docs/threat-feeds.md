@@ -58,7 +58,7 @@ The job summary and log carry counts only. The labels must already exist (the sc
 
 **Runbook.** A failed run names each match it could not file; rerun it from **Actions → KEV Trigger → Run workflow** on the default branch. A count of new KEV entries with no product match is the prompt to review the product list: the per-entry list is in the run's `matches.json` (`unmatched_kev`). To catch up after missed runs, dispatch with a larger `window-days`; existing issues are not duplicated. The first run fails until the mirror has published a snapshot that holds `advisories.json` and `vulnrichment.json`.
 
-Not done yet: opening the issue in the product's own repository, and SBOM component matching (purl against the CVE's affected packages), which waits for #62 to publish SBOMs as release assets rather than workflow artifacts.
+Not done yet: opening the issue in the product's own repository (the issues stay in the private tracker), and SBOM component matching. `sbom-generate.yml` attaches SBOMs to releases in repos that call it on `release` events (a repo that does not has no SBOM to match); matching needs an App token in the tracker that can read every repo's release assets, and a rule from KEV product names to SBOM components (#324).
 
 ## IOC expiry policy
 
