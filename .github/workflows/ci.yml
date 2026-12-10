@@ -58,10 +58,19 @@ jobs:
               echo "::error file=${f}::actions-ref must be required: true with no default (#282)"; bad=1
             fi
             # An empty actions-ref (e.g. an unset variable) would check out the
-            # default branch; the fallback names a ref that does not exist (#311).
-            while IFS=: read -r line _; do
-              echo "::error file=${f},line=${line}::checkout ref must be inputs.actions-ref || 'actions-ref-input-is-empty' (#311)"; bad=1
-            done < <(grep -nE 'ref: \$\{\{ *inputs\.actions-ref *\}\}' "${f}" || true)
+            # default branch. Every ref: line that reads inputs.actions-ref must be
+            # exactly the canonical fallback, a name git rejects as a ref (#311).
+            # ${open}: the expression delimiter written so actionlint skips it.
+            open='$'
+            canon="ref: ${open}{{ inputs.actions-ref || 'actions-ref is empty' }}"
+            while IFS= read -r hit; do
+              line="${hit%%:*}"; text="${hit#*:}"
+              text="${text#"${text%%[![:space:]]*}"}"; text="${text%%[[:space:]]#*}"
+              text="${text%"${text##*[![:space:]]}"}"
+              if [ "${text}" != "${canon}" ]; then
+                echo "::error file=${f},line=${line}::the actions-ref checkout ref must be exactly: ${canon} (#311)"; bad=1
+              fi
+            done < <(grep -nE '^[[:space:]]*ref:.*inputs\.actions-ref' "${f}" || true)
           done
           exit "${bad}"
 
@@ -72,7 +81,7 @@ jobs:
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           repository: sparkgeo/github-actions
-          ref: ${{ vars.UNSET_ACTIONS_REF_311 || 'actions-ref-input-is-empty' }}
+          ref: ${{ vars.UNSET_ACTIONS_REF_311 || 'actions-ref is empty' }}
           path: .empty-actions-ref
           sparse-checkout: .github/actions/semgrep
           persist-credentials: false
@@ -260,7 +269,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/iac-scan.yml
     with:
-      actions-ref: ${{ github.event.pull_request.head.sha }}
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
       directory: tests/iac-scan/fixtures/clean
       sarif-upload: false
 
@@ -275,7 +284,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/iac-scan.yml
     with:
-      actions-ref: ${{ github.event.pull_request.head.sha }}
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
       directory: tests/iac-scan/fixtures/ai/pass
       ai-services: true
       skip-checks: CKV_AWS_7,CKV2_AWS_64,CKV2_AWS_68,CKV_AZURE_40,CKV_AZURE_112,CKV2_GCP_24,CKV2_GCP_33
@@ -291,7 +300,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/lint-iac.yml
     with:
-      actions-ref: ${{ github.event.pull_request.head.sha }}
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
       directory: tests/tagging/fixtures/terraform/aws-pass
 
   k8s-policy-workflow:
@@ -301,7 +310,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/k8s-policy.yml
     with:
-      actions-ref: ${{ github.event.pull_request.head.sha }}
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
       charts-dir: ""
       kustomize-dir: tests/tagging/fixtures/manifests/tagged
 
@@ -410,7 +419,7 @@ jobs:
       directory: docs/examples/dr/aws
       strict-checks: CKV_AWS_133,CKV_AWS_28,SPK_DR_4
       comment: false
-      actions-ref: ${{ github.event.pull_request.head.sha }}
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
   dr-check-workflow-verify:
     name: DR Check (workflow outputs)
@@ -538,7 +547,7 @@ jobs:
       package-glob: tests/serverless-scan/fixtures/package,tests/serverless-scan/fixtures/no-such-*.zip
       fail-on-severity: none
       sarif-upload: false
-      actions-ref: ${{ github.event.pull_request.head.sha }}
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
   serverless-scan-workflow-verify:
     name: Serverless Scan (workflow outputs)
@@ -1559,7 +1568,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/asset-inventory.yml
     with:
-      actions-ref: ${{ github.event.pull_request.head.sha }}
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
       inventory-artifacts: asset-inventory-ci-*
       comment: false
       publish: false
@@ -4448,7 +4457,7 @@ jobs:
     with:
       sensor: ${{ matrix.sensor }}
       rules-dir: tests/runtime-sensor/fixtures/${{ matrix.sensor }}-good
-      actions-ref: ${{ github.event.pull_request.head.sha }}
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
   # Runtime sensor rules lint (#16): the composite on a good fixture of each
   # sensor, then every pass/fail fixture case.
@@ -5064,7 +5073,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/sbom-generate.yml
     with:
-      actions-ref: ${{ github.event.pull_request.head.sha }}
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
       target: tests/syft/fixtures/app
       artifact-name: sbom-generate
       attach-to-release: false
@@ -5119,7 +5128,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/sbom-scan.yml
     with:
-      actions-ref: ${{ github.event.pull_request.head.sha }}
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
       sbom-artifact: sbom-generate
       fail-on-severity: none
       sarif-upload: false
@@ -5688,7 +5697,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/license-scan.yml
     with:
-      actions-ref: ${{ github.event.pull_request.head.sha }}
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
       comment-summary-in-pr: never
       # Same exemptions as the dependency-review job above.
       allow-ghsas: GHSA-ppp9-7jff-5vj2, GHSA-69ch-w2m2-3vjp, GHSA-27vj-qcqg-25rc
@@ -6451,7 +6460,7 @@ jobs:
     with:
       working-directory: tests/dr-check-cdk/fixtures/app
       comment: false
-      actions-ref: ${{ github.event.pull_request.head.sha }}
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
   dr-check-cdk-workflow-verify:
     name: DR Check CDK (workflow outputs)
