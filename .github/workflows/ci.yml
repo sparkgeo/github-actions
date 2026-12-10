@@ -6772,3 +6772,58 @@ jobs:
 
       - name: Synth layout and summary fixtures
         run: tests/cost-diff-cdk/run.sh
+
+  # prowler composite (#78): report.py gate and SARIF fixtures; the pinned
+  # image's default compliance framework and the README's AI-service check
+  # ids. No cloud credentials here, so the scan itself is not run; the
+  # composite is checked for refusing bad input before docker starts.
+  prowler:
+    name: prowler
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Report fixtures and pinned image checks
+        env:
+          CHECK_IMAGE: 1
+        run: tests/prowler/run.sh
+
+      - name: Composite refuses compliance and services together
+        id: both
+        continue-on-error: true
+        uses: ./.github/actions/prowler
+        with:
+          compliance: cis_7.0_aws
+          services: bedrock
+          output-dir: ${{ runner.temp }}/prowler-both
+          report-name: both
+
+      - name: Composite refuses a value that reads as a flag
+        id: flag
+        continue-on-error: true
+        uses: ./.github/actions/prowler
+        with:
+          services: bedrock,--push-to-cloud
+          output-dir: ${{ runner.temp }}/prowler-flag
+          report-name: flag
+
+      - name: Both refusals failed before docker ran
+        env:
+          BOTH: ${{ steps.both.outcome }}
+          FLAG: ${{ steps.flag.outcome }}
+          TMP: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          [ "${BOTH}" = failure ] || { echo "::error::compliance+services ended '${BOTH}', expected failure"; exit 1; }
+          [ "${FLAG}" = failure ] || { echo "::error::flag-like service ended '${FLAG}', expected failure"; exit 1; }
+          if [ -e "${TMP}/prowler-both" ] || [ -e "${TMP}/prowler-flag" ]; then echo "::error::output dir created: input was not refused first"; exit 1; fi

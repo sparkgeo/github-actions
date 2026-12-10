@@ -1,0 +1,88 @@
+name: "Prowler"
+description: |
+  Runs one prowler cloud posture scan in the pinned prowlercloud/prowler
+  image (issue #78) with the credentials already in the job environment
+  (pair with aws-oidc-auth). Writes CSV, OCSF JSON and HTML reports, plus the
+  compliance CSV when `compliance` is set, to `output-dir`. Failed checks do
+  not fail this step (prowler runs with --ignore-exit-code-3); a prowler
+  error does. Gate and SARIF: report.py next to this file.
+
+  Set at most one of `compliance` and `services`: prowler refuses both
+  together. Neither runs every check.
+inputs:
+  provider:
+    description: "Cloud provider. Only 'aws' for now."
+    default: "aws"
+  compliance:
+    description: "Space- or comma-separated prowler compliance keys (e.g. cis_7.0_aws soc2_aws)"
+    default: ""
+  services:
+    description: "Space- or comma-separated prowler services (e.g. bedrock sagemaker)"
+    default: ""
+  regions:
+    description: "Space- or comma-separated regions. Empty: every enabled region."
+    default: ""
+  output-dir:
+    description: "Directory for the reports (created)"
+    required: true
+  report-name:
+    description: "Report file name without extension; the OCSF file is <output-dir>/<report-name>.ocsf.json"
+    required: true
+  image:
+    description: "prowler image, pinned by digest"
+    default: "docker.io/prowlercloud/prowler:5.53.0@sha256:33c2e70cd610aa02d74df35f1db22f9e1f92d2a457599f01423e7ecd965a16dc"
+outputs:
+  ocsf:
+    description: "Path of the OCSF JSON report"
+    value: ${{ steps.scan.outputs.ocsf }}
+runs:
+  using: "composite"
+  steps:
+    - name: Run prowler
+      id: scan
+      shell: bash
+      env:
+        PROVIDER: ${{ inputs.provider }}
+        COMPLIANCE: ${{ inputs.compliance }}
+        SERVICES: ${{ inputs.services }}
+        REGIONS: ${{ inputs.regions }}
+        OUT: ${{ inputs.output-dir }}
+        NAME: ${{ inputs.report-name }}
+        IMAGE: ${{ inputs.image }}
+      run: |
+        set -euo pipefail
+        err() { echo "::error title=prowler::$*"; exit 1; }
+        [ "${PROVIDER}" = "aws" ] || err "provider '${PROVIDER}' is not supported yet; use aws"
+        case "${IMAGE}" in *@sha256:*) ;; *) err "image must be pinned by digest (…@sha256:…)" ;; esac
+        [[ "${NAME}" =~ ^[A-Za-z0-9._-]+$ ]] || err "report-name may hold only letters, digits, '.', '_' and '-'"
+        if [ -n "${COMPLIANCE}" ] && [ -n "${SERVICES}" ]; then err "set compliance or services, not both"; fi
+
+        # Each value becomes one argument; refuse anything that could read as
+        # a flag or a path.
+        args=(aws -M csv json-ocsf html -o /home/prowler/output -F "${NAME}" --ignore-exit-code-3 --no-banner)
+        add() {
+          local flag="$1" v
+          local -a vals
+          IFS=', ' read -r -a vals <<< "$2"
+          [ "${#vals[@]}" -gt 0 ] || return 0
+          for v in "${vals[@]}"; do
+            [[ "${v}" =~ ^[a-z0-9][a-z0-9_.-]*$ ]] || err "invalid ${flag#--} value '${v}'"
+          done
+          args+=("${flag}" "${vals[@]}")
+        }
+        add --compliance "${COMPLIANCE}"
+        add --service "${SERVICES}"
+        add --region "${REGIONS}"
+
+        # The image runs as uid 1000; the runner user differs.
+        mkdir -p "${OUT}"
+        chmod 0777 "${OUT}"
+        docker run --rm \
+          -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN \
+          -e AWS_REGION -e AWS_DEFAULT_REGION \
+          -v "${OUT}:/home/prowler/output" \
+          "${IMAGE}" "${args[@]}"
+
+        ocsf="${OUT}/${NAME}.ocsf.json"
+        [ -s "${ocsf}" ] || err "prowler wrote no ${NAME}.ocsf.json"
+        echo "ocsf=${ocsf}" >> "${GITHUB_OUTPUT}"

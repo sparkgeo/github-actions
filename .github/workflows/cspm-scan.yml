@@ -1,0 +1,253 @@
+name: CSPM Scan
+
+# Reusable scheduled cloud posture scan with prowler (SecOps plan Step 17;
+# issue #78). Assumes a read-only audit role through OIDC (aws-oidc-auth),
+# runs the compliance frameworks in `compliance` and, with ai-services, every
+# Bedrock and SageMaker check, then gates on fail-on-severity
+# (docs/gate-policy.md). Reports (CSV, OCSF JSON, HTML, compliance CSV) are
+# kept as an artefact; failed findings go to the Security tab as SARIF and,
+# when DefectDojo is configured, into DefectDojo as "AWS Prowler V3" tests
+# (the AI-service test tagged ai-service) for the Remediation SLA Table.
+#
+# Findings describe live account weaknesses: the workflow refuses to run in a
+# public repository unless allow-public-repo is set, and never uploads SARIF
+# there. Call it from a private repository on `on: schedule`.
+#
+# Deliberately does NOT use step-security/harden-runner: this workflow runs in
+# the caller's context and may be consumed by private repos where third-party
+# CI telemetry is not acceptable. The hosts it reaches: docker.io (prowler
+# image), sts and the AWS service endpoints of every scanned region.
+
+on:
+  workflow_call:
+    inputs:
+      provider:
+        description: 'Cloud provider: aws (gcp and azure are not supported yet)'
+        default: 'aws'
+        type: string
+      role-arn:
+        description: 'Read-only audit role to assume via OIDC (docs/oidc-trust-policies.md#audit-role-read-only-for-cspm-scanyml)'
+        required: true
+        type: string
+      aws-region:
+        description: 'Region for the STS call; the scan covers `regions`'
+        default: 'us-west-2'
+        type: string
+      regions:
+        description: 'Space- or comma-separated regions to scan; empty scans every enabled region'
+        default: ''
+        type: string
+      compliance:
+        description: 'Space- or comma-separated prowler compliance frameworks (e.g. cis_7.0_aws soc2_aws); empty runs every check'
+        default: 'cis_7.0_aws'
+        type: string
+      ai-services:
+        description: 'Also run every Bedrock and SageMaker check (plan Step 17 Standard; README requirement table)'
+        default: true
+        type: boolean
+      fail-on-severity:
+        description: 'docs/gate-policy.md level that fails the run: critical|high|medium|low|none'
+        default: 'critical'
+        type: string
+      sarif-upload:
+        description: 'Upload failed findings to the Security tab (private repositories only; needs a Code Security licence)'
+        default: true
+        type: boolean
+      defectdojo-environment:
+        description: 'DefectDojo environment for the import: production, staging, development or test'
+        default: 'production'
+        type: string
+      report-name:
+        description: 'Prefix of the artefact name and SARIF categories; set a distinct one per account when a caller scans several'
+        default: 'cspm'
+        type: string
+      allow-public-repo:
+        description: 'Run in a public repository, where the job summary and artefacts (the findings) are readable by anyone; leave false and scan from a private repository instead'
+        default: false
+        type: boolean
+      retention-days:
+        description: 'Days the reports are kept as artefacts (audit evidence)'
+        default: 90
+        type: number
+      runs-on:
+        description: 'Runner label; use ubuntu-latest in a repo without the Blacksmith app'
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      timeout-minutes:
+        description: 'Timeout of the scan job; a full scan of many regions can take over an hour'
+        default: 120
+        type: number
+      actions-ref:
+        description: >-
+          Ref or commit SHA of sparkgeo/github-actions to load the composites
+          from. Pin this to the SAME SHA you pinned cspm-scan.yml to, so the
+          whole workflow is immutable.
+        required: true
+        type: string
+    secrets:
+      DEFECTDOJO_URL:
+        required: false
+      DEFECTDOJO_TOKEN:
+        required: false
+    outputs:
+      blocking-count:
+        description: 'Failed findings at or above fail-on-severity'
+        value: ${{ jobs.scan.outputs.blocking-count }}
+
+# No permissions block: a reusable workflow inherits the caller job's granted
+# permissions. The caller grants `contents: read`, `id-token: write` (OIDC)
+# and `security-events: write` (drop it with sarif-upload: false).
+jobs:
+  scan:
+    name: Prowler
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    # A second scan of the same account from the same caller queues behind
+    # the running one.
+    concurrency:
+      group: cspm-scan-${{ github.repository }}-${{ inputs.role-arn }}-${{ inputs.report-name }}
+      cancel-in-progress: false
+    outputs:
+      blocking-count: ${{ steps.gate.outputs.blocking-count }}
+    steps:
+      - name: Check inputs and repository visibility
+        id: visibility
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ALLOW_PUBLIC: ${{ inputs.allow-public-repo }}
+          PROVIDER: ${{ inputs.provider }}
+          FAIL_ON: ${{ inputs.fail-on-severity }}
+          REPORT_NAME: ${{ inputs.report-name }}
+        run: |
+          set -euo pipefail
+          [ "${PROVIDER}" = "aws" ] || { echo "::error title=cspm-scan::provider '${PROVIDER}' is not supported yet; use aws"; exit 1; }
+          case "${FAIL_ON}" in critical|high|medium|low|none) ;; *) echo "::error title=cspm-scan::fail-on-severity must be critical, high, medium, low or none"; exit 1 ;; esac
+          [[ "${REPORT_NAME}" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error title=cspm-scan::report-name may hold only letters, digits, '.', '_' and '-'"; exit 1; }
+          private="$(gh api "repos/${REPO}" --jq .private)"
+          echo "private=${private}" >> "${GITHUB_OUTPUT}"
+          if [ "${private}" != "true" ] && [ "${ALLOW_PUBLIC}" != "true" ]; then
+            echo "::error title=cspm-scan::${REPO} is public: its job summary and artefacts are readable by anyone and would publish the account's weaknesses. Scan from a private repository, or set allow-public-repo: true to accept that."
+            exit 1
+          fi
+
+      - name: Checkout composite actions
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref || 'actions-ref is empty' }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: |
+            .github/actions/aws-oidc-auth
+            .github/actions/prowler
+            .github/actions/defectdojo-import
+          persist-credentials: false
+
+      - uses: ./.sparkgeo-github-actions/.github/actions/aws-oidc-auth
+        with:
+          role-arn: ${{ inputs.role-arn }}
+          aws-region: ${{ inputs.aws-region }}
+
+      - name: Compliance scan
+        id: compliance
+        uses: ./.sparkgeo-github-actions/.github/actions/prowler
+        with:
+          provider: ${{ inputs.provider }}
+          compliance: ${{ inputs.compliance }}
+          regions: ${{ inputs.regions }}
+          output-dir: ${{ runner.temp }}/cspm
+          report-name: ${{ inputs.report-name }}-compliance
+
+      # prowler refuses --compliance and --service together, so the AI
+      # services are a second run.
+      - name: AI services scan
+        id: ai
+        if: ${{ inputs.ai-services }}
+        uses: ./.sparkgeo-github-actions/.github/actions/prowler
+        with:
+          provider: ${{ inputs.provider }}
+          services: bedrock sagemaker
+          regions: ${{ inputs.regions }}
+          output-dir: ${{ runner.temp }}/cspm
+          report-name: ${{ inputs.report-name }}-ai-services
+
+      - name: SARIF and summaries
+        id: sarif
+        if: ${{ !cancelled() && steps.compliance.outputs.ocsf != '' }}
+        env:
+          REPORT: .sparkgeo-github-actions/.github/actions/prowler/report.py
+          COMPLIANCE: ${{ steps.compliance.outputs.ocsf }}
+          AI: ${{ steps.ai.outputs.ocsf }}
+          OUT: ${{ runner.temp }}/cspm
+          NAME: ${{ inputs.report-name }}
+        run: |
+          set -euo pipefail
+          python3 -I "${REPORT}" "${COMPLIANCE}" --fail-on-severity none --sarif "${OUT}/${NAME}-compliance.sarif" --summary "${GITHUB_STEP_SUMMARY}" --title "Prowler: compliance"
+          if [ -n "${AI}" ]; then
+            python3 -I "${REPORT}" "${AI}" --fail-on-severity none --sarif "${OUT}/${NAME}-ai-services.sarif" --summary "${GITHUB_STEP_SUMMARY}" --title "Prowler: AI services"
+          fi
+
+      - name: Keep the reports
+        if: ${{ !cancelled() && steps.compliance.outputs.ocsf != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ${{ inputs.report-name }}-prowler
+          path: ${{ runner.temp }}/cspm/
+          retention-days: ${{ inputs.retention-days }}
+          if-no-files-found: error
+
+      - name: Upload compliance SARIF
+        if: ${{ !cancelled() && steps.sarif.outcome == 'success' && inputs.sarif-upload && steps.visibility.outputs.private == 'true' }}
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
+        with:
+          sarif_file: ${{ runner.temp }}/cspm/${{ inputs.report-name }}-compliance.sarif
+          category: ${{ inputs.report-name }}-compliance
+
+      - name: Upload AI services SARIF
+        if: ${{ !cancelled() && steps.sarif.outcome == 'success' && inputs.sarif-upload && steps.visibility.outputs.private == 'true' && steps.ai.outputs.ocsf != '' }}
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
+        with:
+          sarif_file: ${{ runner.temp }}/cspm/${{ inputs.report-name }}-ai-services.sarif
+          category: ${{ inputs.report-name }}-ai-services
+
+      # One test per run and report name, so one import never closes the
+      # other's findings. continue-on-error: a DefectDojo outage or a bad
+      # token warns without failing the scan.
+      - name: Re-import compliance findings into DefectDojo
+        if: ${{ !cancelled() && steps.compliance.outputs.ocsf != '' }}
+        continue-on-error: true
+        uses: ./.sparkgeo-github-actions/.github/actions/defectdojo-import
+        with:
+          file: ${{ steps.compliance.outputs.ocsf }}
+          scan-type: AWS Prowler V3
+          test-title: prowler ${{ inputs.report-name }} compliance
+          environment: ${{ inputs.defectdojo-environment }}
+          url: ${{ secrets.DEFECTDOJO_URL }}
+          token: ${{ secrets.DEFECTDOJO_TOKEN }}
+
+      - name: Re-import AI services findings into DefectDojo
+        if: ${{ !cancelled() && steps.ai.outputs.ocsf != '' }}
+        continue-on-error: true
+        uses: ./.sparkgeo-github-actions/.github/actions/defectdojo-import
+        with:
+          file: ${{ steps.ai.outputs.ocsf }}
+          scan-type: AWS Prowler V3
+          test-title: prowler ${{ inputs.report-name }} ai-services
+          environment: ${{ inputs.defectdojo-environment }}
+          tags: ai-service
+          url: ${{ secrets.DEFECTDOJO_URL }}
+          token: ${{ secrets.DEFECTDOJO_TOKEN }}
+
+      - name: Gate
+        id: gate
+        if: ${{ !cancelled() && steps.compliance.outputs.ocsf != '' }}
+        env:
+          REPORT: .sparkgeo-github-actions/.github/actions/prowler/report.py
+          COMPLIANCE: ${{ steps.compliance.outputs.ocsf }}
+          AI: ${{ steps.ai.outputs.ocsf }}
+          FAIL_ON: ${{ inputs.fail-on-severity }}
+        run: |
+          set -euo pipefail
+          files=("${COMPLIANCE}")
+          if [ -n "${AI}" ]; then files+=("${AI}"); fi
+          python3 -I "${REPORT}" "${files[@]}" --fail-on-severity "${FAIL_ON}" --output "${GITHUB_OUTPUT}"

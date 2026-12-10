@@ -1,0 +1,72 @@
+[
+ {
+  "message": "s3_bucket_public_access on arn:aws:s3:::bucket-a",
+  "metadata": {
+   "event_code": "s3_bucket_public_access"
+  },
+  "severity": "Critical",
+  "status": "New",
+  "status_code": "FAIL",
+  "status_detail": "s3_bucket_public_access: arn:aws:s3:::bucket-a in us-west-2",
+  "finding_info": {
+   "uid": "u1",
+   "title": "s3 bucket public access",
+   "desc": "desc"
+  },
+  "remediation": {
+   "desc": "Fix it.",
+   "references": [
+    "https://docs.example.invalid/x"
+   ]
+  },
+  "resources": [
+   {
+    "uid": "arn:aws:s3:::bucket-a",
+    "region": "us-west-2",
+    "name": "bucket-a"
+   }
+  ],
+  "cloud": {
+   "provider": "aws",
+   "region": "us-west-2",
+   "account": {
+    "uid": "111122223333"
+   }
+  }
+ },
+ {
+  "message": "bedrock_model_invocation_logging_enabled on arn:aws:bedrock:us-west-2:111122223333:model-invocation-logging",
+  "metadata": {
+   "event_code": "bedrock_model_invocation_logging_enabled"
+  },
+  "severity": "High",
+  "status": "New",
+  "status_code": "FAIL",
+  "status_detail": "bedrock_model_invocation_logging_enabled: arn:aws:bedrock:us-west-2:111122223333:model-invocation-logging in us-west-2",
+  "finding_info": {
+   "uid": "u8",
+   "title": "bedrock model invocation logging enabled",
+   "desc": "desc"
+  },
+  "remediation": {
+   "desc": "Fix it.",
+   "references": [
+    "https://docs.example.invalid/x"
+   ]
+  },
+  "resources": [
+   {
+    "uid": "arn:aws:bedrock:us-west-2:111122223333:model-invocation-logging",
+    "region": "us-west-2",
+    "name": "model-invocation-logging"
+   }
+  ],
+  "cloud": {
+   "provider": "aws",
+   "region": "us-west-2",
+   "account": {
+    "uid": "111122223333"
+   }
+  }
+ }
+]
