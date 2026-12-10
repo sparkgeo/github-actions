@@ -13,6 +13,10 @@ name: SAST Pre-commit
 on:
   workflow_call:
     inputs:
+      engine:
+        description: 'Scan engine: semgrep or opengrep (pinned Opengrep binary; with the default config it scans with pinned GitLab sast-rules). See README, SAST Pre-commit'
+        default: 'semgrep'
+        type: string
       config:
         description: 'semgrep config: registry pack(s) such as p/default or p/owasp-top-ten, auto, or a local rules path; several separated by commas or newlines'
         default: 'p/default'
@@ -113,6 +117,7 @@ jobs:
       - id: semgrep
         uses: ./.sparkgeo-github-actions/.github/actions/semgrep
         with:
+          engine: ${{ inputs.engine }}
           config: ${{ inputs.config }}
           directory: ${{ inputs.directory }}
           fail-on-severity: ${{ inputs.fail-on-severity }}

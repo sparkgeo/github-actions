@@ -22,9 +22,25 @@ description: |
   Inline suppression: append `# nosemgrep: <rule-id>` to the line, with a
   reason in a comment.
 
+  engine: opengrep (#314) runs Opengrep, the LGPL-2.1 fork of the Semgrep CE
+  engine, from its pinned release binary checked against a recorded
+  SHA-256. With the default config it scans with GitLab sast-rules pinned
+  to a commit: the MIT language directories and rules/lgpl (LGPL-3.0)
+  only. Registry packs (p/...) are a Semgrep feature: give Opengrep local
+  rule paths.
+
   Required permissions on calling job: contents: read (plus security-events:
   write when sarif-upload is true).
 inputs:
+  engine:
+    description: "Scan engine: semgrep (Semgrep CE from PyPI) or opengrep (pinned Opengrep binary; default config = pinned GitLab sast-rules). See README, SAST Pre-commit."
+    default: "semgrep"
+  opengrep-version:
+    description: "Opengrep version to install with engine: opengrep (no leading 'v'). Another version than the default needs opengrep-sha256."
+    default: "2.1.0"
+  opengrep-sha256:
+    description: "SHA-256 of opengrep_linux_<arch> for a non-default opengrep-version (the recorded value is used for the default). It is checked against the download for the calling job's runner architecture."
+    default: ""
   config:
     description: "semgrep config: a registry pack (p/default, p/python, p/owasp-top-ten, ...), `auto`, or a path to local rules. Several separated by commas or newlines; spaces are trimmed."
     default: "p/default"
@@ -68,7 +84,15 @@ outputs:
 runs:
   using: "composite"
   steps:
-    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+    - name: Check engine
+      shell: bash
+      env:
+        ENGINE: ${{ inputs.engine }}
+      run: |
+        case "${ENGINE}" in semgrep|opengrep) ;; *) echo "::error title=semgrep::engine must be semgrep or opengrep, got '${ENGINE}'"; exit 1 ;; esac
+
+    - if: ${{ inputs.engine == 'semgrep' }}
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
       with:
         python-version: ${{ inputs.python-version }}
         # No pip cache: setup-python rejects github.action_path (./ prefix)
@@ -76,6 +100,7 @@ runs:
         # a few seconds of wheels.
 
     - name: Install semgrep
+      if: ${{ inputs.engine == 'semgrep' }}
       shell: bash
       run: |
         set -euo pipefail
@@ -87,6 +112,44 @@ runs:
         "${RUNNER_TEMP}/semgrep-venv/bin/python" -m pip install --quiet --require-hashes --no-deps -r "${GITHUB_ACTION_PATH}/requirements.txt"
         "${RUNNER_TEMP}/semgrep-venv/bin/semgrep" --version
 
+    - name: Install Opengrep and its default rules
+      id: opengrep
+      if: ${{ inputs.engine == 'opengrep' }}
+      shell: bash
+      env:
+        OPENGREP_VERSION: ${{ inputs.opengrep-version }}
+        OPENGREP_SHA256: ${{ inputs.opengrep-sha256 }}
+        CONFIG: ${{ inputs.config }}
+      run: |
+        set -euo pipefail
+        # RUNNER_ARCH is set by the runner (X64, ARM64); asset names differ per tool.
+        case "${RUNNER_ARCH}" in X64) ARCH=x86 ;; ARM64) ARCH=aarch64 ;; *) echo "::error::unsupported runner architecture ${RUNNER_ARCH}"; exit 1 ;; esac
+        # GitHub asset digests of the release binaries.
+        declare -A KNOWN=(
+          [2.1.0/x86]=d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974
+          [2.1.0/aarch64]=3abfc87d66f208efd143a1b408d489af934cea7d9968ab1f37dca001f9886092
+        )
+        SHA="${OPENGREP_SHA256:-${KNOWN[${OPENGREP_VERSION}/${ARCH}]:-}}"
+        [ -n "${SHA}" ] || { echo "::error title=opengrep::no recorded SHA-256 for opengrep ${OPENGREP_VERSION} (${ARCH}); pass opengrep-sha256"; exit 1; }
+        [[ "${SHA}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::opengrep-sha256 must be 64 lower-case hex digits (no sha256: prefix)"; exit 1; }
+        BIN="${RUNNER_TEMP}/opengrep"
+        curl -sSfL -o "${BIN}" "https://github.com/opengrep/opengrep/releases/download/v${OPENGREP_VERSION}/opengrep_linux_${ARCH}"
+        echo "${SHA}  ${BIN}" | sha256sum -c --quiet
+        chmod +x "${BIN}"
+        "${BIN}" --version
+        if [ "${CONFIG}" != "p/default" ]; then exit 0; fi
+        # Default rules: GitLab sast-rules at a pinned commit (tag v2.10.2).
+        # Only the MIT language directories and rules/lgpl (LGPL-3.0):
+        # rules/gitlab is under the GitLab EE licence and rules/lgpl-cc
+        # carries the Commons Clause.
+        RULES="${RUNNER_TEMP}/sast-rules"
+        git init -q "${RULES}"
+        git -C "${RULES}" fetch -q --depth 1 https://gitlab.com/gitlab-org/security-products/sast-rules.git refs/tags/v2.10.2
+        got="$(git -C "${RULES}" rev-parse 'FETCH_HEAD^{commit}')"
+        [ "${got}" = 83144bd2ec7d3200cda96347fa923f81c8ad8413 ] || { echo "::error title=opengrep::sast-rules v2.10.2 is ${got}, expected 83144bd2ec7d3200cda96347fa923f81c8ad8413"; exit 1; }
+        git -C "${RULES}" checkout -q FETCH_HEAD
+        echo "config=${RULES}/c,${RULES}/csharp,${RULES}/go,${RULES}/java,${RULES}/javascript,${RULES}/python,${RULES}/rules/lgpl" >> "${GITHUB_OUTPUT}"
+
     - name: Scan
       id: scan
       shell: bash
@@ -94,11 +157,21 @@ runs:
         CONFIG: ${{ inputs.config }}
         DIRECTORY: ${{ inputs.directory }}
         EXCLUDE: ${{ inputs.exclude }}
+        ENGINE: ${{ inputs.engine }}
+        OPENGREP_CONFIG: ${{ steps.opengrep.outputs.config }}
       run: |
         set -euo pipefail
         OUT="${RUNNER_TEMP}/semgrep-out"; mkdir -p "${OUT}"
-        args=(scan --metrics off --disable-version-check --quiet
-              --json-output "${OUT}/results.json" --sarif-output "${OUT}/results.sarif")
+        args=(scan --json-output "${OUT}/results.json" --sarif-output "${OUT}/results.sarif")
+        if [ "${ENGINE}" = opengrep ]; then
+          # Opengrep v2 has no metrics and rejects or warns on the version-check
+          # and --quiet flags of Semgrep.
+          BIN="${RUNNER_TEMP}/opengrep"
+          CONFIG="${OPENGREP_CONFIG:-${CONFIG}}"
+        else
+          BIN="${RUNNER_TEMP}/semgrep-venv/bin/semgrep"
+          args+=(--metrics off --disable-version-check --quiet)
+        fi
         # Split on commas and newlines; trim spaces; skip empty items.
         while IFS= read -r c; do
           c="${c#"${c%%[![:space:]]*}"}"; c="${c%"${c##*[![:space:]]}"}"
@@ -112,7 +185,7 @@ runs:
         done < <(tr ',' '\n' <<< "${EXCLUDE}")
         # No --error: the gate below decides from the JSON. Exit codes >1 are
         # real failures (bad config, rule fetch failure) and propagate.
-        "${RUNNER_TEMP}/semgrep-venv/bin/semgrep" "${args[@]}" "${DIRECTORY}"
+        "${BIN}" "${args[@]}" "${DIRECTORY}"
         {
           echo "json=${OUT}/results.json"
           echo "errors=$(jq '.errors | length' "${OUT}/results.json")"

@@ -2495,6 +2495,43 @@ jobs:
           [ "${EMPTY_SCANNED}" = 0 ] || { echo "::error title=semgrep::scanned '${EMPTY_SCANNED}' on an empty directory (want 0)"; exit 1; }
           [ "${EMPTY_GATE}" = failure ] || { echo "::error title=semgrep::empty directory gate '${EMPTY_GATE}' (want failure)"; exit 1; }
 
+      # Opengrep engine (#314) with its default rules (pinned GitLab
+      # sast-rules): the same insecure fixture must reach high and fail the
+      # default gate. Checked before the next call overwrites results.json.
+      - name: Opengrep on the insecure fixture (report only)
+        id: og
+        uses: ./.github/actions/semgrep
+        with:
+          engine: opengrep
+          directory: tests/sast-precommit/fixtures/insecure
+          fail-on-severity: none
+          sarif-upload: false
+
+      - name: Opengrep outcomes
+        env:
+          REPORT: ${{ steps.og.outputs.max-severity }}/${{ steps.og.outputs.error-count }}
+          SCANNED: ${{ steps.og.outputs.scanned }}
+        run: |
+          if [[ ! "${REPORT}" =~ ^high/[1-9][0-9]*$ ]]; then
+            echo "::error title=opengrep::insecure fixture max-severity/error-count '${REPORT}' (want high/>=1)"; exit 1
+          fi
+          [ "${SCANNED}" -ge 1 ] || { echo "::error title=opengrep::scanned '${SCANNED}' on the insecure fixture (want >= 1)"; exit 1; }
+
+      - name: Opengrep default gate on the insecure fixture (expected to fail)
+        id: og-gate
+        continue-on-error: true
+        uses: ./.github/actions/semgrep
+        with:
+          engine: opengrep
+          directory: tests/sast-precommit/fixtures/insecure
+          sarif-upload: false
+
+      - name: Opengrep gate outcome
+        env:
+          GATE: ${{ steps.og-gate.outcome }}
+        run: |
+          [ "${GATE}" = failure ] || { echo "::error title=opengrep::default gate on the insecure fixture was '${GATE}' (want failure)"; exit 1; }
+
   # Dogfood the reusable workflow at the PR head on the clean fixture.
   sast-precommit-workflow:
     name: SAST Pre-commit (workflow)

@@ -97,7 +97,7 @@ Composites that download a release binary (gitleaks, tflint, syft, nuclei and ot
    ```
 
    If they differ, do not bump: raise it in the PR. A release with no asset digest (older releases, source archives) uses a local download instead: `sha256sum` of the asset, which must equal the checksum file's line. Never run what you downloaded.
-3. A caller that pins a version other than the default passes the matching `*-sha256` input (`version-sha256`, `syft-sha256`, `terramate_sha256`, ...) with the hash for the runner architecture its job uses: 64 lower-case hex digits, without a `sha256:` prefix. Without it the install fails.
+3. A caller that pins a version other than the default passes the matching `*-sha256` input (`version-sha256`, `syft-sha256`, `terramate_sha256`, `opengrep-sha256`, ...) with the hash for the runner architecture its job uses: 64 lower-case hex digits, without a `sha256:` prefix. Without it the install fails.
 
 ## Adding a new action
 

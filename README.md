@@ -1415,6 +1415,29 @@ repos:
 
 **Install.** semgrep publishes no standalone binary, so the composite installs from PyPI with `pip install --require-hashes --no-deps` against `.github/actions/semgrep/requirements.txt`, a complete hash-locked set of semgrep and its dependencies. The lock overrides semgrep's `mcp==1.29.0` pin with a patched mcp; the header of the file gives the `uv pip compile` command to regenerate it. Bumps come from the central Renovate runner (#86).
 
+**Engine (#314).** `engine: opengrep` runs [Opengrep](https://github.com/opengrep/opengrep), the LGPL-2.1 fork of the Semgrep CE engine with the same CLI, rule syntax and output, instead of semgrep. The composite downloads the pinned release binary (`opengrep-version`, default 2.1.0) and checks it against the SHA-256 recorded in its `KNOWN` table. With the default `config` it scans with [GitLab sast-rules](https://gitlab.com/gitlab-org/security-products/sast-rules) at tag v2.10.2, fetched by tag and checked against commit `83144bd2`. Registry packs (`p/...`) are a Semgrep feature: with Opengrep, pass local rule paths. `semgrep` stays the default until a side-by-side run on two real repositories shows comparable findings.
+
+| Engine | Engine licence | Default rules | Rules licence |
+|---|---|---|---|
+| `semgrep` | Semgrep CE, LGPL-2.1 | registry packs (`p/default`), fetched unpinned at scan time | Semgrep Rules License v1.0 since December 2024: internal use only, not open source |
+| `opengrep` | Opengrep, LGPL-2.1 | GitLab sast-rules v2.10.2: `c`, `csharp`, `go`, `java`, `javascript`, `python` and `rules/lgpl` | MIT; `rules/lgpl` LGPL-3.0 |
+
+Left out on purpose: [opengrep-rules](https://github.com/opengrep/opengrep-rules) (LGPL-2.1 with the Commons Clause, which bars selling a service whose value comes from the rules, consulting included; frozen since January 2025), and sast-rules' `rules/gitlab` (GitLab EE licence) and `rules/lgpl-cc` (Commons Clause). Coverage differs from `p/default`: no Ruby, PHP, Rust or Terraform rules, so keep semgrep or add local rules for those. Locally, the same engine and rules as a pre-commit hook, with Opengrep installed and sast-rules cloned at v2.10.2 next to the repository:
+
+```yaml
+repos:
+  - repo: local
+    hooks:
+      - id: opengrep
+        name: opengrep
+        language: system
+        entry: >-
+          opengrep scan --error
+          --config ../sast-rules/python --config ../sast-rules/javascript
+          --config ../sast-rules/go --config ../sast-rules/rules/lgpl
+        types: [text]
+```
+
 **DefectDojo (#20).** `defectdojo: true` re-imports the semgrep JSON from default-branch runs as the DefectDojo test `<sarif-category> <directory>` (default `semgrep .`; give each call on one directory its own `sarif-category`). A scan that covered no file or reported errors (for example a per-file timeout) is not imported, because the re-import would close findings it did not see. DefectDojo deduplicates semgrep findings on rule, file, line and CWE, so moving code closes the old finding and opens a new one (scan type `Semgrep JSON Report`: ERROR is High, WARNING is Medium), also after a failed gate, never from pull requests. Pass the two secrets as for [Dependency Scan (App)](#dependency-scan--app-osv-scanner).
 
 ### SAST Scan (CodeQL)
