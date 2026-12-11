@@ -47,7 +47,7 @@ case "$1 $2" in
   "detonate aws.defense-evasion.cloudtrail-stop") echo "api error AccessDenied: User is not authorized to perform: cloudtrail:StopLogging with an explicit deny in a service control policy"; exit 1 ;;
   "detonate aws.exfiltration.ec2-share-ebs-snapshot") echo "api error AccessDenied: User is not authorized to perform: ec2:ModifySnapshotAttribute because no identity-based policy allows it"; exit 1 ;;
   "detonate aws.credential-access.ec2-get-password-data") echo "timeout waiting for instance"; exit 3 ;;
-  "detonate aws.persistence.iam-create-admin-user") echo "created key ASIA""ABCDEFGHIJKLMNOP"; exit 0 ;;  # split so secret scanners skip the fake id
+  "detonate aws.persistence.iam-create-admin-user") echo "created key ASIA""ABCDEFGHIJKLMNOP token $(printf 'IQoJb3JpZ2luX2VjE%.0s' 1 2 3 4 5 6 7 8 9 10)"; exit 0 ;;  # split so secret scanners skip the fake id
   "warmup aws.discovery.ec2-download-user-data") echo "terraform apply failed"; exit 1 ;;
 esac
 echo "ok $1 $2"
@@ -58,6 +58,7 @@ got="$(jq -r '[.[] | .outcome] | join(" ")' "${T}/results.json")"
 [ "${got}" = "detonated error prevented" ] || fail "detonate: ${got}"
 jq -e '.[1].detonated_at == "" and (.[1].evidence | startswith("warm-up failed")) and (.[2].evidence | contains("explicit deny"))' "${T}/results.json" > /dev/null || fail "detonate: evidence"
 grep -q "ASIA" "${T}/det.log" && fail "detonate: an access key id reached the log"
+grep -q "IQoJb3JpZ2luX2VjE" "${T}/det.log" && fail "detonate: a session token reached the log"
 grep -q "\[masked\]" "${T}/det.log" || fail "detonate: masking"
 
 # An implicit deny is the run's role lacking the permission: error, not prevented. So is any other failure.

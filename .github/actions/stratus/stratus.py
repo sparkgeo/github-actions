@@ -33,7 +33,9 @@ ACCESS_DENIED = re.compile(r"AccessDenied|UnauthorizedOperation|not authorized t
 JUDGED = ("prevented", "detected", "missed")
 # Access key ids and secret-looking values in Stratus output (the
 # credential-access techniques handle keys) are masked before the log.
-SECRETS = re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|(?<![A-Za-z0-9/+=])[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])")
+# 40 or more base64 characters covers secret access keys (40) and session
+# tokens (hundreds).
+SECRETS = re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|[A-Za-z0-9/+=]{40,}")
 
 
 def fail(msg, code=2):
