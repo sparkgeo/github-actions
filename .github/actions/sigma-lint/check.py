@@ -39,6 +39,7 @@ import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
+import xml.parsers.expat
 
 import yaml
 
@@ -64,6 +65,30 @@ class Report:
         (self.errors if as_error else self.warnings).append((file, msg))
 
 
+def _contained(path, *roots):
+    """Resolve path and refuse it unless it sits under one of roots (default: workspace, runner temp, system temp)."""
+    roots = roots or (os.environ.get("GITHUB_WORKSPACE") or os.getcwd(), os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), tempfile.gettempdir())
+    p = os.path.realpath(path)
+    for r in roots:
+        r = os.path.realpath(r)
+        if p == r or p.startswith(r + os.sep):
+            return p
+    raise SystemExit(f"::error::path {path!r} is outside the workspace and runner temp")
+
+
+def parse_xml(path):
+    """ElementTree root of the file at path; a DTD is refused, so no entity is declared or expanded."""
+    with open(_contained(path), "rb") as fh:
+        data = fh.read()
+
+    def refuse(*_):
+        raise ValueError(f"{path}: a DTD is not allowed")
+    p = xml.parsers.expat.ParserCreate()
+    p.StartDoctypeDeclHandler = refuse
+    p.Parse(data, True)
+    return ET.fromstring(data)
+
+
 def rel(path):
     """Repository-relative, normalised path with forward slashes."""
     return os.path.relpath(os.path.normpath(path), os.getcwd()).replace(os.sep, "/")
@@ -72,7 +97,7 @@ def rel(path):
 def load(path):
     """Parse a YAML file; raise ValueError with a one-line reason."""
     try:
-        with open(path, encoding="utf-8") as fh:
+        with open(_contained(path), encoding="utf-8") as fh:
             return yaml.safe_load(fh)
     except yaml.YAMLError as e:
         raise ValueError(f"not valid YAML: {str(e).splitlines()[0]}")
@@ -148,7 +173,7 @@ def read_junit(junit, report):
     broken = set()
     if not junit or not os.path.exists(junit):
         return broken
-    for case in ET.parse(junit).getroot().iter("testcase"):
+    for case in parse_xml(junit).iter("testcase"):
         kind = case.get("classname", "")
         raw = case.get("file", "")
         file = rel(raw) if raw else ""

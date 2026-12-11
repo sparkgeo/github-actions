@@ -1,5 +1,5 @@
 module example.com/govulncheck-fixture
 
-go 1.21
+go 1.27.5
 
-require golang.org/x/text v0.3.6
+require golang.org/x/text v0.45.0

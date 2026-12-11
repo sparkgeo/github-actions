@@ -15,6 +15,9 @@ inputs:
   scope-file:
     description: 'Scope JSON (docs/examples/easm-scope.json format). Nothing outside its domains is probed.'
     required: true
+  allowed-domains:
+    description: "Domains this repository may scan (space- or comma-separated); every scope-file domain must be one of them or under one. Pass it from a protected source such as an organisation or repository variable, never from a file a branch can edit. Empty fails."
+    required: true
   register-file:
     description: 'Org register assets.json (asset-register composite); empty: only scope known_hosts are expected public'
     required: false
@@ -56,11 +59,12 @@ runs:
       shell: bash
       env:
         SCOPE: ${{ inputs.scope-file }}
+        ALLOWED: ${{ inputs.allowed-domains }}
         THRESHOLD: ${{ inputs.unknown-threshold }}
         RATE: ${{ inputs.rate-limit }}
       run: |
         set -euo pipefail
-        python3 -I "${GITHUB_ACTION_PATH}/reconcile.py" check-scope --scope "${SCOPE}"
+        python3 -I "${GITHUB_ACTION_PATH}/reconcile.py" check-scope --scope "${SCOPE}" --allowed-domains "${ALLOWED}"
         if [ "${RUNNER_OS}" != "Linux" ] || [ "${RUNNER_ARCH}" != "X64" ]; then
           echo "::error title=easm::the pinned tool builds are linux amd64; this runner is ${RUNNER_OS}/${RUNNER_ARCH}"
           exit 1
@@ -149,7 +153,14 @@ runs:
         [ -n "${REGISTER}" ] && targets+=(--register "${REGISTER}")
         python3 -I "${GITHUB_ACTION_PATH}/reconcile.py" targets "${targets[@]}"
         run_tool dnsx "${W}/dnsx.jsonl" 15 dnsx -l "${W}/targets.txt" -silent -a -aaaa -cname -resp -json -o "${W}/dnsx.jsonl"
-        jq -r 'select((.a // []) + (.aaaa // []) | length > 0) | .host' "${W}/dnsx.jsonl" 2>/dev/null | sort -u > "${W}/resolved.txt" || true
+        # Resolve once: only hosts whose every address is public go on, pinned to those addresses in
+        # /etc/hosts, which httpx, naabu and nuclei read before DNS, so a record that changes mid-scan
+        # (DNS rebinding) cannot point them at the runner's own network. -lna below blocks nuclei redirects there.
+        python3 -I "${GITHUB_ACTION_PATH}/reconcile.py" pin --scope "${SCOPE}" --dnsx "${W}/dnsx.jsonl" \
+          --out "${W}/resolved.txt" --hosts-file "${W}/pinned-hosts"
+        sudo cp /etc/hosts "${RUNNER_TEMP}/easm-hosts.bak"
+        trap 'sudo cp "${RUNNER_TEMP}/easm-hosts.bak" /etc/hosts' EXIT
+        sudo tee -a /etc/hosts < "${W}/pinned-hosts" > /dev/null
         run_tool httpx "${W}/httpx.jsonl" 20 httpx -l "${W}/resolved.txt" -silent -json -status-code -title -tech-detect \
           -ports 80,443,8080,8443 -rate-limit "${RATE}" -o "${W}/httpx.jsonl"
         run_tool naabu "${W}/naabu.jsonl" 20 naabu -list "${W}/resolved.txt" -top-ports 100 -scan-type c \
@@ -157,8 +168,8 @@ runs:
         jq -r '.url' "${W}/httpx.jsonl" 2>/dev/null | sort -u > "${W}/urls.txt" || true
         T="${RUNNER_TEMP}/nuclei-templates/http"
         if [ -s "${W}/urls.txt" ]; then
-          # -ni: no out-of-band interactsh callbacks; -duc: no template or engine download
-          run_tool nuclei "${W}/nuclei.jsonl" 45 nuclei -l "${W}/urls.txt" -silent -duc -ni \
+          # -ni: no out-of-band interactsh callbacks; -duc: no template or engine download; -lna: no private addresses
+          run_tool nuclei "${W}/nuclei.jsonl" 45 nuclei -l "${W}/urls.txt" -silent -duc -ni -lna \
             -t "${T}/exposures/" -t "${T}/misconfiguration/" -t "${T}/takeovers/" -t "${T}/cves/" \
             -severity medium,high,critical -rate-limit "${RATE}" -timeout 10 -max-host-error 30 -jsonl -o "${W}/nuclei.jsonl"
         fi

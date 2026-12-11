@@ -86,22 +86,34 @@ runs:
         # repository-relative prefix of the module root, for verify-map.json keys
         PREFIX="$(git rev-parse --show-prefix)"
         echo "prefix=${PREFIX}" >> "${GITHUB_OUTPUT}"
+        # NUL records: git C-quotes a name with a quote, backslash or control
+        # character in line output, and a quoted name never matches its file. A
+        # name no line-based list can hold fails rather than drop out of scope.
+        lines() {
+          local f
+          while IFS= read -r -d '' f; do
+            case "${f}" in *[[:cntrl:]]*) echo "::error title=verify-go::a changed path has a control character and cannot be checked: $(printf '%q' "${f}")" >&2; return 2 ;; esac
+            printf '%s\n' "${f}"
+          done
+        }
+        rm -f "${ART}/changed.z"
         if [ -n "${CHANGED}" ]; then
           cp "${CHANGED}" "${ART}/changed.txt"
         elif [ -n "${PR_BASE_SHA}" ] && [ -n "${PR_HEAD_SHA}" ]; then
           # three dots: changes since the merge base, so files changed only on
           # the base branch are not charged to this PR (as verify-map does)
-          if ! git diff --name-only --diff-filter=ACMR --relative "${PR_BASE_SHA}...${PR_HEAD_SHA}" > "${ART}/changed.txt"; then
+          if ! git diff -z --name-only --diff-filter=ACMR --relative "${PR_BASE_SHA}...${PR_HEAD_SHA}" > "${ART}/changed.z"; then
             echo "::error title=verify-go::cannot diff ${PR_BASE_SHA}...${PR_HEAD_SHA}: check out with fetch-depth: 0, or pass changed-list"
             exit 2
           fi
         else
-          git ls-files > "${ART}/changed.txt"
+          git ls-files -z > "${ART}/changed.z"
         fi
+        [ -f "${ART}/changed.z" ] && { lines < "${ART}/changed.z" > "${ART}/changed.txt"; rm -f "${ART}/changed.z"; }
         grep -E '\.go$' "${ART}/changed.txt" | grep -v '^vendor/' > "${ART}/changed-go.txt" || true
         # a package is in scope when a .go file or a committed corpus entry under it changed;
         # go list drops directories that are not buildable packages
-        { xargs -r -n1 dirname < "${ART}/changed-go.txt"; sed -nE 's#^(.+)/testdata/fuzz/.*#\1#p; s#^testdata/fuzz/.*#.#p' "${ART}/changed.txt"; } \
+        { while IFS= read -r f; do dirname -- "${f}"; done < "${ART}/changed-go.txt"; sed -nE 's#^(.+)/testdata/fuzz/.*#\1#p; s#^testdata/fuzz/.*#.#p' "${ART}/changed.txt"; } \
           | sort -u | while IFS= read -r d; do
               [ -d "${d}" ] && go list -f '{{.Dir}}' "./${d}" >/dev/null 2>&1 && echo "${d}"
             done > "${ART}/pkgs.txt" || true
@@ -180,7 +192,7 @@ runs:
         BIN: ${{ steps.tools.outputs.bin }}
       run: |
         set -euo pipefail
-        mapfile -t MPKGS < <(xargs -r -n1 dirname < "${ART}/mapped.txt" | sort -u | sed 's#^#./#')
+        mapfile -t MPKGS < <(while IFS= read -r f; do dirname -- "${f}"; done < "${ART}/mapped.txt" | sort -u | sed 's#^#./#')
         [ "${#MPKGS[@]}" -gt 0 ] || { echo "  no mapped packages to mutate"; exit 0; }
         # one report per package, merged; the coefficient keeps fuzz seed corpora from timing out.
         # gremlins-status.txt records "<pkg> <rc>" (rc 124: killed; "skipped": over the budget),

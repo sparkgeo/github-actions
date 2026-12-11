@@ -71,6 +71,11 @@ run dot "${FIX}" --junit "${TMP}/check.xml" --require-test-case --rules-dir ./ru
 run abs "${FIX}" --junit "${TMP}/check.xml" --require-test-case --rules-dir "${FIX}/rules" --tests-dir "${FIX}/tests"
 [ "$(errors abs)" = "2" ] || fail "absolute rules-dir errors: $(jq -c .errors "${TMP}/abs.json")"
 
+echo "== a junit report with a DTD is refused, not parsed (no entity expansion)"
+printf '<?xml version="1.0"?>\n<!DOCTYPE t [<!ENTITY x "y">]>\n<testsuites>&x;</testsuites>\n' > "${TMP}/dtd.xml"
+run dtd "${FIX}" --junit "${TMP}/dtd.xml"
+{ [ "${rc}" -ne 0 ] && grep -q 'a DTD is not allowed' "${TMP}/dtd.log"; } || fail "dtd rc ${rc}: $(cat "${TMP}/dtd.log")"
+
 echo "== without require-test-case the missing test case is a warning"
 run lax "${FIX}" --junit "${TMP}/check.xml"
 [ "${rc}" -eq 1 ] || fail "lax rc ${rc}"

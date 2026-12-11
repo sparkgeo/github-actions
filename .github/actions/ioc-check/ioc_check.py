@@ -24,6 +24,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
@@ -139,7 +140,7 @@ class Index:
             if not path.is_file():
                 warn(f"{feed}.json not in {feeds_dir}; {feed} indicators not checked")
                 continue
-            with open(path) as f:
+            with open(_contained(path)) as f:
                 data = json.load(f)
             self.snapshot[feed] = data.get("fetched_at")
             unusable = expired = 0
@@ -199,6 +200,17 @@ class Index:
         return self.urls.get(norm_url(url))
 
 
+def _contained(path, *roots):
+    """Resolve path and refuse it unless it sits under one of roots (default: workspace, runner temp, system temp)."""
+    roots = roots or (os.environ.get("GITHUB_WORKSPACE") or os.getcwd(), os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), tempfile.gettempdir())
+    p = os.path.realpath(path)
+    for r in roots:
+        r = os.path.realpath(r)
+        if p == r or p.startswith(r + os.sep):
+            return p
+    raise SystemExit(f"::error::path {path!r} is outside the workspace and runner temp")
+
+
 def candidates(line):
     """(kind, token) pairs found on one source line."""
     for m in URL.finditer(line):
@@ -229,7 +241,9 @@ def select_files(root, paths, exclude, files_from):
             for n in names:
                 found.add((Path(dirpath) / n).relative_to(root).as_posix())
     # Regular files only: a symlink (broken, or out of the tree) is not scanned.
-    regular = {r for r in found if (root / r).is_file() and not (root / r).is_symlink()}
+    # A listed ../ path or a symlinked directory would leave the tree: keep only paths under root.
+    regular = {r for r in found if (root / r).is_file() and not (root / r).is_symlink()
+               and os.path.realpath(root / r).startswith(os.path.realpath(root) + os.sep)}
     if files_from and len(regular) < len(found):
         warn(f"{len(found) - len(regular)} listed path(s) not regular files, skipped")
     found = regular
@@ -245,7 +259,7 @@ def scan_file(root, rel, index):
     if path.stat().st_size > MAX_FILE_BYTES:
         warn(f"{rel} larger than {MAX_FILE_BYTES // (1024 * 1024)} MB, skipped")
         return
-    with open(path, "rb") as f:
+    with open(_contained(path, root), "rb") as f:
         raw = f.read()
     if b"\0" in raw:
         return
@@ -302,7 +316,7 @@ def write_report(path, matches, snapshot, block_on):
     if snapshot:  # attribution, docs/threat-feeds.md
         lines.append("Source: abuse.ch " + ", ".join(names[k] for k in FEEDS if k in snapshot) + ".")
     text = "\n".join(lines) + "\n"
-    with open(path, "w") as f:
+    with open(_contained(path), "w") as f:
         f.write(text)
     return text
 

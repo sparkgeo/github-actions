@@ -95,18 +95,22 @@ Bind to a specific repo and branch — never the whole org:
 
 ### Plan role (read-only, for cost-diff-tofu.yml)
 
-`tofu plan` needs to read every resource it manages and the state backend, and nothing more. One role per account. A `pull_request` run presents the subject `repo:ORG/REPO:pull_request` (no branch), so the trust policy matches that subject exactly:
+`tofu plan` needs to read every resource it manages and the state backend, and nothing more. One role per account.
+
+`tofu plan` runs the pull request's own modules, providers and external data sources with this role, and the role can read the state. State holds every secret a stack ever wrote (database passwords, generated keys, provider outputs), so a role that any pull request can assume hands those secrets to anyone who can push a branch. "Read-only" and the data-plane deny below do not help: the state bucket is exempt from the deny because the plan needs it. Do not let unreviewed pull-request code assume a state-reading role.
+
+Gate the role behind a GitHub environment with required reviewers. Create the environment (for example `cost-plan`) in the repository, add required reviewers, and pass it as the `environment` input of `cost-diff-tofu.yml`. The job then waits for a maintainer to approve each run after reading the diff, and its token presents the subject `repo:ORG/REPO:environment:cost-plan`. Turn on *Prevent self-review*, so the author of a pull request cannot approve its own run. Trust only that subject:
 
 ```json
 "Condition": {
   "StringEquals": {
     "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-    "token.actions.githubusercontent.com:sub": "repo:ORG/REPO:pull_request"
+    "token.actions.githubusercontent.com:sub": "repo:ORG/REPO:environment:cost-plan"
   }
 }
 ```
 
-Every same-repo pull request can assume this role, and `tofu plan` runs the pull request's own modules and providers with it. Keep it read-only and deny data-plane reads, so PR code can list resources but not read their contents. Permissions:
+Do not trust `repo:ORG/REPO:pull_request`: every same-repo pull request presents it, with no approval. If every pull request must get a cost diff without approval, point the plan at a separately provisioned, sanitized copy of the state that holds no secrets, and scope the role's `ReadState` statement to that copy, never to the real state bucket. Do the same where the GitHub plan offers no environment reviewers for private repositories. Keep the role read-only either way, and deny data-plane reads, so approved PR code can list resources but not read their contents. Permissions:
 
 ```json
 {

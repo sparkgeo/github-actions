@@ -27,6 +27,7 @@ import fnmatch
 import json
 import os
 import sys
+import tempfile
 from collections import Counter
 
 MARKER = "<!-- verify-python -->"
@@ -35,6 +36,24 @@ MARKER = "<!-- verify-python -->"
 def esc(text):
     """Workflow-command data: one line, so a file name cannot start a command."""
     return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def code(text):
+    """Tool or PR-derived text as one inline code span: no link, image, HTML or
+    emphasis renders in the PR comment, and no '|' or newline breaks a table."""
+    text = " ".join(str(text).split()).replace("`", "'").replace("|", "\\|")
+    return f"`{text}`" if text else ""
+
+
+def _contained(path, *roots):
+    """Resolve path and refuse it unless it sits under one of roots (default: workspace, runner temp, system temp)."""
+    roots = roots or (os.environ.get("GITHUB_WORKSPACE") or os.getcwd(), os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), tempfile.gettempdir())
+    p = os.path.realpath(path)
+    for r in roots:
+        r = os.path.realpath(r)
+        if p == r or p.startswith(r + os.sep):
+            return p
+    raise SystemExit(f"::error::path {path!r} is outside the workspace and runner temp")
 
 
 def table(head, rows):
@@ -56,7 +75,7 @@ class Art:
         if not os.path.exists(p):
             return default
         try:
-            with open(p, encoding="utf-8") as fh:
+            with open(_contained(p, self.path), encoding="utf-8") as fh:
                 return json.load(fh)
         except (OSError, ValueError):
             self.unreadable.append(name)
@@ -64,7 +83,7 @@ class Art:
 
     def lines(self, name):
         try:
-            with open(os.path.join(self.path, name), encoding="utf-8", errors="ignore") as fh:
+            with open(_contained(os.path.join(self.path, name), self.path), encoding="utf-8", errors="ignore") as fh:
                 return [l.rstrip("\n") for l in fh if l.strip()]
         except OSError:
             return None
@@ -170,7 +189,7 @@ def main():
     else:
         M += [f"{len(contracted)} of {len(census)} changed public function(s) carry a contract.", "",
               table(["Function", "Contract", "High-risk path", "Opaque boundary"],
-                    [[f"`{r['file']}:{r['line']}` `{r['name']}`",
+                    [[code(f"{r['file']}:{r['line']}") + " " + code(r["name"]),
                       ", ".join(r["contracts"]) or "**none**",
                       "yes" if r["high_risk"] else "",
                       ", ".join(r["opaque"])] for r in sorted(census, key=lambda r: (not r["high_risk"], bool(r["contracts"])))[:25]]), ""]
@@ -194,19 +213,20 @@ def main():
         if ch_errors:
             err = (art.lines("crosshair.err") or [])[-15:]
             M += [f"**CrossHair could not analyse {len(ch_errors)} file(s)**, so nothing above covers them: "
-                  + ", ".join(f"`{f}`" for f in ch_errors[:10]) + ". Usually an import error or an import-time "
+                  + ", ".join(code(f) for f in ch_errors[:10]) + ". Usually an import error or an import-time "
                   "side effect (network, file write, subprocess) that CrossHair blocks.", ""]
             if err:
-                M += ["<details><summary>crosshair.err (last lines)</summary>", "", "```", *err, "```", "", "</details>", ""]
+                # backticks out, so an error line cannot close the fence and render as markdown
+                M += ["<details><summary>crosshair.err (last lines)</summary>", "", "```", *(l.replace("`", "'") for l in err), "```", "", "</details>", ""]
         if ch_timeouts:
-            M += [f"CrossHair stopped at its time budget on: {', '.join(f'`{f}`' for f in ch_timeouts[:10])}.", ""]
+            M += [f"CrossHair stopped at its time budget on: {', '.join(code(f) for f in ch_timeouts[:10])}.", ""]
         if cex:
             M += ["A counterexample is a concrete input on which the stated contract is false. "
                   "Either the contract or the code is wrong; the PR decides which.", "",
-                  table(["Where", "Counterexample"], [[f"`{d['file']}:{d['line']}`", d["msg"][:160]] for d in cex[:12]]), ""]
+                  table(["Where", "Counterexample"], [[code(f"{d['file']}:{d['line']}"), code(d["msg"][:160])] for d in cex[:12]]), ""]
         if unv:
             M += ["<details><summary>Not confirmed (budget or opaque call)</summary>", "",
-                  table(["Where", "Reason"], [[f"`{d['file']}:{d['line']}`", d["msg"][:140]] for d in unv[:15]]),
+                  table(["Where", "Reason"], [[code(f"{d['file']}:{d['line']}"), code(d["msg"][:140])] for d in unv[:15]]),
                   "", "</details>", ""]
         if not cex and contracted:
             M += ["> \"Confirmed over all paths\" means CrossHair exhausted the symbolic paths it could "
@@ -220,7 +240,7 @@ def main():
     if dbh is not None:
         M += ["### Semantic diff against base", ""]
         M += [table(["Function", "Verdict", "Detail"],
-                    [[f"`{d['file']}` `{d['function']}`", d["verdict"], d["detail"][:120].replace("\n", " ")]
+                    [[f"{code(d['file'])} {code(d['function'])}", d["verdict"], code(d["detail"][:120])]
                      for d in sorted(dbh, key=lambda d: d["verdict"] != "differs")[:15]]) or "_Nothing comparable._", ""]
 
     if mut is not None:

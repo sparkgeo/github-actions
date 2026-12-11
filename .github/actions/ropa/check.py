@@ -12,12 +12,16 @@ Runs in a virtualenv with PyYAML and jsonschema. Checks:
 2. Every inventory resource tagged data-class confidential or restricted
    appears in some activity's stores, as `stack:id` or as the bare `id`
    (a bare id covers that id in every stack; the check notes it when the id
-   is in more than one stack) (missing row).
+   is in more than one stack) (missing row). An inventory without a
+   `resources` list of objects, or a privado report without
+   `sinks.third_parties` (report.json) or `dataFlow.third_parties`
+   (privado.json), is an input error at every fail-on level.
 3. Every third-party sink in the privado report matches some activity's
    sinks (missing processor). A sink name matches the full sink id, its last
    segment, a destination host, a parent domain of it (`sendgrid.com`), or
-   the host's registrable label (`sendgrid` for api.sendgrid.com). Never a
-   substring: `api` or `com` match nothing.
+   the host's registrable label (`sendgrid` for api.sendgrid.com, `vendor`
+   for api.vendor.com.au). Never a substring, and never a public suffix:
+   `api`, `com`, `co.uk` or `com.au` match nothing.
 4. Stores or sinks named in ropa.yml that the inventory or report does not
    know (orphan); an owner that is a placeholder (TBD, n/a). Placeholder
    purpose, lawful_basis and retention are already schema errors.
@@ -31,8 +35,21 @@ import os
 import sys
 from urllib.parse import urlparse
 
+import tempfile
 import yaml
 from jsonschema import Draft202012Validator
+
+
+def _contained(path, *roots):
+    """Resolve path and refuse it unless it sits under one of roots (default: workspace, runner temp, system temp)."""
+    roots = roots or (os.environ.get("GITHUB_WORKSPACE") or os.getcwd(), os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), tempfile.gettempdir())
+    p = os.path.realpath(path)
+    for r in roots:
+        r = os.path.realpath(r)
+        if p == r or p.startswith(r + os.sep):
+            return p
+    raise SystemExit(f"::error::path {path!r} is outside the workspace and runner temp")
+
 
 MARKER = "<!-- ropa-check -->"
 PLACEHOLDERS = {"", "tbd", "todo", "?", "-", "n/a", "none"}
@@ -40,6 +57,10 @@ PLACEHOLDERS = {"", "tbd", "todo", "?", "-", "n/a", "none"}
 PLACEHOLDER_FIELDS = ("owner",)
 SENSITIVE = ("confidential", "restricted")
 API_SINK_PREFIX = "sinks.thirdparties.api."
+# shortcut: common public-suffix labels, not the full Public Suffix List; private suffixes (github.io) are not
+# known, so a bare name equal to one of those still matches. Upgrade to a PSL library if that matters.
+SUFFIX_LABELS = {"com", "net", "org", "edu", "gov", "mil", "int", "co", "ac", "or", "ne", "go", "gob", "nic", "ltd", "plc",
+                 "io", "info", "biz", "app", "dev"}
 
 
 class InputError(Exception):
@@ -85,18 +106,42 @@ def host(dest):
     return ((urlparse(dest).hostname or dest) if "://" in dest else dest.split("/")[0]).lower()
 
 
+def registrable_label(h):
+    """`vendor` for api.vendor.com and api.vendor.com.au; "" when h is itself a public suffix (com, co.uk)."""
+    labels = h.split(".")
+    if len(labels) >= 2 and labels[-2] in SUFFIX_LABELS and len(labels[-1]) == 2:
+        labels = labels[:-1]  # a two-part suffix: com.au, co.uk
+    return labels[-2] if len(labels) >= 2 else ""
+
+
 def sink_matches(name, sid, dests):
     n, s = name.lower(), sid.lower()
+    if n in SUFFIX_LABELS or len(n) <= 2 or ("." in n and not registrable_label(n)):
+        return n == s  # a public suffix (com, uk, co.uk) names no processor; only the full sink id counts
     api = s.startswith(API_SINK_PREFIX)
     if n == s or (not api and n == s.rsplit(".", 1)[-1]):
         return True
     hosts = {host(d) for d in dests} | ({s[len(API_SINK_PREFIX):]} if api else set())
     for h in hosts:
-        labels = h.split(".")
         # A dotted name matches the host or a parent domain; a bare name only the registrable label.
-        if h == n or ("." in n and h.endswith("." + n)) or (len(labels) >= 2 and labels[-2] == n):
+        if h == n or ("." in n and h.endswith("." + n)) or registrable_label(h) == n:
             return True
     return False
+
+
+def input_shape_error(data, what, path):
+    """Why a parsed inventory or privado report cannot be checked, or None."""
+    if what == "inventory":
+        res = data.get("resources")
+        if not (isinstance(res, list) and all(isinstance(r, dict) for r in res)):
+            return f"inventory {path} has no `resources` list of objects (docs/asset-inventory.schema.json)"
+        return None
+    sinks, flow = data.get("sinks"), data.get("dataFlow")
+    if isinstance(sinks, dict) and isinstance(sinks.get("third_parties"), dict) and all(isinstance(d, dict) for d in sinks["third_parties"].values()):
+        return None
+    if isinstance(flow, dict) and isinstance(flow.get("third_parties"), list) and all(isinstance(e, dict) for e in flow["third_parties"]):
+        return None
+    return f"privado report {path} has neither `sinks.third_parties` (report.json) nor `dataFlow.third_parties` (privado.json)"
 
 
 def load_ropa(path, schema, schema_errors):
@@ -104,7 +149,7 @@ def load_ropa(path, schema, schema_errors):
         schema_errors.append(f"{path} does not exist; copy docs/examples/ropa.yml and fill it in")
         return {}
     try:
-        with open(path, encoding="utf-8") as fh:
+        with open(_contained(path), encoding="utf-8") as fh:
             ropa = yaml.safe_load(fh) or {}
     except yaml.YAMLError as e:
         schema_errors.append(f"{path}: not valid YAML: {str(e).splitlines()[0]}")
@@ -198,10 +243,15 @@ def main():
 
     def load(path, what):  # a given path that fails is an error, reported with the rest
         try:
-            return load_json(path, what) if path else None
+            data = load_json(path, what) if path else None
         except InputError as exc:
             schema_errors.append(str(exc))
             return False
+        problem = input_shape_error(data, what, path) if data is not None and what != "schema" else None
+        if problem:
+            schema_errors.append(problem)
+            return False
+        return data
 
     schema = load(args.schema, "schema")
     inventory = load(args.inventory, "inventory")

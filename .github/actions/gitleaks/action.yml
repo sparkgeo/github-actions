@@ -9,7 +9,8 @@ description: |
   (base..head). Otherwise (e.g. push to the default branch) it scans the full
   git history, catching secrets that were committed and later removed from the
   tree. A .gitleaks.toml in the consuming repo (config-path) is honoured for
-  custom rules and allowlists.
+  custom rules and allowlists. On a pull request it and .gitleaksignore are
+  read from the base commit, so a PR cannot allowlist its own secret.
 
   NOTE: non-PR scans require full history — set fetch-depth: 0 on checkout.
 
@@ -22,7 +23,7 @@ inputs:
     description: "SHA-256 of gitleaks_<version>_linux_<arch>.tar.gz for a non-default version (the recorded value is used for the default). It is checked against the download for the calling job's runner architecture."
     default: ""
   config-path:
-    description: "Path to a .gitleaks.toml config in the consuming repo. Applied only if the file exists."
+    description: "Path to a .gitleaks.toml config in the consuming repo. Applied only if the file exists; on a pull request, the base commit's copy is used."
     default: ".gitleaks.toml"
   fail-on-finding:
     description: "Hard-fail the step on any secret finding. Set false to report without blocking."
@@ -73,7 +74,18 @@ runs:
       run: |
         set -euo pipefail
         ARGS=(--redact --verbose --no-banner)
+        if [ -n "${PR_BASE_SHA}" ] && [ -n "${PR_HEAD_SHA}" ]; then
+          # PR: config and .gitleaksignore come from the base commit, not the PR head.
+          POLICY="${RUNNER_TEMP}/gitleaks-base"
+          CONFIG_PATH="$(bash "${GITHUB_ACTION_PATH}/base-policy.sh" "${PR_BASE_SHA}" "${CONFIG_PATH}" "${POLICY}")"
+          ARGS+=(--gitleaks-ignore-path "${POLICY}")
+        fi
         CONFIG="$(bash "${GITHUB_ACTION_PATH}/config.sh" "${CONFIG_PATH}" "${EXTRA_CONFIG}" "${RUNNER_TEMP}/gitleaks-merged.toml")"
+        if [ -z "${CONFIG}" ] && [ -n "${POLICY:-}" ]; then
+          # Without --config gitleaks would load the head's ./.gitleaks.toml.
+          printf '[extend]\nuseDefault = true\n' > "${POLICY}/default.toml"
+          CONFIG="${POLICY}/default.toml"
+        fi
         if [ -n "${CONFIG}" ]; then
           echo "Using Gitleaks config: ${CONFIG}${EXTRA_CONFIG:+ (extra-config ${EXTRA_CONFIG})}"
           ARGS+=(--config "${CONFIG}")
@@ -86,7 +98,8 @@ runs:
         if [ -n "${PR_BASE_SHA}" ] && [ -n "${PR_HEAD_SHA}" ]; then
           # PR: scan only the commits the PR adds.
           echo "Scanning PR commit range ${PR_BASE_SHA}..${PR_HEAD_SHA}"
-          "${RUNNER_TEMP}/gitleaks" git . --log-opts="${PR_BASE_SHA}..${PR_HEAD_SHA}" "${ARGS[@]}"
+          # gitleaks also reads <source>/.gitleaksignore; the base-policy directory stands in for the PR's work tree.
+          GIT_DIR="$(git rev-parse --absolute-git-dir)" "${RUNNER_TEMP}/gitleaks" git "${POLICY}" --log-opts="${PR_BASE_SHA}..${PR_HEAD_SHA}" "${ARGS[@]}"
         else
           # Non-PR (e.g. push to default branch): scan the full git history so
           # secrets that were committed and later removed from the tree are

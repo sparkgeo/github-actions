@@ -26,6 +26,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 
 UNITS = {"s": 1, "m": 60, "h": 3600}
 CRASH_PREFIXES = ("crash-", "timeout-", "oom-", "leak-")
@@ -40,6 +41,17 @@ def seconds(text):
         # libFuzzer reads -max_total_time=0 as "no limit", so 0 is refused.
         raise SystemExit(f"duration must look like 30s, 10m or 1h and be above zero, got {text!r}")
     return int(m.group(1)) * UNITS[m.group(2) or "s"]
+
+
+def _contained(path, *roots):
+    """Resolve path and refuse it unless it sits under one of roots (default: workspace, runner temp, system temp)."""
+    roots = roots or (os.environ.get("GITHUB_WORKSPACE") or os.getcwd(), os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), tempfile.gettempdir())
+    p = os.path.realpath(path)
+    for r in roots:
+        r = os.path.realpath(r)
+        if p == r or p.startswith(r + os.sep):
+            return p
+    raise SystemExit(f"::error::path {path!r} is outside the workspace and runner temp")
 
 
 def sha256(path):
@@ -100,13 +112,19 @@ def fuzz_go(target, secs, crash_dir):
         else:
             # an f.Add seed (FuzzX/seed#0) has no file: record the failure so it still counts
             dst = os.path.join(crash_dir, "seed-" + re.sub(r"[^A-Za-z0-9_.-]+", "_", m.group(2)) + ".txt")
-            with open(dst, "w") as fh:
+            with open(_contained(dst, crash_dir), "w") as fh:
                 fh.write(f"{m.group(1)} f.Add seed {m.group(2)} fails\n\n{tail(out, 40)}\n")
             if dst not in crashes:
                 crashes.append(dst)
     for rel in sources:
         src = rel if os.path.isabs(rel) else os.path.join(pkg, rel)
         dst = os.path.join(crash_dir, os.path.basename(src))
+        try:
+            # the path comes from the target's own output: never copy a runner file into the artefact
+            src = _contained(src)
+        except SystemExit:
+            print(f"::warning title=fuzz::{rel!r} is outside the workspace and temp; not copied")
+            continue
         if os.path.exists(src) and dst not in crashes:
             shutil.copyfile(src, dst)
             crashes.append(dst)
@@ -143,7 +161,7 @@ def crash_dir_names(targets):
 
 def write_report(path, args, results):
     if path:
-        with open(path, "w") as fh:
+        with open(_contained(path), "w") as fh:
             json.dump({"runtime": args.runtime, "duration": args.duration, "results": results}, fh, indent=1)
             fh.write("\n")
 

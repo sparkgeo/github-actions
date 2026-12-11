@@ -1,6 +1,6 @@
 # Privacy impact assessment (template)
 
-SecOps plan Step 36 Standard, section 5 (issue #121). Copy to `docs/pia/<activity>.md` in the repository, fill in every section, link it from the PR body, and request the privacy owner's review; the privacy review gate checks for the link, the `privacy-review` label and the owner's approval. One PIA per processing activity (`ropa.yml` id), updated when the activity changes.
+SecOps plan Step 36 Standard, section 5 (issue #121). Copy to `docs/pia/<activity>.md` in the repository, fill in every section, link it (Markdown link) from the PR body, and request the privacy owner's review; the privacy review gate checks for the link, the `privacy-review` label and the owner's approval. One PIA per processing activity (`ropa.yml` id), updated when the activity changes.
 
 ```markdown
 # PIA: <activity id from ropa.yml>

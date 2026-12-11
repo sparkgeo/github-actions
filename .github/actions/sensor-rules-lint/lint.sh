@@ -46,25 +46,19 @@ case "${SENSOR}" in
     if [ "${ALLOW_ENFORCEMENT}" != "true" ]; then
       # Actions that kill, override a return value, signal the process or set
       # an argument value. The
-      # YAML is parsed (flow style, quotes, comments and anchors all count); a
-      # wide line match is the fallback when PyYAML is missing.
-      while IFS=: read -r file line action; do
-        echo "::error file=${file},line=${line},title=sensor-rules-lint (tetragon)::enforcement action ${action} is Advanced tier only; set allow-enforcement after a Step 40 emulation test"
-        rc=1
-      done < <(python3 -I - "${files[@]}" <<'PY'
-import re, sys
-ENFORCE = {"Sigkill", "Override", "NotifyEnforcer", "Signal", "Set"}
+      # YAML is parsed (flow style, quotes, comments, anchors and block
+      # scalars all count). Without PyYAML the check fails: a line match
+      # misses block scalars, so it cannot prove there is no enforcement.
+      set +e
+      hits="$(python3 -I - "${files[@]}" <<'PY'
+import sys
+ENFORCE = {"sigkill", "override", "notifyenforcer", "signal", "set"}
 try:
     import yaml
 except ImportError:
-    yaml = None
+    sys.exit("PyYAML is not importable by python3 -I")
 for path in sys.argv[1:]:
     text = open(path, encoding="utf-8").read()
-    if yaml is None:
-        for n, line in enumerate(text.splitlines(), 1):
-            for m in re.finditer(r"""['"]?action['"]?\s*:\s*['"]?(Sigkill|Override|NotifyEnforcer|Signal|Set)\b""", line):
-                print(f"{path}:{n}:{m.group(1)}")
-        continue
     seen = set()
     def walk(node):
         if id(node) in seen:
@@ -72,8 +66,9 @@ for path in sys.argv[1:]:
         seen.add(id(node))
         if isinstance(node, yaml.MappingNode):
             for k, v in node.value:
-                if isinstance(k, yaml.ScalarNode) and k.value == "action" and isinstance(v, yaml.ScalarNode) and v.value in ENFORCE:
-                    print(f"{path}:{k.start_mark.line + 1}:{v.value}")
+                # Block scalars keep a trailing newline; case is not trusted either.
+                if isinstance(k, yaml.ScalarNode) and k.value == "action" and isinstance(v, yaml.ScalarNode) and v.value.strip().lower() in ENFORCE:
+                    print(f"{path}:{k.start_mark.line + 1}:{v.value.strip()}")
                 walk(k)
                 walk(v)
         elif isinstance(node, yaml.SequenceNode):
@@ -86,7 +81,18 @@ for path in sys.argv[1:]:
     except yaml.YAMLError as e:
         print(f"{path}:1:unparseable YAML ({str(e).splitlines()[0]})")
 PY
-)
+)"
+      prc=$?
+      set -e
+      if [ "${prc}" -ne 0 ]; then
+        echo "::error title=sensor-rules-lint (tetragon)::could not check the policies for enforcement actions (python3 exit ${prc}; PyYAML is required); refusing to pass"
+        rc=1
+      fi
+      while IFS=: read -r file line action; do
+        [ -n "${file}" ] || continue
+        echo "::error file=${file},line=${line},title=sensor-rules-lint (tetragon)::enforcement action ${action} is Advanced tier only; set allow-enforcement after a Step 40 emulation test"
+        rc=1
+      done <<< "${hits}"
     fi
     exit "${rc}"
     ;;

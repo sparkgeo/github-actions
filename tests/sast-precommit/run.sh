@@ -76,5 +76,28 @@ else
   echo "FAIL annotation escaping"; cat -A "$log"; fails=$((fails+1))
 fi
 
+# On a PR, base-ignore.sh puts back the base commit's .semgrepignore files and
+# removes the ones the PR added, so a PR cannot ignore its own code.
+BI="$ROOT/.github/actions/semgrep/base-ignore.sh"
+R="$(mktemp -d)"
+g() { git -C "$R" -c user.name=t -c user.email=t@example.com "$@"; }
+g init -q
+mkdir -p "$R/sub" "$R/app"
+printf 'tests/\n' > "$R/.semgrepignore"
+g add -A; g commit -qm base; BASE_SHA="$(g rev-parse HEAD)"
+printf '*\n' > "$R/.semgrepignore"; printf '*\n' > "$R/app/.semgrepignore"; ln -s ../.semgrepignore "$R/sub/.semgrepignore"
+(cd "$R/app" && bash "$BI" "$BASE_SHA") > "$log" 2>&1; rc=$?
+if [ "$rc" = 0 ] && [ "$(cat "$R/.semgrepignore")" = "tests/" ] && [ ! -e "$R/app/.semgrepignore" ] && [ ! -L "$R/sub/.semgrepignore" ]; then
+  echo "ok   PR-head .semgrepignore reset to the base commit"
+else
+  echo "FAIL PR-head .semgrepignore reset (rc $rc)"; cat "$log"; fails=$((fails+1))
+fi
+if (cd "$R" && bash "$BI" "--upload-pack=x") > "$log" 2>&1; then
+  echo "FAIL base-ignore.sh accepted a non-SHA base"; fails=$((fails+1))
+else
+  echo "ok   base-ignore.sh refuses a non-SHA base"
+fi
+rm -rf "$R"
+
 echo "$fails failure(s)"
 exit "$fails"

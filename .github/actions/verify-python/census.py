@@ -13,7 +13,8 @@ output, paths relative to the working directory) only functions whose lines
 the diff touches count as changed; without it every public function in a
 changed file does. High risk comes from verify-map.json when present
 (risk == "high", keyed by --prefix + path), else from the HIGH_RISK_GLOBS
-fallback in verify-map's riskglobs.py. Calls into GEOS, PROJ, NumPy, GDAL,
+fallback in verify-map's riskglobs.py; a path on --high-risk-globs (or
+HIGH_RISK_GLOBS) is high either way, since the map can come from the PR. Calls into GEOS, PROJ, NumPy, GDAL,
 rasterio or fiona are reported as an "opaque boundary": CrossHair cannot see
 inside a C extension, so a "Not confirmed" on such a function is a boundary,
 not a failure. Each row carries the function's line span (first decorator to
@@ -22,10 +23,12 @@ last line) so summary.py can match CrossHair's per-contract lines. Stdlib only.
 
 import argparse
 import ast
+import codecs
 import json
 import os
 import re
 import sys
+import tempfile
 
 # -I leaves the script directory off sys.path; riskglobs.py is stdlib only
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "verify-map"))
@@ -86,13 +89,27 @@ def opaque_calls(alias, fn):
     return sorted(hits)
 
 
+def _contained(path, *roots):
+    """Resolve path and refuse it unless it sits under one of roots (default: workspace, runner temp, system temp)."""
+    roots = roots or (os.environ.get("GITHUB_WORKSPACE") or os.getcwd(), os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), tempfile.gettempdir())
+    p = os.path.realpath(path)
+    for r in roots:
+        r = os.path.realpath(r)
+        if p == r or p.startswith(r + os.sep):
+            return p
+    raise SystemExit(f"::error::path {path!r} is outside the workspace and runner temp")
+
+
 def touched_lines(diff_path):
     """file -> list of (start, end) new-side line ranges from `git diff -U0`."""
     out, cur = {}, None
-    with open(diff_path, encoding="utf-8", errors="ignore") as fh:
+    with open(_contained(diff_path), encoding="utf-8", errors="ignore") as fh:
         for l in fh:
             if l.startswith("+++ "):
-                cur = l[4:].strip()
+                cur = l[4:].rstrip("\n")
+                if cur.startswith('"') and cur.endswith('"'):
+                    # git C-quotes a name with non-ASCII, a quote or a backslash; unquoted, it matches the changed list
+                    cur = codecs.escape_decode(cur[1:-1].encode("utf-8"))[0].decode("utf-8", "surrogateescape")
                 cur = cur[2:] if cur.startswith("b/") else None if cur == "/dev/null" else cur
                 continue
             m = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", l)
@@ -112,14 +129,14 @@ def main():
     ap.add_argument("--high-risk-globs", default="")
     ap.add_argument("--output", required=True)
     args = ap.parse_args()
-    globs = (args.high_risk_globs or HIGH_RISK_GLOBS).split()
-    map_files = {}
+    floor = (args.high_risk_globs or HIGH_RISK_GLOBS).split()
+    globs, map_files = floor, {}
     if args.map and os.path.isfile(args.map):
-        with open(args.map, encoding="utf-8") as fh:
+        with open(_contained(args.map), encoding="utf-8") as fh:
             m = json.load(fh)
         map_files = m.get("files", {})
         if m.get("high_risk_globs"):
-            globs = list(m["high_risk_globs"])
+            globs = floor + list(m["high_risk_globs"])
     touched = touched_lines(args.diff) if args.diff and os.path.isfile(args.diff) else None
     rows = []
     with open(args.changed, encoding="utf-8") as fh:
@@ -135,6 +152,8 @@ def main():
         repo_path = args.prefix + f        # verify-map.json keys and globs are repository-relative
         entry = map_files.get(repo_path)
         hr = entry["risk"] == "high" if entry else any(glob_match(repo_path, g) for g in globs)
+        # the map is PR-writable before this step runs: it can raise risk, never lower the floor
+        hr = hr or any(glob_match(repo_path, g) for g in floor)
         alias = import_roots(tree)
         for n in ast.walk(tree):
             if not isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) or n.name.startswith("_"):

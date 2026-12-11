@@ -1,0 +1,73 @@
+# tags.rego: every taggable kind with no labels (missing), plus invalid and
+# malformed label values on Rollout and ReplicationController.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bare
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: bare
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: bare
+---
+apiVersion: apps/v1
+kind: ReplicaSet
+metadata:
+  name: bare
+---
+apiVersion: v1
+kind: ReplicationController
+metadata:
+  name: bare
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: bare
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: bare
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: bare
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: bare
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: bare
+---
+apiVersion: v1
+kind: ReplicationController
+metadata:
+  name: invalid
+  labels:
+    owner: team-geo
+    project: fixture-app
+    environment: production
+    data-class: internal
+    exposure: internal
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: malformed
+  labels:
+    owner: team-geo
+    project: 123
+    environment: dev
+    data-class: internal
+    exposure: false

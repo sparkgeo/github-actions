@@ -27,6 +27,10 @@ on:
         description: 'Fail when the PR introduces a new third-party data sink not in the baseline'
         default: false
         type: boolean
+      allow-missing-baseline:
+        description: 'Bootstrap: let fail-on-new-sinks pass on a PR with no baseline artefact'
+        default: false
+        type: boolean
       extra-args:
         description: 'Additional privado-core scan flags'
         default: ''
@@ -95,6 +99,13 @@ jobs:
           persist-credentials: false
           dissociate: true  # the composite checkout below shares the Blacksmith git mirror
 
+      - name: actions-ref is a commit SHA
+        shell: bash
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error title=actions-ref::actions-ref must be the 40-character commit SHA this workflow is pinned to, not a branch or tag"; exit 1; }
+
       # Load the composite action at the caller's actions-ref into a fixed path,
       # then invoke it locally. Immutable only when actions-ref is a commit SHA
       # (the Outcome step warns otherwise). Sparse, so this repo's fixtures do
@@ -111,7 +122,8 @@ jobs:
       # The baseline is a privado-baseline artefact from a run in this repo (not
       # a fork) on the default branch: the one built at the PR's base commit if
       # it exists, else the newest. A PR without one is reported in full, not
-      # diffed, with a warning. A failed lookup is the same as no baseline.
+      # diffed; with fail-on-new-sinks the gate then fails unless
+      # allow-missing-baseline is set. A failed lookup is the same as no baseline.
       - name: Fetch the default-branch baseline
         id: baseline
         if: github.event_name == 'pull_request'
@@ -137,7 +149,7 @@ jobs:
             echo "baseline: artefact ${ID}"
           else
             echo "path=" >> "${GITHUB_OUTPUT}"
-            echo "::warning title=pii-dataflow::no usable privado-baseline${SUFFIX} artefact from ${DEFAULT_BRANCH} (first run, expired after 90 days, or no actions: read); this PR is reported in full and the new-sink gate does not run"
+            echo "::warning title=pii-dataflow::no usable privado-baseline${SUFFIX} artefact from ${DEFAULT_BRANCH} (first run, expired after 90 days, or no actions: read); this PR is reported in full, and with fail-on-new-sinks the gate fails unless allow-missing-baseline is set"
           fi
 
       - id: scan
@@ -147,6 +159,7 @@ jobs:
           working-directory: ${{ inputs.working-directory }}
           baseline: ${{ steps.baseline.outputs.path }}
           fail-on-new-sinks: ${{ inputs.fail-on-new-sinks }}
+          allow-missing-baseline: ${{ inputs.allow-missing-baseline }}
           extra-args: ${{ inputs.extra-args }}
           comment-path: ${{ runner.temp }}/pii-dataflow-comment.md
 

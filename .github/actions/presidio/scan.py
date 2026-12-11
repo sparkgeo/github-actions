@@ -5,13 +5,18 @@ Usage: scan.py --root DIR --files-from LIST --include-globs G,G --entities E,E
                 --block-entities E,E --score-threshold 0.7 --model en_core_web_sm
                 [--allowlist .pii-allowlist.yml] [--recognizers policies/pii/recognizers.yml]
                 [--sarif out.sarif] [--output report.json] [--max-bytes 1000000]
+                [--ignore-allowlist-paths]
 
 Runs in the virtualenv that holds presidio-analyzer and the spaCy model. Reads
 each file from the list that matches an include glob, analyses it with the
 predefined recognizers plus the custom ones, drops matches covered by the
 allowlist (literals, regexes, paths), and reports entity type, file, line and
 column only: a matched value is never printed, logged or written to SARIF.
-Exit 1 when a finding's entity is in --block-entities.
+Exit 1 when a finding's entity is in --block-entities; exit 2 when a
+requested block entity has no recognizer (a recognizers file that drops one
+must not turn its gate off). --ignore-allowlist-paths scans files under the
+allowlist's paths too (the composite sets it for PR diffs: a path is no proof
+that a new file under it is synthetic).
 
 Allowlist (docs/data-classification.md section 5):
   version: 1
@@ -26,11 +31,24 @@ import json
 import os
 import re
 import sys
+import tempfile
 
 import yaml
 
 from presidio_analyzer import AnalyzerEngine, RecognizerRegistry
 from presidio_analyzer.nlp_engine import NlpEngineProvider
+
+
+def _contained(path, *roots):
+    """Resolve path and refuse it unless it sits under one of roots (default: workspace, runner temp, system temp)."""
+    roots = roots or (os.environ.get("GITHUB_WORKSPACE") or os.getcwd(), os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), tempfile.gettempdir())
+    p = os.path.realpath(path)
+    for r in roots:
+        r = os.path.realpath(r)
+        if p == r or p.startswith(r + os.sep):
+            return p
+    raise SystemExit(f"::error::path {path!r} is outside the workspace and runner temp")
+
 
 TEXT_EXT = (".md", ".txt", ".rst", ".csv", ".tsv", ".json", ".yaml", ".yml", ".ipynb", ".sql", ".toml", ".ini", ".cfg", ".env", ".xml", ".html", ".log")
 
@@ -72,7 +90,7 @@ def esc_prop(v):
 def load_allowlist(path):
     if not path or not os.path.exists(path):
         return [], [], []
-    with open(path, encoding="utf-8") as fh:
+    with open(_contained(path), encoding="utf-8") as fh:
         data = yaml.safe_load(fh) or {}
     lits = [str(e.get("value", e) if isinstance(e, dict) else e) for e in data.get("literals", []) or []]
     rxs = [re.compile(str(e.get("pattern", e) if isinstance(e, dict) else e)) for e in data.get("regexes", []) or []]
@@ -82,6 +100,7 @@ def load_allowlist(path):
 
 def read_text(full, max_bytes):
     """Returns (text, None), or (None, reason) for a file that cannot be scanned."""
+    full = _contained(full)  # a symlink must not pull a runner file into the scan
     if os.path.getsize(full) > max_bytes:
         return None, "too large"
     with open(full, "rb") as fh:
@@ -114,12 +133,15 @@ def main():
     ap.add_argument("--sarif", default="")
     ap.add_argument("--output", default="")
     ap.add_argument("--max-bytes", type=int, default=1_000_000)
+    ap.add_argument("--ignore-allowlist-paths", action="store_true")
     args = ap.parse_args()
 
     globs = [g.strip() for g in args.include_globs.split(",") if g.strip()]
     entities = [e.strip() for e in args.entities.split(",") if e.strip()]
     block = {e.strip() for e in args.block_entities.split(",") if e.strip()}
     lits, rxs, allow_paths = load_allowlist(os.path.join(args.root, args.allowlist))
+    if args.ignore_allowlist_paths:
+        allow_paths = []
 
     with open(args.files_from, encoding="utf-8") as fh:
         candidates = [ln.strip() for ln in fh if ln.strip()]
@@ -141,8 +163,12 @@ def main():
     supported = set(analyzer.get_supported_entities(language=args.language))
     wanted = [e for e in entities if e in supported]
     for e in entities:
-        if e not in supported:
+        if e not in supported and e in block:
+            print(f"::error title=pii::blocking entity {esc_data(e)} has no recognizer (model {args.model}, recognizers file); refusing to pass the gate without it")
+        elif e not in supported:
             print(f"::warning title=pii::entity {esc_data(e)} has no recognizer (model {args.model}); skipped")
+    if any(e not in supported and e in block for e in entities):
+        return 2
     if entities and not wanted:
         # presidio reads entities=[] as "every entity", which is not what was asked.
         print("::error title=pii::none of the requested entities has a recognizer; nothing to scan")

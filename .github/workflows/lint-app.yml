@@ -121,12 +121,13 @@ jobs:
           DEFAULT_BRANCH: ${{ inputs.default-branch }}
           FILTER_REGEX_EXCLUDE: ${{ inputs.filter-regex-exclude }}
           VALIDATE_ALL_CODEBASE: ${{ steps.settings.outputs.validate-all }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           # Same contract as the upstream Docker action: workspace mounted,
           # settings passed as environment. Only the listed variables cross
-          # into the container.
+          # into the container. No GITHUB_TOKEN: the repo's .mega-linter.yml
+          # can run PRE_COMMANDS/POST_COMMANDS, and both reporters that use it
+          # are off.
           #
           # An empty env var overrides the same key in the repo's
           # .mega-linter.yml, so only pass FILTER_REGEX_EXCLUDE when set.
@@ -144,7 +145,6 @@ jobs:
             --env SARIF_REPORTER=true \
             --env GITHUB_COMMENT_REPORTER=false \
             --env GITHUB_STATUS_REPORTER=false \
-            --env GITHUB_TOKEN \
             --env GITHUB_REPOSITORY --env GITHUB_SHA --env GITHUB_REF \
             --env GITHUB_RUN_ID --env GITHUB_EVENT_NAME --env CI=true \
             "${IMAGE}"

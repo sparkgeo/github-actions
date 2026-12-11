@@ -106,6 +106,13 @@ jobs:
           # Blacksmith git mirror and leave this history unreadable.
           dissociate: true
 
+      - name: actions-ref is a commit SHA
+        shell: bash
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error title=actions-ref::actions-ref must be the 40-character commit SHA this workflow is pinned to, not a branch or tag"; exit 1; }
+
       # Load the composite actions at the caller-pinned ref into a fixed path,
       # then invoke them locally. Immutable only when the caller pins
       # actions-ref to a SHA.
@@ -204,8 +211,12 @@ jobs:
       - name: Gate
         env:
           GATE: verify/verify-ts/gate.json
+          RESULT: ${{ needs.ts.result }}
+          BLOCKING: ${{ needs.ts.outputs.blocking }}
         run: |
           [ -f "${GATE}" ] || { echo "::error title=verify-ts::no gate.json; the verify job did not finish"; exit 1; }
           jq -r '.warn[] | "  warn: " + .' "${GATE}"
           jq -r '.fail[] | "  FAIL: " + .' "${GATE}"
           jq -e '.fail | length == 0' "${GATE}" > /dev/null
+          # gate.json comes from the job that ran the PR's code: its own result and output must agree.
+          { [ "${RESULT}" = "success" ] && [ "${BLOCKING}" = "0" ]; } || { echo "::error title=verify-ts::verify job did not succeed with zero blocking (result ${RESULT}, blocking '${BLOCKING}')"; exit 1; }

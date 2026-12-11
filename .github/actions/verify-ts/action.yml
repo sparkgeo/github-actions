@@ -15,6 +15,13 @@ description: |
   xstate + @xstate/graph, @stryker-mutator/core; a missing one is skipped
   with a warning, never installed on the fly.
 
+  The project's tools (and pnpm or Yarn hooks) are project code in the same
+  job, so each rung's results are sealed (SHA-256 in a step output, which a
+  later step cannot rewrite) as soon as the tool exits, project processes get
+  no GITHUB_ENV, GITHUB_PATH or GITHUB_OUTPUT, and the summary step blocks on
+  a result or verifier script that changed afterwards and ignores results a
+  rung that never ran left behind.
+
   Required permissions on the calling job: contents: read.
 inputs:
   working-directory:
@@ -89,6 +96,8 @@ runs:
         else echo "::error title=verify-ts::no pnpm-lock.yaml, yarn.lock or package-lock.json in $(pwd)"; exit 1
         fi
         { echo "version=${v:-22}"; echo "pm=${pm}"; echo "lockfile=${lock}"; } >> "${GITHUB_OUTPUT}"
+        # the verifier as checked out, before any project code runs
+        echo "verifier=$(cat "${GITHUB_ACTION_PATH}"/*.py "${GITHUB_ACTION_PATH}"/*.mjs "${GITHUB_ACTION_PATH}/../verify-map/riskglobs.py" | sha256sum | cut -c1-64)" >> "${GITHUB_OUTPUT}"
 
     - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
       with:
@@ -104,6 +113,7 @@ runs:
         COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
       run: |
         set -euo pipefail
+        unset GITHUB_OUTPUT GITHUB_ENV GITHUB_PATH GITHUB_STATE  # .pnpmfile.cjs and Yarn plugins run even with scripts disabled
         case "${PM}" in
           npm)  npm ci --ignore-scripts --no-audit --no-fund ;;
           pnpm) corepack enable pnpm; pnpm install --frozen-lockfile --ignore-scripts ;;
@@ -125,21 +135,34 @@ runs:
         ART="$(mkdir -p "${OUT}" && cd "${OUT}" && pwd)"
         # repository-relative prefix of the working directory, for verify-map.json keys
         echo "prefix=$(git rev-parse --show-prefix)" >> "${GITHUB_OUTPUT}"
+        # NUL records: git C-quotes a name with a quote, backslash or control
+        # character in line output, and a quoted name never matches its file. A
+        # name no line-based list can hold fails rather than drop out of scope.
+        lines() {
+          local f
+          while IFS= read -r -d '' f; do
+            case "${f}" in *[[:cntrl:]]*) echo "::error title=verify-ts::a changed path has a control character and cannot be checked: $(printf '%q' "${f}")" >&2; return 2 ;; esac
+            printf '%s\n' "${f}"
+          done
+        }
+        rm -f "${ART}/changed.z"
         if [ -n "${CHANGED}" ]; then
           cp "${CHANGED}" "${ART}/changed.txt"
         elif [ -n "${PR_BASE_SHA}" ] && [ -n "${PR_HEAD_SHA}" ]; then
           # three dots: changes since the merge base, so files changed only on
           # the base branch are not charged to this PR (as verify-map does)
-          if ! git diff --name-only --diff-filter=ACMR --relative "${PR_BASE_SHA}...${PR_HEAD_SHA}" > "${ART}/changed.txt"; then
+          if ! git diff -z --name-only --diff-filter=ACMR --relative "${PR_BASE_SHA}...${PR_HEAD_SHA}" > "${ART}/changed.z"; then
             echo "::error title=verify-ts::cannot diff ${PR_BASE_SHA}...${PR_HEAD_SHA}: check out with fetch-depth: 0, or pass changed-list"
             exit 2
           fi
         else
-          git ls-files > "${ART}/changed.txt"
+          git ls-files -z > "${ART}/changed.z"
         fi
+        [ -f "${ART}/changed.z" ] && { lines < "${ART}/changed.z" > "${ART}/changed.txt"; rm -f "${ART}/changed.z"; }
         grep -E '\.(ts|tsx|js|jsx|mjs)$' "${ART}/changed.txt" | grep -vE '(^|/)node_modules/|\.d\.ts$' > "${ART}/changed-ts.txt" || true
         echo "  $(wc -l < "${ART}/changed-ts.txt") changed ts/js file(s)"
         { echo "art=${ART}"; echo "count=$(wc -l < "${ART}/changed-ts.txt")"; } >> "${GITHUB_OUTPUT}"
+        echo "seal=$( (cd "${ART}" && sha256sum -- changed-ts.txt) | sha256sum | cut -c1-64)" >> "${GITHUB_OUTPUT}"
 
     - id: tsc
       shell: bash
@@ -149,8 +172,10 @@ runs:
         MAP: ${{ inputs.map-json }}
         GLOBS: ${{ inputs.high-risk-globs }}
         PREFIX: ${{ steps.scope.outputs.prefix }}
+        SEAL_SCOPE: ${{ steps.scope.outputs.seal }}
       run: |
         set -euo pipefail
+        OUT="${GITHUB_OUTPUT}"; unset GITHUB_OUTPUT GITHUB_ENV GITHUB_PATH GITHUB_STATE  # tsc comes from the project's node_modules
         export PATH="${PWD}/node_modules/.bin:${PATH}"
         tsc_rc=0
         if [ ! -s "${ART}/changed-ts.txt" ]; then
@@ -160,7 +185,9 @@ runs:
         else
           echo "no tsconfig.json or typescript" > "${ART}/tsc.txt"; tsc_rc=-1
         fi
-        python3 -I "${GITHUB_ACTION_PATH}/ts.py" --art "${ART}" --tsc-rc "${tsc_rc}" --map "${MAP}" --high-risk-globs "${GLOBS}" --prefix "${PREFIX}"
+        [ "$( (cd "${ART}" && sha256sum -- changed-ts.txt) | sha256sum | cut -c1-64)" = "${SEAL_SCOPE}" ] || { echo "::error title=verify-ts::changed-ts.txt changed after it was written; project code wrote the output directory"; exit 1; }
+        python3 -I -S "${GITHUB_ACTION_PATH}/ts.py" --art "${ART}" --tsc-rc "${tsc_rc}" --map "${MAP}" --high-risk-globs "${GLOBS}" --prefix "${PREFIX}"
+        echo "seal=$( (cd "${ART}" && sha256sum -- ts.json) | sha256sum | cut -c1-64)" >> "${OUT}"
 
     - id: eslint
       if: steps.scope.outputs.count != '0'
@@ -168,16 +195,19 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       env:
         ART: ${{ steps.scope.outputs.art }}
+        SEAL_SCOPE: ${{ steps.scope.outputs.seal }}
       run: |
         set -euo pipefail
+        OUT="${GITHUB_OUTPUT}"; unset GITHUB_OUTPUT GITHUB_ENV GITHUB_PATH GITHUB_STATE  # eslint.config.* is project code
         export PATH="${PWD}/node_modules/.bin:${PATH}"
+        [ "$( (cd "${ART}" && sha256sum -- changed-ts.txt) | sha256sum | cut -c1-64)" = "${SEAL_SCOPE}" ] || { echo "::error title=verify-ts::changed-ts.txt changed after it was written; project code wrote the output directory"; exit 1; }
         rc=-1
         if ! command -v eslint >/dev/null; then
           echo "::warning title=verify-ts::eslint is not installed in the project; lint skipped"
         else
           ARGS=()
           if ! ls eslint.config.* >/dev/null 2>&1; then
-            [ -d node_modules/typescript-eslint ] || { echo "::warning title=verify-ts::no eslint.config.* and no typescript-eslint; lint skipped"; echo "rc=-1" >> "${GITHUB_OUTPUT}"; exit 0; }
+            [ -d node_modules/typescript-eslint ] || { echo "::warning title=verify-ts::no eslint.config.* and no typescript-eslint; lint skipped"; echo "rc=-1" >> "${OUT}"; exit 0; }
             mkdir -p .verify-ts && cp "${GITHUB_ACTION_PATH}/eslint.verify.config.mjs" .verify-ts/eslint.config.mjs
             ARGS=(--config .verify-ts/eslint.config.mjs)
           fi
@@ -185,10 +215,12 @@ runs:
           # into 123): 0 clean, 1 lint errors, 2 config or parser crash
           mapfile -t FILES < "${ART}/changed-ts.txt"
           rc=0
-          eslint "${ARGS[@]}" --no-warn-ignored --format json --output-file "${ART}/eslint.json" "${FILES[@]}" 2> "${ART}/eslint.err" || rc=$?
+          rm -f "${ART}/eslint.json"
+          eslint "${ARGS[@]}" --no-warn-ignored --format json --output-file "${ART}/eslint.json" "${FILES[@]}" 2> "${ART}/eslint.err" < /dev/null || rc=$?
           [ "${rc}" -le 1 ] || { echo "::error title=verify-ts::eslint crashed (rc ${rc})"; head -20 "${ART}/eslint.err"; }
+          echo "seal=$( (cd "${ART}" && sha256sum -- eslint.json) | sha256sum | cut -c1-64)" >> "${OUT}"
         fi
-        echo "rc=${rc}" >> "${GITHUB_OUTPUT}"
+        echo "rc=${rc}" >> "${OUT}"
 
     - id: entrypoints
       if: steps.scope.outputs.count != '0'
@@ -196,12 +228,19 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       env:
         ART: ${{ steps.scope.outputs.art }}
+        SEAL_TSC: ${{ steps.tsc.outputs.seal }}
+        VERIFIER: ${{ steps.detect.outputs.verifier }}
       run: |
         set -euo pipefail
+        OUT="${GITHUB_OUTPUT}"; unset GITHUB_OUTPUT GITHUB_ENV GITHUB_PATH GITHUB_STATE  # loads the project's typescript
+        [ "$( (cd "${ART}" && sha256sum -- ts.json) | sha256sum | cut -c1-64)" = "${SEAL_TSC}" ] || { echo "::error title=verify-ts::ts.json changed after it was written; project code wrote the output directory"; exit 1; }
+        [ "$(cat "${GITHUB_ACTION_PATH}"/*.py "${GITHUB_ACTION_PATH}"/*.mjs "${GITHUB_ACTION_PATH}/../verify-map/riskglobs.py" | sha256sum | cut -c1-64)" = "${VERIFIER}" ] \
+          || { echo "::error title=verify-ts::the verifier scripts changed during the run"; exit 1; }
         jq -r '.mapped[]' "${ART}/ts.json" | grep -E '\.tsx?$' > "${ART}/entry-files.txt" || true
         [ -s "${ART}/entry-files.txt" ] || { echo "  no mapped ts files"; exit 0; }
         [ -d node_modules/typescript ] || { echo "::warning title=verify-ts::typescript is not installed in the project; entry-point check skipped"; exit 0; }
-        node "${GITHUB_ACTION_PATH}/entrypoints.mjs" . "${ART}/entry-files.txt" "${ART}/entrypoints.json"
+        node "${GITHUB_ACTION_PATH}/entrypoints.mjs" . "${ART}/entry-files.txt" "${ART}/entrypoints.json" < /dev/null
+        echo "seal=$( (cd "${ART}" && sha256sum -- entrypoints.json) | sha256sum | cut -c1-64)" >> "${OUT}"
 
     # Model-based tests: every simple path of every exported XState machine in
     # a changed (mapped, when verify.yml exists) file, executed on an actor.
@@ -212,8 +251,11 @@ runs:
       env:
         ART: ${{ steps.scope.outputs.art }}
         LIMIT: ${{ inputs.xstate-state-limit }}
+        SEAL_TSC: ${{ steps.tsc.outputs.seal }}
       run: |
         set -euo pipefail
+        OUT="${GITHUB_OUTPUT}"; unset GITHUB_OUTPUT GITHUB_ENV GITHUB_PATH GITHUB_STATE  # vitest runs project code
+        [ "$( (cd "${ART}" && sha256sum -- ts.json) | sha256sum | cut -c1-64)" = "${SEAL_TSC}" ] || { echo "::error title=verify-ts::ts.json changed after it was written; project code wrote the output directory"; exit 1; }
         MACHINES="$(jq -r '.mapped[]' "${ART}/ts.json" | while IFS= read -r f; do grep -lE '\.createMachine\(|createMachine\(' "${f}" 2>/dev/null || true; done)"
         [ -n "${MACHINES}" ] || { echo "  no XState machines in mapped changed files"; exit 0; }
         for d in xstate @xstate/graph vitest; do
@@ -226,9 +268,11 @@ runs:
         VERIFY_TS_MACHINES="$(printf '%s\n' "${MACHINES}" | jq -R --arg pwd "${PWD}" '$pwd + "/" + .' | jq -sc .)"
         export VERIFY_TS_XSTATE_OUT="${ART}/xstate.json" VERIFY_TS_XSTATE_LIMIT="${LIMIT}"
         # Bounded so a machine that never settles cannot eat the job's 30 minutes.
-        timeout 600 node_modules/.bin/vitest run --config .verify-ts/vitest.config.mjs > "${ART}/xstate.txt" 2>&1 || true
+        rm -f "${ART}/xstate.json"
+        timeout 600 node_modules/.bin/vitest run --config .verify-ts/vitest.config.mjs > "${ART}/xstate.txt" 2>&1 < /dev/null || true
         tail -6 "${ART}/xstate.txt"
         [ -s "${ART}/xstate.json" ] || { echo "::error title=verify-ts::XState path runner produced no results"; tail -40 "${ART}/xstate.txt"; exit 1; }
+        echo "seal=$( (cd "${ART}" && sha256sum -- xstate.json) | sha256sum | cut -c1-64)" >> "${OUT}"
 
     - id: stryker
       if: inputs.tier == 'standard' && steps.scope.outputs.count != '0'
@@ -236,18 +280,23 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       env:
         ART: ${{ steps.scope.outputs.art }}
+        SEAL_TSC: ${{ steps.tsc.outputs.seal }}
       run: |
         set -euo pipefail
+        OUT="${GITHUB_OUTPUT}"; unset GITHUB_OUTPUT GITHUB_ENV GITHUB_PATH GITHUB_STATE  # Stryker runs the project's tests
+        [ "$( (cd "${ART}" && sha256sum -- ts.json) | sha256sum | cut -c1-64)" = "${SEAL_TSC}" ] || { echo "::error title=verify-ts::ts.json changed after it was written; project code wrote the output directory"; exit 1; }
         MUTATE="$(jq -r '.mapped | map(select(test("\\.(ts|tsx|js|mjs)$"))) | join(",")' "${ART}/ts.json")"
         [ -n "${MUTATE}" ] || { echo "  no mapped source files to mutate"; exit 0; }
         [ -d node_modules/@stryker-mutator/core ] || { echo "::warning title=verify-ts::@stryker-mutator/core is not installed in the project; mutation skipped"; exit 0; }
-        mkdir -p "${ART}/reports"
+        mkdir -p "${ART}/reports"; rm -f "${ART}/reports/mutation.json"
         # Stryker writes reports/mutation/mutation.{json,html} in the project
         timeout 900 node_modules/.bin/stryker run --mutate "${MUTATE}" --reporters json,html,clear-text \
-          > "${ART}/stryker.txt" 2>&1 || true
+          > "${ART}/stryker.txt" 2>&1 < /dev/null || true
         grep -E '^(All files|File) ' "${ART}/stryker.txt" || true
         cp reports/mutation/mutation.json reports/mutation/mutation.html "${ART}/reports/" 2>/dev/null \
           || { echo "::warning title=verify-ts::Stryker wrote no report"; tail -30 "${ART}/stryker.txt"; }
+        [ -e "${ART}/reports/mutation.json" ] && echo "seal=$( (cd "${ART}" && sha256sum -- reports/mutation.json) | sha256sum | cut -c1-64)" >> "${OUT}"
+        exit 0
 
     - id: summary
       shell: bash
@@ -259,12 +308,40 @@ runs:
         THRESHOLD: ${{ inputs.mutation-threshold }}
         ESLINT_RC: ${{ steps.eslint.outputs.rc || '-1' }}
         GATE: ${{ inputs.gate }}
+        VERIFIER: ${{ steps.detect.outputs.verifier }}
+        SEAL_TSC: ${{ steps.tsc.outputs.seal }}
+        SEAL_ESLINT: ${{ steps.eslint.outputs.seal }}
+        SEAL_ENTRYPOINTS: ${{ steps.entrypoints.outputs.seal }}
+        SEAL_XSTATE: ${{ steps.xstate.outputs.seal }}
+        SEAL_STRYKER: ${{ steps.stryker.outputs.seal }}
       run: |
         set -euo pipefail
+        # Each rung's file as its step sealed it; a rung that never ran leaves
+        # nothing to read, whatever project code wrote in its place.
+        bad=()
+        rung() {  # <seal> <file>
+          if [ -z "$1" ]; then rm -f -- "${ART}/$2"
+          elif [ "$( (cd "${ART}" && sha256sum -- "$2" 2>/dev/null) | sha256sum | cut -c1-64)" != "$1" ]; then bad+=("$2"); fi
+        }
+        rung "${SEAL_TSC}" ts.json
+        rung "${SEAL_ESLINT}" eslint.json
+        rung "${SEAL_ENTRYPOINTS}" entrypoints.json
+        rung "${SEAL_XSTATE}" xstate.json
+        rung "${SEAL_STRYKER}" reports/mutation.json
+        [ "$(cat "${GITHUB_ACTION_PATH}"/*.py "${GITHUB_ACTION_PATH}"/*.mjs "${GITHUB_ACTION_PATH}/../verify-map/riskglobs.py" | sha256sum | cut -c1-64)" = "${VERIFIER}" ] || bad+=("the verifier scripts")
         ARGS=(--art "${ART}" --tier "${TIER}" --mutation-threshold "${THRESHOLD}" --eslint-rc "${ESLINT_RC}")
         [ "${STRICT}" = "true" ] && ARGS+=(--strict)
         [ "${GATE}" = "true" ] && ARGS+=(--gate)
         rc=0
-        python3 -I "${GITHUB_ACTION_PATH}/summary.py" "${ARGS[@]}" || rc=$?
+        if [ "${#bad[@]}" -eq 0 ]; then
+          python3 -I -S "${GITHUB_ACTION_PATH}/summary.py" "${ARGS[@]}" || rc=$?
+        else
+          msg="results changed after their rung ran (project code wrote them): ${bad[*]}"
+          echo "::error title=verify-ts::${msg}"
+          jq -n --arg t "${TIER}" --arg m "${msg}" '{tier: $t, fail: [$m], warn: []}' > "${ART}/gate.json"
+          printf '%s\n' "<!-- verify-ts -->" "## Verification brief (TypeScript)" "" "**blocks:** the results cannot be trusted: ${msg}" > "${ART}/verify-brief.md"
+          echo "blocking=1" >> "${GITHUB_OUTPUT}"
+          [ "${GATE}" = "true" ] && rc=1
+        fi
         cat "${ART}/verify-brief.md" >> "${GITHUB_STEP_SUMMARY}"
         exit "${rc}"

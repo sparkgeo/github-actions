@@ -20,6 +20,7 @@ DL3007 accept a digest-less tag, so this check is separate.
 import os
 import re
 import sys
+import tempfile
 
 DIGEST = re.compile(r"@sha256:[0-9a-f]{64}(?![0-9a-f])")
 VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-+])([^}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)")
@@ -105,9 +106,20 @@ def expand(image, args):
     return VAR.sub(sub, image), unresolved
 
 
+def _contained(path, *roots):
+    """Resolve path and refuse it unless it sits under one of roots (default: workspace, runner temp, system temp)."""
+    roots = roots or (os.environ.get("GITHUB_WORKSPACE") or os.getcwd(), os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), tempfile.gettempdir())
+    p = os.path.realpath(path)
+    for r in roots:
+        r = os.path.realpath(r)
+        if p == r or p.startswith(r + os.sep):
+            return p
+    raise SystemExit(f"::error::path {path!r} is outside the workspace and runner temp")
+
+
 def check(path):
     try:
-        lines = open(path, encoding="utf-8", errors="replace").read().splitlines(True)
+        lines = open(_contained(path), encoding="utf-8", errors="replace").read().splitlines(True)
     except OSError as e:
         print(f"::error title=digest-pin::{esc(path)}: {esc(e.strerror or e)}")
         return 1

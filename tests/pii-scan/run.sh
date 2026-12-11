@@ -38,7 +38,7 @@ run() {  # <name> <root> <files list> [args]; sets rc
   set -e
   # No matched value may reach the log, summary, SARIF or report: read each
   # finding's value back from the file and look for it in every output.
-  "${PRESIDIO_PYTHON}" -I - "$2" "${TMP}/$1.json" "${TMP}/$1.log" "${TMP}/$1.summary" "${TMP}/$1.sarif" "$(dirname "${SCAN}")" <<'PY' || fail "$1: a matched value leaked"
+  GITHUB_WORKSPACE="$2" "${PRESIDIO_PYTHON}" -I - "$2" "${TMP}/$1.json" "${TMP}/$1.log" "${TMP}/$1.summary" "${TMP}/$1.sarif" "$(dirname "${SCAN}")" <<'PY' || fail "$1: a matched value leaked"
 import json, os, sys
 sys.path.insert(0, sys.argv.pop())
 from scan import read_text  # decode each file the way the scan did
@@ -145,5 +145,58 @@ echo "== unknown entity warns and is skipped; empty file list passes"
 run none "${FIX}" "${TMP}/none.txt" --entities CREDIT_CARD,NOT_AN_ENTITY
 [ "${rc}" -eq 0 ] || fail "empty rc ${rc}"
 grep -q '^::warning title=pii::entity NOT_AN_ENTITY has no recognizer' "${TMP}/none.log" || fail "unknown entity warning"
+
+echo "== --ignore-allowlist-paths (PR diffs): files under an allowlisted path are scanned"
+run nopaths "${FIX}" "${HERE}/fixtures/files.txt" --ignore-allowlist-paths
+[ "$(jq -r '.allowlisted | length' "${TMP}/nopaths.json")" = "0" ] || fail "allowlisted with --ignore-allowlist-paths: $(jq -c .allowlisted "${TMP}/nopaths.json")"
+jq -e '.files | index("vendor/NOTICE.txt")' "${TMP}/nopaths.json" > /dev/null || fail "vendor/NOTICE.txt not scanned: $(jq -c .files "${TMP}/nopaths.json")"
+
+echo "== a recognizers file without a blocking entity's recognizer fails, it does not turn that gate off"
+"${PRESIDIO_PYTHON}" -I - "${RECOGNIZERS}" "${TMP}/no-sin.yml" <<'PY'
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))
+d["recognizers"] = [r for r in d["recognizers"] if r["supported_entity"] != "CA_SIN"]
+yaml.safe_dump(d, open(sys.argv[2], "w"))
+PY
+set +e; (cd "${FIX}" && "${PRESIDIO_PYTHON}" -I "${SCAN}" --root . --files-from "${HERE}/fixtures/files.txt" --recognizers "${TMP}/no-sin.yml" \
+  --entities CREDIT_CARD,CA_SIN --block-entities CREDIT_CARD,CA_SIN > "${TMP}/nosin.log" 2>&1); rc=$?; set -e
+{ [ "${rc}" -eq 2 ] && grep -q '^::error title=pii::blocking entity CA_SIN has no recognizer' "${TMP}/nosin.log"; } || fail "dropped CA_SIN recognizer rc ${rc}: $(tail -3 "${TMP}/nosin.log")"
+
+echo "== composite on a PR: the head's files are scanned with the base's allowlist, whatever is checked out"
+# The composite's files step, run as written, against a throwaway repository.
+"${PRESIDIO_PYTHON}" -I - "${ROOT}/.github/actions/presidio/action.yml" "${TMP}/files-step.sh" <<'PY'
+import sys, yaml
+step = next(s for s in yaml.safe_load(open(sys.argv[1]))["runs"]["steps"] if s.get("id") == "files")
+open(sys.argv[2], "w").write(step["run"])
+PY
+G="${TMP}/pr-repo"
+mkdir -p "${G}/fixtures"
+git -C "${G}" init -q -b main
+printf 'version: 1\npaths:\n  - glob: fixtures/**\n    reason: synthetic\n' > "${G}/.pii-allowlist.yml"
+printf '# Readme\n' > "${G}/README.md"
+git -C "${G}" add -A && git -C "${G}" -c user.name=t -c user.email=t@t commit -qm base
+BASE="$(git -C "${G}" rev-parse HEAD)"
+CARD="$(sed -n 's/^1,\([0-9]*\),.*/\1/p' "${TMP}/gen/data/generated.csv")"
+[ -n "${CARD}" ] || fail "no generated card to plant"
+printf 'Card on file: %s\n' "${CARD}" >> "${G}/README.md"
+printf 'id,card\n1,%s\n' "${CARD}" > "${G}/fixtures/new.csv"
+printf 'literals:\n  - value: "%s"\n    reason: the PR allowlists its own value\n' "${CARD}" >> "${G}/.pii-allowlist.yml"
+git -C "${G}" add -A && git -C "${G}" -c user.name=t -c user.email=t@t commit -qm head
+HEAD_SHA="$(git -C "${G}" rev-parse HEAD)"
+for mode in target head; do
+  # pull_request_target checks out the base; pull_request a commit with the PR's changes.
+  if [ "${mode}" = "target" ]; then git -C "${G}" checkout -q "${BASE}"; else git -C "${G}" checkout -q "${HEAD_SHA}"; fi
+  mkdir -p "${TMP}/rt-${mode}"; : > "${TMP}/rt-${mode}/out"
+  (cd "${G}" && SCOPE=changed FILES_LIST='' PR_BASE_SHA="${BASE}" PR_HEAD_SHA="${HEAD_SHA}" ALLOWLIST=.pii-allowlist.yml RECOGNIZERS='' \
+    RUNNER_TEMP="${TMP}/rt-${mode}" GITHUB_WORKSPACE="${G}" GITHUB_OUTPUT="${TMP}/rt-${mode}/out" bash "${TMP}/files-step.sh") > "${TMP}/files-${mode}.log" 2>&1 \
+    || fail "files step (${mode}): $(cat "${TMP}/files-${mode}.log")"
+  o() { sed -n "s/^$1=//p" "${TMP}/rt-${mode}/out"; }
+  [ "$(o ignore-paths)" = "true" ] || fail "ignore-paths output (${mode})"
+  grep -q 'this PR changes the PII allowlist' "${TMP}/files-${mode}.log" || fail "allowlist change warning (${mode})"
+  run "pr-${mode}" "$(o root)" "$(o list)" --allowlist "$(o allowlist)" --ignore-allowlist-paths --entities CREDIT_CARD --block-entities CREDIT_CARD
+  [ "${rc}" -eq 1 ] || fail "PR (${mode}) must fail: $(cat "${TMP}/pr-${mode}.log")"
+  [ "$(jq -c '[.findings[] | .file] | sort' "${TMP}/pr-${mode}.json")" = '[".pii-allowlist.yml","README.md","fixtures/new.csv"]' ] \
+    || fail "PR (${mode}) findings: $(jq -c '[.findings[] | [.entity, .file]]' "${TMP}/pr-${mode}.json")"
+done
 
 echo "all pii-scan checks passed"

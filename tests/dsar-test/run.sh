@@ -67,6 +67,23 @@ run bad "${TMP}/erase-bad.sh" "${EX}/export.sh"
 grep -q '^- FAIL: ingest-user-locations: audit_log.subject_id still references the subject in 1 row(s)' "${TMP}/bad/dsar-log.md" || fail "audit failure: $(grep FAIL "${TMP}/bad/dsar-log.md")"
 grep -q '^- FAIL: audit_log: 1 row(s) still hold the subject.s email' "${TMP}/bad/dsar-log.md" || fail "column search failure"
 
+echo "== erase that keeps the trail in an anonymised audit row: the trail assertions fail"
+cat > "${TMP}/erase-trail.sh" <<EOT
+#!/usr/bin/env bash
+set -euo pipefail
+psql "\${DATABASE_URL}" -v ON_ERROR_STOP=1 -q -v id="\$1" <<'SQL'
+UPDATE audit_log SET detail = detail || jsonb_build_object('trail', (SELECT jsonb_agg(jsonb_build_array(ST_X(geom), ST_Y(geom), at)) FROM location_events WHERE user_id = :'id')) WHERE subject_id = :'id';
+SQL
+"${EX}/erase.sh" "\$1"
+EOT
+chmod +x "${TMP}/erase-trail.sh"
+run trail "${TMP}/erase-trail.sh" "${EX}/export.sh"
+[ "${rc}" -eq 1 ] || fail "an erase that keeps the trail must fail"
+for what in "trail point 1" "trail point 4" "trail time 1"; do
+  grep -q "^- FAIL: audit_log: 1 row(s) still hold the subject's ${what}\$" "${TMP}/trail/dsar-log.md" || fail "${what}: $(grep FAIL "${TMP}/trail/dsar-log.md")"
+done
+grep -q "^- PASS: location_events: no column still holds the subject's trail point 1\$" "${TMP}/ok/dsar-log.md" || fail "trail assertion on the happy path"
+
 echo "== export that dumps every user: the bystander assertions fail"
 # shellcheck disable=SC2016  # the $vars belong to the generated script, not this one
 printf '#!/usr/bin/env bash\nset -euo pipefail\nmkdir -p "$DSAR_OUT"\npsql "$DATABASE_URL" -At -c "select json_agg(u) from users u" > "$DSAR_OUT/users.json"\n' > "${TMP}/export-leaky.sh"; chmod +x "${TMP}/export-leaky.sh"

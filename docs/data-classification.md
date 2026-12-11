@@ -66,6 +66,7 @@ Every repository that runs the scanners carries `.pii-allowlist.yml` at its root
 - `literals`: exact strings (`jane.doe@example.com`, `555-0100`); `regexes`: RE2 patterns for families (`^555-01\d{2}$`, RFC 5737 ranges); `paths`: globs of files that are entirely synthetic (`tests/fixtures/**`). Each entry has a `reason`.
 - Only placeholders from a reserved range belong here: `example.com`, `example.org`, `555-01xx` numbers, RFC 5737 (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`) and RFC 3849 (`2001:db8::/32`) addresses, the card brands' published test numbers, names from the [Faker](https://faker.readthedocs.io/) default locale. A real value is never allowlisted; it is removed and the history rewritten (secrets process, #4).
 - An entry that silences a structured recognizer (`CREDIT_CARD`, `US_SSN`, `CA_SIN`, `IBAN_CODE`) names the test-number source in its `reason`.
+- On pull requests, `paths` globs do not exempt files the PR adds or changes: a path is no proof that a new file under it is synthetic. The scan reads `.pii-allowlist.yml` and the recognizers file from the base branch, so a change to either applies after it merges.
 - **Review rule**: a change to `.pii-allowlist.yml` needs a second reviewer who did not write it, and the reviewer checks the reason, not the diff. Enforce it with a `CODEOWNERS` line for the file pointing at the security owner, and a ruleset that requires code-owner review.
 
 ## 6. Adopting this policy

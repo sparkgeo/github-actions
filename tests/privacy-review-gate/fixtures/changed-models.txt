@@ -1,2 +1,3 @@
 src/models/user.py
 README.md
+docs/pia/user-locations.md

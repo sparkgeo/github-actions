@@ -103,15 +103,17 @@ check "no IaC: passes" test "$rc" -eq 0
 check "no IaC: warns" grep -q '^::warning title=checkov::no files of the selected frameworks' "$T/log"
 check "no IaC: failed-count 0" test "$(out failed-count)" = 0
 
-# Files checkov cannot parse are not scanned: block unless report-only.
+# Files checkov cannot parse are not scanned: block at every threshold.
 jq '.results.failed_checks = [] | .summary.failed = 0 | .summary.parsing_errors = 2' "$FX/results-insecure.json" > "$T/parse.json"
 run "$T/parse.json" high
 check "parse errors block at high" test "$rc" -eq 1
 check "parse errors annotated" grep -q '^::error title=checkov::checkov could not parse 2 file' "$T/log"
 check "parsing-errors output" test "$(out parsing-errors)" = 2
 run "$T/parse.json" none
-check "parse errors pass at none" test "$rc" -eq 0
-check "parse errors warn at none" grep -q '^::warning title=checkov::checkov could not parse 2 file' "$T/log"
+check "parse errors block at none" test "$rc" -eq 1
+check "parse errors annotated at none" grep -q '^::error title=checkov::checkov could not parse 2 file' "$T/log"
+run "$T/parse.json" critical
+check "parse errors block at critical" test "$rc" -eq 1
 
 # Valid JSON without usable counts fails closed, even at none.
 printf '%s\n' '{}' > "$T/c1.json"; printf '%s\n' '[]' > "$T/c2.json"

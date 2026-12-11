@@ -30,6 +30,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 
 ERR = re.compile(r"^(?P<file>[^(\n]+)\((?P<line>\d+),(?P<col>\d+)\): Error: (?P<msg>.*)$")
 FIN = re.compile(r"finished with (?P<v>\d+) verified, (?P<e>\d+) errors?(?:, (?P<t>\d+) time outs?)?")
@@ -53,9 +54,20 @@ def prop(text):
     return esc(text).replace(":", "%3A").replace(",", "%2C")
 
 
+def _contained(path, *roots):
+    """Resolve path and refuse it unless it sits under one of roots (default: workspace, runner temp, system temp)."""
+    roots = roots or (os.environ.get("GITHUB_WORKSPACE") or os.getcwd(), os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), tempfile.gettempdir())
+    p = os.path.realpath(path)
+    for r in roots:
+        r = os.path.realpath(r)
+        if p == r or p.startswith(r + os.sep):
+            return p
+    raise SystemExit(f"::error::path {path!r} is outside the workspace and runner temp")
+
+
 def report(a):
     fails, verified, errors, timeouts = [], 0, 0, 0
-    with open(a.log, encoding="utf-8", errors="ignore") as fh:
+    with open(_contained(a.log), encoding="utf-8", errors="ignore") as fh:
         for l in fh:
             l = l.rstrip()
             m = ERR.match(l)
@@ -87,9 +99,9 @@ def walk(root):
 
 def looks_generated(path):
     try:
-        with open(path, encoding="utf-8", errors="ignore") as fh:
+        with open(_contained(path), encoding="utf-8", errors="ignore") as fh:
             head = "".join(fh.readline() for _ in range(20))
-    except OSError:
+    except (OSError, SystemExit):  # a committed symlink out of the tree is not generated code
         return False
     return bool(GENERATED.search(head))
 
@@ -106,7 +118,7 @@ def drift(a):
                      if not filecmp.cmp(os.path.join(a.generated, f), os.path.join(a.committed, f), shallow=False))
     out = {"target": a.target, "committed": a.committed, "generated_files": len(gen), "missing": missing, "changed": changed,
            "stale": stale}
-    with open(a.output, "w") as fh:
+    with open(_contained(a.output), "w") as fh:
         json.dump(out, fh, indent=1)
     for f in missing + changed:
         print(f"::error file={prop(os.path.join(a.committed, f))},title=dafny drift ({a.target})::compiled output out of date; re-run the translation and commit")
@@ -123,7 +135,7 @@ def brief(a):
     def jload(path):
         """Missing -> None (the step did not run). Present but unparseable -> None, recorded so the gate fails closed."""
         try:
-            with open(path, encoding="utf-8") as fh:
+            with open(_contained(path, art), encoding="utf-8") as fh:
                 return json.load(fh)
         except FileNotFoundError:
             return None
@@ -153,14 +165,14 @@ def brief(a):
             M += ["", "> The committed compiled code does not match the Dafny source. Run the translation "
                   "below (or copy `generated/<target>` from the artefact) and commit the output.", ""]
             try:
-                with open(f"{art}/commands.txt", encoding="utf-8") as fh:
+                with open(_contained(f"{art}/commands.txt", art), encoding="utf-8") as fh:
                     M += ["```", *[l.rstrip() for l in fh if l.strip()], "```", ""]
             except FileNotFoundError:
                 pass
         M += [""]
     M += ["> Dafny results are proofs of the Dafny source, not of hand-written code in the target languages.", "",
           "Rungs and verdicts: docs/verification.md."]
-    with open(f"{art}/verify-brief.md", "w", encoding="utf-8") as fh:
+    with open(_contained(f"{art}/verify-brief.md", art), "w", encoding="utf-8") as fh:
         fh.write("\n".join(M) + "\n")
     fail = []
     if d is not None and d["rc"] == 124:
@@ -173,7 +185,7 @@ def brief(a):
             fail.append(f"{x['target']} compiled output in {x['committed']} is out of date ({len(x['missing'])} missing, "
                         f"{len(x['changed'])} different, {len(x.get('stale', []))} stale)")
     try:
-        with open(f"{art}/build-error.txt", encoding="utf-8") as fh:
+        with open(_contained(f"{art}/build-error.txt", art), encoding="utf-8") as fh:
             fail += [f"translation did not finish: {l.strip()}" for l in fh if l.strip()]
     except FileNotFoundError:
         pass
@@ -186,11 +198,11 @@ def brief(a):
     drift_n = sum(len(x["missing"]) + len(x["changed"]) + len(x.get("stale", [])) for x in drifts)
     summary = {"dafny": None if d is None else d["rc"], "dafny_timeouts": None if d is None else d["timeouts"],
                "dafny_drift": drift_n if drifts else None, "strict": True, "tool": "dafny"}
-    with open(f"{art}/summary.json", "w") as fh:
+    with open(_contained(f"{art}/summary.json", art), "w") as fh:
         json.dump(summary, fh, indent=2)
         fh.write("\n")
     # the workflow posts the brief first and gates on gate.json last
-    with open(f"{art}/gate.json", "w") as fh:
+    with open(_contained(f"{art}/gate.json", art), "w") as fh:
         json.dump({"tier": "standard", "fail": fail, "warn": []}, fh, indent=2)
         fh.write("\n")
     gh_out = os.environ.get("GITHUB_OUTPUT")

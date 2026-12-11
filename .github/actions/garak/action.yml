@@ -4,10 +4,13 @@ description: |
   data leakage, package hallucination, XSS via output) against an LLM
   endpoint and reports the hit rate per probe and detector (SecOps plan
   Step 26, issue #105). Refuses production hosts before installing anything.
-  Installs garak 0.17.0 with CPU-only PyTorch from a hash-locked
+  Installs garak 0.18.0 with CPU-only PyTorch from a hash-locked
   requirements.txt (every package pinned and hashed). Writes JSONL and HTML
   reports to `report-dir`; does not fail on hits: read `over-threshold`
-  (garak-scan.yml opens a tracking issue and fails the job).
+  (garak-scan.yml opens a tracking issue and fails the job). Fails on a
+  partial scan (a probe/detector that evaluated nothing, or no completion
+  entry) without setting over-threshold=false. Literal IP targets other than
+  loopback are refused like production hosts.
 
   The API key, when the endpoint needs one, comes from the TARGET_API_KEY
   environment variable of the calling step and is exposed to garak only as
@@ -47,7 +50,7 @@ outputs:
     description: "Highest hit rate found."
     value: ${{ steps.gate.outputs.max-hit-rate }}
   over-threshold:
-    description: "true when any probe/detector hit rate exceeds max-hit-rate."
+    description: "true when any probe/detector hit rate exceeds max-hit-rate; false only for a complete scan, empty for a partial one."
     value: ${{ steps.gate.outputs.over-threshold }}
   failing:
     description: "Comma-separated probe/detector pairs above the threshold."

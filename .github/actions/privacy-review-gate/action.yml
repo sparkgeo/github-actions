@@ -6,7 +6,8 @@ description: |
   report (#99) adds a source, sink or destination, or when the PR body's PIA
   section is filled in. Then passes only with the privacy-review label, an
   approving review on the current head from a member of privacy-owner (or
-  privacy-reviewers), and a PIA link in the body. Posts one updating comment
+  privacy-reviewers), and a PIA link in the body. With use-privado-signal,
+  a missing privado report or one without a baseline also triggers review. Posts one updating comment
   listing what is missing. Reads the PR, its reviews, its files and the
   privado artefact with the job's GITHUB_TOKEN, and the team with `token`;
   never writes to the repository.
@@ -30,7 +31,7 @@ inputs:
     description: "Comma-separated logins that count as privacy reviewers when the token cannot read the team."
     default: ""
   pia-link-pattern:
-    description: "Regex the PR body must contain (a PIA path or tracker URL)."
+    description: "Regex a link in the PR body must match: a Markdown link to a docs/pia/<activity>.md file the PR changes or the checkout holds, or an http(s) URL (tracker). A path in prose does not count."
     default: "docs/pia/"
   pia-heading:
     description: "Markdown heading of the PIA section in the PR template."
@@ -39,7 +40,7 @@ inputs:
     description: "Label that marks the PR as under privacy review."
     default: "privacy-review"
   use-privado-signal:
-    description: "Read the privado-report artefact of this PR's head run for new data flows."
+    description: "Read the privado-report artefact of this PR's head run for new data flows. A missing artefact, or a report without a baseline, triggers review."
     default: "true"
   privado-name:
     description: "The `name` given to pii-dataflow.yml, if any: the artefact is then privado-report-<name>."

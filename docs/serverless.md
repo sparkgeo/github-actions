@@ -44,7 +44,7 @@ Build the stack before the job (`sam build`, `cdk synth`, `serverless package`, 
 | `require-log-retention` | `true` | Run `SPK_SLS_3` and `CKV_AWS_66` |
 | `trivy-version`, `trivy-sha256` | `0.75.0`, empty | Change both together; empty sha256 uses the hash recorded for the default version |
 | `sarif-upload` | `true` | Upload SARIF (categories `serverless-packages` and `checkov-serverless-<directory>`) |
-| `runs-on`, `actions-ref` | Blacksmith x64, `main` | Runner label (x64 only); pin `actions-ref` to the workflow SHA |
+| `runs-on`, `actions-ref` | Blacksmith x64, required | Runner label (x64 only); `actions-ref` is required: the 40-character commit SHA, same as the workflow pin |
 
 Outputs: `package-vulnerabilities` and `package-max-severity` (empty when no package matched), `policy-findings`, and `shared-roles` (empty when `template-path` is empty).
 
@@ -52,7 +52,7 @@ Outputs: `package-vulnerabilities` and `package-max-severity` (empty when no pac
 
 | Check | Where | Meaning |
 |---|---|---|
-| `SPK_SLS_1` | `policies/serverless/spk_sls_1.py` | The function's own `role` / `Role` references a role declared in the same configuration, not a hand-made ARN string. A SAM function without `Role` passes: SAM creates one role per function. A role shared by several functions is caught by `serverless-roles.py` over CloudFormation, SAM and CDK templates (`template-path`, JSON or YAML), one error per shared role. Terraform has no shared-role check yet |
+| `SPK_SLS_1` | `policies/serverless/spk_sls_1.py` | The function's own `role` / `Role` references a role declared in the same configuration (`aws_iam_role.<name>.arn`, or `Fn::GetAtt` `<id>.Arn` of an `AWS::IAM::Role` in the same template), not a hand-made ARN string. A `Ref` (a Parameter's ARN from outside the template) or the `Arn` of another resource type fails. A SAM function without `Role` passes: SAM creates one role per function. A role shared by several functions is caught by `serverless-roles.py` over CloudFormation, SAM and CDK templates (`template-path`, JSON or YAML), one error per shared role. Terraform has no shared-role check yet |
 | `CKV_AWS_287` to `CKV_AWS_290`, `CKV_AWS_355`, `CKV_AWS_356`, `CKV_AWS_286`, `CKV_AWS_274` (Terraform); `CKV_AWS_107` to `CKV_AWS_111` (CloudFormation) | checkov built-ins | No wildcard actions or resources, no privilege escalation, no credential exposure, and (Terraform) no `AdministratorAccess` attached. The CloudFormation checks read `AWS::IAM::*` resources only: inline `Policies` on a SAM function and AWS-managed ARNs in `ManagedPolicyArns` are not checked, so review them by hand |
 | `SPK_SLS_3` | `policies/serverless/spk_sls_3.yaml` | The function logs to a declared log group (`logging_config` / `LoggingConfig`) instead of the unlimited default group Lambda creates on first invocation |
 | `CKV_AWS_66` | checkov built-in | The log group sets `retention_in_days` / `RetentionInDays` (plan Step 9) |

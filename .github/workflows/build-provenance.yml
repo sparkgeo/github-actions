@@ -34,7 +34,11 @@ on:
         default: ''
         type: string
       subject-name:
-        description: 'Fully qualified image name when attesting a digest (e.g. ghcr.io/sparkgeo/my-image)'
+        description: 'Fully qualified image name when attesting a digest (e.g. ghcr.io/sparkgeo/my-image): registry host with a dot, lowercase path, no tag or digest'
+        default: ''
+        type: string
+      registry-host:
+        description: 'Registry host the registry-username and registry-password secrets belong to (e.g. docker.io). Required with those secrets; subject-name must be on this host, so the credentials never go anywhere else.'
         default: ''
         type: string
       sbom-artifact:
@@ -110,18 +114,27 @@ jobs:
         if: inputs.subject-digest != ''
         env:
           SUBJECT_NAME: ${{ inputs.subject-name }}
+          ALLOWED_HOST: ${{ inputs.registry-host }}
           REGISTRY_PASSWORD: ${{ secrets.registry-password }}
         run: |
           set -euo pipefail
           # The attestation is pushed next to the image, so a login is required.
           # Fail here rather than at the push with a registry error.
-          case "${SUBJECT_NAME}" in
-            */*) ;;
-            *) echo "::error title=build-provenance::subject-name must be a fully qualified image name (registry/owner/name), got '${SUBJECT_NAME}'"; exit 1 ;;
-          esac
+          # One line of host[:port]/path (docker reference grammar, no tag or
+          # digest): a newline or other control character never matches, so it
+          # cannot add lines to GITHUB_OUTPUT and redirect the login.
+          label='[a-z0-9]([a-z0-9-]*[a-z0-9])?'
+          component='[a-z0-9]+(([._]|__|-+)[a-z0-9]+)*'
+          if ! [[ "${SUBJECT_NAME}" =~ ^${label}(\.${label})+(:[0-9]{1,5})?(/${component})+$ ]]; then
+            echo "::error title=build-provenance::subject-name must be a fully qualified image name (registry.host/owner/name, lowercase, no tag or digest)"; exit 1
+          fi
           HOST="${SUBJECT_NAME%%/*}"
           echo "host=${HOST}" >> "${GITHUB_OUTPUT}"
           if [ -n "${REGISTRY_PASSWORD}" ]; then
+            # The secrets go only to the host the caller named for them.
+            if [ "${HOST}" != "${ALLOWED_HOST}" ]; then
+              echo "::error title=build-provenance::subject-name is on ${HOST}, but registry-host does not name it: set registry-host to the registry the registry-username and registry-password secrets belong to"; exit 1
+            fi
             echo "method=secrets" >> "${GITHUB_OUTPUT}"
           elif [ "${HOST}" = "ghcr.io" ]; then
             echo "method=ghcr" >> "${GITHUB_OUTPUT}"

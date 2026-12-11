@@ -93,11 +93,17 @@ runs:
         elif [ -n "${MAP}" ]; then
           # a map that was asked for but is missing must not read as "nothing in scope"
           [ -f "${MAP}" ] || die "map-json ${MAP} does not exist (the verify-map step failed?)"
-          # map.json keys are repository-relative; strip this module's prefix
+          # map.json keys are repository-relative; strip this module's prefix.
+          # One path per line, so a key with a control character (a newline
+          # would split it in two) fails rather than drop out of scope.
+          jq -e '[.files | keys[] | select(explode | any(. < 32 or . == 127))] | length == 0' "${MAP}" > /dev/null \
+            || die "${MAP} has a path with a control character; it cannot be scoped"
           jq -r --arg p "${PREFIX}" '.files | to_entries[] | select((.value.rungs // []) | index("gobra")) | .key
             | select(endswith(".go") and (endswith("_test.go") | not)) | select(startswith($p)) | ltrimstr($p)' "${MAP}" \
             > "${ART}/mapped.txt" || die "could not read ${MAP}"
-          xargs -r -n1 dirname < "${ART}/mapped.txt" | sort -u > "${ART}/packages.txt"
+          # dirname per line: xargs would split on spaces and eat quotes and backslashes
+          while IFS= read -r f; do dirname -- "${f}"; done < "${ART}/mapped.txt" | sort -u > "${ART}/packages.txt"
+          [ -s "${ART}/packages.txt" ] || [ ! -s "${ART}/mapped.txt" ] || die "mapped files but no package directory"
           SOURCE=map
         else
           : > "${ART}/packages.txt"

@@ -47,6 +47,17 @@ jq '.body = "## Privacy impact\n\n<!-- Link the PIA: docs/pia/<activity>.md -->\
 run clink "${TMP}/pr-comment-link.json" reviews-approved.json changed-models.txt --members members.json
 { [ "${rc}" -eq 1 ] && [ "$(j clink .link)" = "null" ]; } || fail "link inside a comment counted: $(j clink .link)"
 
+echo "== only a real link counts: prose, a path the PR does not hold, traversal and other schemes do not"
+for body in 'PIA: docs/pia/user-locations.md' 'PIA: [pia](docs/pia/not-in-this-pr.md)' 'PIA: [pia](docs/pia/../../README.md)' \
+    'PIA: [pia](javascript:docs/pia/user-locations.md)' 'PIA: [pia](docs/pia/user-locations.txt)' 'See docs/pia/ later'; do
+  jq --arg b "## Privacy impact\n\nAdds a location column to users, kept 90 days.\n\n${body}\n" '.body = $b' "${FIX}/pr-complete.json" > "${TMP}/pr-nolink.json"
+  run nolink "${TMP}/pr-nolink.json" reviews-approved.json changed-models.txt --members members.json
+  { [ "${rc}" -eq 1 ] && [ "$(j nolink .link)" = "null" ]; } || fail "not a PIA link, counted: ${body} -> $(j nolink .link)"
+done
+jq '.body += "\nPIA: <https://github.com/sparkgeo/app/blob/main/docs/pia/user-locations.md>\n" | .body |= sub("\\[user locations\\]\\(docs/pia/user-locations.md\\)"; "")' "${FIX}/pr-complete.json" > "${TMP}/pr-url.json"
+run url "${TMP}/pr-url.json" reviews-approved.json changed-models.txt --members members.json
+[ "$(j url .link)" = "https://github.com/sparkgeo/app/blob/main/docs/pia/user-locations.md" ] || fail "URL to the PIA: $(j url .link)"
+
 echo "== triggered, missing everything: no label, approval from a non-member only, no link"
 jq '.labels = [] | .body = "## Summary\n\nAdd phone to the users table.\n"' "${FIX}/pr-complete.json" > "${TMP}/pr-missing.json"
 jq '[.[] | select(.user.login == "random-dev")]' "${FIX}/reviews-approved.json" > "${TMP}/reviews-nonmember.json"
@@ -133,9 +144,14 @@ run badre pr-plain.json reviews-approved.json changed-plain.txt --pia-link-patte
 run badhead pr-plain.json reviews-approved.json changed-plain.txt --pia-heading 'Privacy impact'
 { [ "${rc}" -eq 2 ] && grep -q "pia-heading must be a markdown heading" "${TMP}/badhead.log"; } || fail "heading without #"
 
-echo "== privado signal asked for but missing is noted"
+echo "== privado signal asked for but missing, or without a baseline, triggers review (fail closed)"
 run noprivado pr-plain.json reviews-approved.json changed-plain.txt --members members.json --privado-unavailable
-{ [ "${rc}" -eq 0 ] && grep -q 'no privado report exists for this head yet' "${TMP}/noprivado.summary"; } || fail "privado-unavailable note"
+{ [ "${rc}" -eq 1 ] && [ "$(j noprivado .triggered)" = "true" ] && grep -q 'no privado report exists for this head yet' "${TMP}/noprivado.summary"; } || fail "privado-unavailable must trigger: $(cat "${TMP}/noprivado.log")"
+jq '.baseline = false' "${FIX}/privado-same.json" > "${TMP}/privado-nobase.json"
+run nobase pr-plain.json reviews-approved.json changed-plain.txt --members members.json --privado "${TMP}/privado-nobase.json"
+{ [ "${rc}" -eq 1 ] && grep -q 'has no baseline, so new data flows could not be diffed' "${TMP}/nobase.summary"; } || fail "report without baseline must trigger: $(cat "${TMP}/nobase.log")"
+run nobaseok pr-complete.json reviews-approved.json changed-models.txt --members members.json --privado "${TMP}/privado-nobase.json"
+[ "${rc}" -eq 0 ] || fail "a complete review satisfies the no-baseline trigger: $(cat "${TMP}/nobaseok.log")"
 
 echo "== custom paths and pattern"
 run cpaths pr-plain.json reviews-approved.json changed-plain.txt --members members.json --privacy-paths 'docs/**'

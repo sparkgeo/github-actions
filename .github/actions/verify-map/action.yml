@@ -70,6 +70,17 @@ runs:
       run: |
         set -euo pipefail
         OUT="${RUNNER_TEMP}/verify-map"; mkdir -p "${OUT}"
+        # NUL records: git C-quotes a name with a quote, backslash or control
+        # character in line output, and a quoted name never matches its file. A
+        # name no line-based list can hold fails rather than drop out of scope.
+        lines() {
+          local f
+          while IFS= read -r -d '' f; do
+            case "${f}" in *[[:cntrl:]]*) echo "::error title=verify-map::a changed path has a control character and cannot be checked: $(printf '%q' "${f}")" >&2; return 2 ;; esac
+            printf '%s\n' "${f}"
+          done
+        }
+        rm -f "${OUT}/changed.z"
         if [ -n "${CHANGED}" ]; then
           cp "${CHANGED}" "${OUT}/changed.txt"
         elif [ -n "${PR_BASE_SHA}" ] && [ -n "${PR_HEAD_SHA}" ]; then
@@ -81,14 +92,15 @@ runs:
             if [ "$(git rev-parse --is-shallow-repository)" = true ]; then git fetch -q --no-tags --unshallow origin 2> "${OUT}/git.err" || true; fi
             git fetch -q --no-tags origin "${PR_BASE_SHA}" "${PR_HEAD_SHA}" 2>> "${OUT}/git.err" || true
           fi
-          if ! git -c core.quotePath=false diff --name-only --diff-filter=ACMR "${PR_BASE_SHA}...${PR_HEAD_SHA}" > "${OUT}/changed.txt" 2>> "${OUT}/git.err"; then
+          if ! git diff -z --name-only --diff-filter=ACMR "${PR_BASE_SHA}...${PR_HEAD_SHA}" > "${OUT}/changed.z" 2>> "${OUT}/git.err"; then
             reason="$(grep -m1 . "${OUT}/git.err" 2>/dev/null | tr -d '\r' || true)"
             echo "::error title=verify-map::cannot diff ${PR_BASE_SHA}...${PR_HEAD_SHA} (${reason:-no detail}): check out with fetch-depth: 0, or pass changed-list"
             exit 2
           fi
         else
-          git -c core.quotePath=false ls-files > "${OUT}/changed.txt"
+          git ls-files -z > "${OUT}/changed.z"
         fi
+        [ -f "${OUT}/changed.z" ] && { lines < "${OUT}/changed.z" > "${OUT}/changed.txt"; rm -f "${OUT}/changed.z"; }
         if [ -n "${BODY}" ]; then
           cp "${BODY}" "${OUT}/body.md"
         elif [ -n "${PR_NUMBER}" ]; then

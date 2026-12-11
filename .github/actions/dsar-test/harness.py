@@ -9,9 +9,11 @@ Seeds a synthetic subject (and a bystander) through the consuming repo's
 seed command, runs its export script and asserts the bundle holds every
 subject identifier and no bystander value, runs its erase script and asserts
 no row references the subject in any subject_keys table (delete) or that the
-identifier is gone from the rows that stay (anonymise), that no text column
-of those tables still holds the subject's values, and that every foreign key
-still holds. Writes out/subject.json, out/dsar-log.md and out/report.json.
+identifier is gone from the rows that stay (anonymise), that no column of
+those tables still holds the subject's values (email, name, phone, and each
+trail point's coordinates and timestamp, matched in the row's JSON form, so
+numeric, timestamp and PostGIS geometry columns count), and that every
+foreign key still holds. Writes out/subject.json, out/dsar-log.md and out/report.json.
 Exit 1 on any failed assertion. subject_keys come from ropa.yml, read with
 PyYAML (the composite's hash-locked venv); an entry the harness cannot use
 is a failed assertion, never skipped. Table and column names are SQL
@@ -73,18 +75,20 @@ def ident(name):
 
 
 def make_subject(seed, avoid=None):
-    """A synthetic person; with avoid, a bystander that shares no name, phone or tag with it."""
+    """A synthetic person; with avoid, a bystander that shares no name, phone, tag or trail time with it."""
     rnd = random.Random(seed)
     if avoid:
         for _ in range(100):
             s = make_subject(f"{seed}-{rnd.random()}")
-            if s["name"] != avoid["name"] and s["phone"] != avoid["phone"] and s["email"] != avoid["email"]:
+            if s["name"] != avoid["name"] and s["phone"] != avoid["phone"] and s["email"] != avoid["email"] \
+                    and not {p[2] for p in s["trail"]} & {p[2] for p in avoid["trail"]}:
                 return s
         raise RuntimeError("could not draw a bystander distinct from the subject")
     sid = str(uuid.UUID(int=rnd.getrandbits(128), version=4))
     first, last = rnd.choice(FIRST), rnd.choice(LAST)
     tag = rnd.randint(1000, 9999)
-    start = datetime(2026, 10, 1, 8, tzinfo=timezone.utc)
+    # A random start, so the trail's timestamps identify this subject and not every seeded person.
+    start = datetime(2026, 10, 1, 8, tzinfo=timezone.utc) + timedelta(seconds=rnd.randint(0, 30 * 86400))
     lon, lat = -123.12 + rnd.random() * 0.1, 49.26 + rnd.random() * 0.05
     trail = [[round(lon + i * 0.004, 5), round(lat + i * 0.002, 5), (start + timedelta(minutes=15 * i)).isoformat()] for i in range(4)]
     return {"id": sid, "email": f"{first.lower()}.{last.lower()}{tag}@example.com", "name": f"{first} {last}",
@@ -166,8 +170,10 @@ def main():
     def refs(table, column, value):
         return int(h.sql(f"SELECT count(*) FROM {ident(table)} WHERE {ident(column)}::text = :'p0'", value))
 
-    def holds(table, value):  # case-insensitive substring of the whole row, no LIKE wildcards
-        return int(h.sql(f"SELECT count(*) FROM {ident(table)} t WHERE position(lower(:'p0') IN lower(to_jsonb(t)::text)) > 0", value))
+    def holds(table, *values):  # rows whose JSON form holds every value: case-insensitive substrings, no LIKE wildcards
+        # UTC, so timestamptz columns render as the seeded times; PostGIS geometry renders as GeoJSON coordinates.
+        cond = " AND ".join(f"position(lower(:'p{i}') IN lower(to_jsonb(t)::text)) > 0" for i in range(len(values)))
+        return int(h.sql(f"SET TIME ZONE 'UTC';\nSELECT count(*) FROM {ident(table)} t WHERE {cond}", *values))
 
     # presence before export, per subject_keys, for the subject and the bystander
     bystander_before = {}
@@ -224,10 +230,16 @@ def main():
             h.check(False, f"{table}: cannot count rows after erasure ({e})")
             continue
         h.check(after == before, f"{table}: anonymised, not deleted ({after} row(s) kept)" if after == before else f"{table}: erase anonymise expected the rows to stay, {before - after} of {before} were deleted")
+    # Every seeded value: a point is its coordinates together (one alone can be a substring of another's),
+    # a time without its offset (timestamp and timestamptz columns both render it).
+    seeded = [("email", (subject["email"],)), ("name", (subject["name"],)), ("phone", (subject["phone"],))]
+    for i, (lon, lat, at) in enumerate(subject["trail"]):
+        seeded += [(f"trail point {i + 1}", (str(lon), str(lat))),
+                   (f"trail time {i + 1}", (datetime.fromisoformat(at).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"),))]
     for table in tables:
-        for label, value in (("email", subject["email"]), ("name", subject["name"]), ("phone", subject["phone"])):
+        for label, values in seeded:
             try:
-                n = holds(table, value)
+                n = holds(table, *values)
             except RuntimeError as e:
                 h.check(False, f"{table}: cannot search columns ({e})")
                 break

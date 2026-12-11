@@ -12,15 +12,19 @@ description: |
   their reason. A reason shorter than min-reason-length is reported, and
   for a strict rule it does not count.
 
-  On a pull request it keeps one comment updated with the findings
-  (pull-requests: write); elsewhere the table goes to the job summary only.
+  The findings table goes to the job summary and to the comment-body output.
+  This composite never posts it: it runs the app's dependencies and synth, so
+  any of that code could capture a write-capable token held later in the same
+  job. Post comment-body from a separate job with the comment sub-action
+  (.github/actions/cdk-nag/comment), as dr-check-cdk.yml does.
   Synthesis failing on cdk-nag errors is expected and does not fail the step.
   A missing validation report does. aws-cdk-lib writes one on every synth,
   so a report without a NIST 800-53 section only warns: the app is fully
-  clean or it does not register cdk-nag.
+  clean or it does not register cdk-nag. With strict-rules set it fails,
+  because the strict rules were then never checked.
 
-  Required permissions on the calling job: contents: read, plus
-  pull-requests: write for the PR comment.
+  Required permissions on the calling job: contents: read. Give it nothing
+  more: it runs the app's code.
 inputs:
   working-directory:
     description: "Directory holding cdk.json."
@@ -44,11 +48,11 @@ inputs:
     description: "Install the app's dependencies first."
     default: "true"
   comment:
-    description: "Post or update one PR comment with the findings."
-    default: "true"
+    description: "Deprecated and ignored: this composite no longer posts the PR comment. Post the comment-body output with .github/actions/cdk-nag/comment from a separate job."
+    default: "false"
   github-token:
-    description: "Token for the PR comment."
-    default: ${{ github.token }}
+    description: "Deprecated and ignored (see comment)."
+    default: ""
 outputs:
   violation-count:
     description: "Resilience violations."
@@ -62,6 +66,9 @@ outputs:
   blocking-count:
     description: "Findings that fail the job (strict-rules)."
     value: ${{ steps.report.outputs.blocking-count }}
+  comment-body:
+    description: "The PR comment Markdown (at most 200 table rows), for .github/actions/cdk-nag/comment in a separate job."
+    value: ${{ steps.report.outputs.comment-body }}
 runs:
   using: "composite"
   steps:
@@ -122,33 +129,14 @@ runs:
         # 1 is "strict rules block" (the Gate step); 2 (a missing rules file, an unreadable report) fails here.
         [ "${status}" -le 1 ] || exit "${status}"
         echo "status=${status}" >> "${GITHUB_OUTPUT}"
+        # A random delimiter: the body holds construct paths from the app, which could hold a fixed one.
+        EOF_MARK="EOF_$(openssl rand -hex 16)"
+        { echo "comment-body<<${EOF_MARK}"; cat "${RUNNER_TEMP}/dr-check-cdk.md"; echo "${EOF_MARK}"; } >> "${GITHUB_OUTPUT}"
 
-    # Fork and Dependabot PRs get a read-only token: skip, as the sibling actions do. The comment is
-    # advisory, so an API error (permissions, size) warns instead of hiding the strict-rules gate below.
-    - name: Post or update the PR comment
-      if: ${{ inputs.comment == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
-      continue-on-error: true
+    - name: PR comment moved to a separate job
+      if: ${{ inputs.comment == 'true' }}
       shell: bash
-      env:
-        GH_TOKEN: ${{ inputs.github-token }}
-        REPO: ${{ github.repository }}
-        PR: ${{ github.event.pull_request.number }}
-      run: |
-        set -euo pipefail
-        BODY="$(cat "${RUNNER_TEMP}/dr-check-cdk.md")"
-        # One comment per app: its first line is the marker with the working directory. Only a
-        # github-actions[bot] comment is ours to edit; a user comment carrying the marker is never touched.
-        MARKER="$(head -n 1 "${RUNNER_TEMP}/dr-check-cdk.md")"
-        id="$(gh api --paginate "repos/${REPO}/issues/${PR}/comments?per_page=100" \
-          | MARKER="${MARKER}" jq -r '.[] | select(.user.login == "github-actions[bot]" and ((.body | split("\n"))[0] == env.MARKER)) | .id' \
-          | head -n 1)"
-        if [ -n "${id}" ]; then
-          gh api -X PATCH "repos/${REPO}/issues/comments/${id}" -f body="${BODY}" > /dev/null \
-            || echo "::warning title=dr-check-cdk::could not update the PR comment (needs pull-requests: write); the findings are in the job summary"
-        else
-          gh api -X POST "repos/${REPO}/issues/${PR}/comments" -f body="${BODY}" > /dev/null \
-            || echo "::warning title=dr-check-cdk::could not post the PR comment (needs pull-requests: write); the findings are in the job summary"
-        fi
+      run: echo "::warning title=dr-check-cdk::the comment input is ignored; post the comment-body output with .github/actions/cdk-nag/comment from a separate job that does not run the app's code"
 
     - name: Gate on strict-rules
       if: steps.report.outputs.status != '0'

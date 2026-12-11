@@ -30,7 +30,7 @@ run() {  # <findings> <out> [args]; sets rc
   local in="$1" out="$2"; shift 2
   set +e
   GITHUB_OUTPUT="${TMP}/gh-output" python3 -I "${OVR}" --findings "${in}" --output "${TMP}/${out}.json" \
-    --feeds-dir "${FEEDS:-${TMP}/feeds}" --snapshot-tag threat-feeds-2026-10-07 "$@" > "${TMP}/${out}.log" 2>&1
+    --feeds-dir "${FEEDS:-${TMP}/feeds}" --snapshot-tag threat-feeds-2026-10-07 --now 2026-10-07T13:00:00Z "$@" > "${TMP}/${out}.log" 2>&1
   rc=$?
   set -e
 }
@@ -158,6 +158,18 @@ run "${LODASH}" rtpkg --runtime-relevance "${TMP}/rt-otherpkg.json"
 echo '{"generated_at": "2026-10-07T03:00:00Z"}' > "${TMP}/rt-bad.json"
 run "${LODASH}" rtbad --runtime-relevance "${TMP}/rt-bad.json"
 [ "${rc}" -eq 1 ] || fail "export without entries accepted (rc ${rc})"
+
+echo "== runtime relevance: a stale, undated, naive-time or other-schema export lowers nothing"
+for f in '.generated_at = "2026-10-01T03:00:00Z"' 'del(.generated_at)' '.generated_at = "2026-10-07T03:00:00"' \
+         '.generated_at = "2026-12-07T03:00:00Z"' 'del(.schema_version)' '.schema_version = 2'; do
+  jq "${f}" "${FIX}/runtime-relevance.json" > "${TMP}/rt-stale.json"
+  run "${LODASH}" rtstale --runtime-relevance "${TMP}/rt-stale.json"
+  [ "${rc}" -eq 0 ] || fail "${f}: rc ${rc}: $(cat "${TMP}/rtstale.log")"
+  [ "$(sev rtstale CVE-2021-23337)" = "8.1" ] || fail "${f}: export lowered a finding"
+  grep -q '::warning title=epss-kev-override::runtime-relevance export' "${TMP}/rtstale.log" || fail "${f}: no warning"
+done
+run "${LODASH}" rtage --runtime-relevance "${FIX}/runtime-relevance.json" --runtime-max-age-days 0.1
+[ "$(sev rtage CVE-2021-23337)" = "8.1" ] || fail "export older than runtime-max-age-days lowered a finding"
 
 echo "== package names from the lockfile are escaped in notices and the summary"
 jq '(.results[].packages[] | select(.package.name == "lodash") | .package.name) = "lodash\n::error::injected|x"' \

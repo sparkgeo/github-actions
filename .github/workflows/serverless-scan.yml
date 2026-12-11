@@ -114,6 +114,13 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: actions-ref is a commit SHA
+        shell: bash
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error title=actions-ref::actions-ref must be the 40-character commit SHA this workflow is pinned to, not a branch or tag"; exit 1; }
+
       # Load the composite action and the policy pack at the caller-pinned ref
       # into a fixed path, then invoke locally. Keeps the action reference
       # immutable (no mutable cross-repo @main) while honouring the SHA policy.
@@ -147,12 +154,41 @@ jobs:
               if [ -d "${src}" ]; then
                 cp -R "${src}" "${DEST}/${name}"
               elif [ -f "${src}" ] && [[ "${src}" == *.zip ]]; then
-                mkdir -p "${DEST}/${name}"
-                # unzip exits 1 on warnings with the files extracted; 2 and up is a failure.
-                rc=0; unzip -q -o "${src}" -d "${DEST}/${name}" || rc=$?
-                if [ "${rc}" -gt 1 ]; then
+                # The archive is untrusted: refuse absolute, '..' and link
+                # members before writing anything, then extract into a new
+                # directory and check every path resolves inside it. Exit 2:
+                # not a readable zip; exit 3: an unsafe member.
+                rc=0; python3 -I - "${src}" "${DEST}/${name}" <<'PY' || rc=$?
+          import os, stat, sys, zipfile
+          src, dest = sys.argv[1], sys.argv[2]
+          try:
+              z = zipfile.ZipFile(src)
+              members = z.infolist()
+          except (OSError, zipfile.BadZipFile) as e:
+              print(e, file=sys.stderr); sys.exit(2)
+          for m in members:
+              n = m.filename.replace("\\", "/")
+              mode = m.external_attr >> 16
+              if (n.startswith("/") or (len(n) > 1 and n[1] == ":") or ".." in n.split("/")
+                      or "\0" in n or stat.S_ISLNK(mode) or (stat.S_IFMT(mode) not in (0, stat.S_IFREG, stat.S_IFDIR))):
+                  print(f"unsafe member {m.filename!r}", file=sys.stderr); sys.exit(3)
+          os.mkdir(dest)
+          root = os.path.realpath(dest)
+          try:
+              for m in members:
+                  out = os.path.realpath(os.path.join(root, m.filename))
+                  if not (out == root or out.startswith(root + os.sep)):
+                      print(f"member {m.filename!r} resolves outside {root}", file=sys.stderr); sys.exit(3)
+                  z.extract(m, root)
+          except (OSError, zipfile.BadZipFile, RuntimeError) as e:
+              print(e, file=sys.stderr); sys.exit(2)
+          PY
+                if [ "${rc}" -eq 3 ]; then
+                  echo "::error title=serverless-scan::$(esc "${src}") has an absolute, '..' or link member; refusing to unpack it"
+                  exit 1
+                elif [ "${rc}" -ne 0 ]; then
                   rm -rf "${DEST:?}/${name}"
-                  echo "::warning title=serverless-scan::$(esc "${src}") could not be unpacked (unzip exit ${rc}); skipped"
+                  echo "::warning title=serverless-scan::$(esc "${src}") could not be unpacked (exit ${rc}); skipped"
                   continue
                 fi
               else

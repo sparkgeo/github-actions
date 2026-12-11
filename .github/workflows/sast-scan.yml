@@ -237,6 +237,13 @@ jobs:
           path: ${{ runner.temp }}/codeql-sarif
           merge-multiple: true
 
+      - name: actions-ref is a commit SHA
+        shell: bash
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error title=actions-ref::actions-ref must be the 40-character commit SHA this workflow is pinned to, not a branch or tag"; exit 1; }
+
       # Load the composite action at actions-ref into a fixed path, then invoke
       # it locally. Immutable only when the caller pins actions-ref to a SHA.
       - name: Checkout codeql-gate composite action
@@ -298,6 +305,13 @@ jobs:
             exit 1
           fi
           echo "file=${files[0]}" >> "${GITHUB_OUTPUT}"
+
+      - name: actions-ref is a commit SHA
+        shell: bash
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error title=actions-ref::actions-ref must be the 40-character commit SHA this workflow is pinned to, not a branch or tag"; exit 1; }
 
       # Only the import composite: no caller code is checked out in this job.
       - name: Checkout defectdojo-import composite action

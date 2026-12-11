@@ -84,6 +84,15 @@ echo 'data k8s_policy.allowed_registries must be a list of registry patterns, go
 diff -u "${TMP}/want" "${TMP}/msgs" || fail "null override: unexpected deny set"
 
 # --- gate.sh: annotations, summary, outputs, exit code
+echo "== policies: required labels on every workload kind (tags.rego)"
+policy_msgs "${FIX}/manifests/tags-kinds.yaml" -d "${HERE}/../../policies/tags/standard.yml" | grep ' label ' > "${TMP}/msgs" || true
+for k in Deployment StatefulSet DaemonSet ReplicaSet ReplicationController Job Rollout CronJob Pod Namespace; do
+  [ "$(grep -c "^${k}/bare: missing required label " "${TMP}/msgs")" = 5 ] || fail "${k} without labels: $(grep "^${k}/" "${TMP}/msgs")"
+done
+grep -qxF 'ReplicationController/invalid: label environment="production" is not one of dev, staging, prod, shared' "${TMP}/msgs" || fail "invalid label on ReplicationController not denied"
+grep -qxF 'Rollout/malformed: label project=123 is not a string' "${TMP}/msgs" || fail "numeric label on Rollout not denied"
+grep -qxF 'Rollout/malformed: label exposure=false is not a string' "${TMP}/msgs" || fail "boolean label on Rollout not denied"
+
 echo "== gate: real conftest output on a rendered target"
 mkdir -p "${TMP}/rendered/charts/web"
 cp "${FIX}/manifests/insecure.yaml" "${TMP}/rendered/charts/web/helm.yaml"

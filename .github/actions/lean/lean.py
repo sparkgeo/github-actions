@@ -3,7 +3,8 @@
 
 Usage:
   lean.py lean  --log build.txt --rc N --root PREFIX --output lean.json
-  lean.py kani  --log kani.txt --rc N --crate DIR --output kani-<crate>.json
+  lean.py kani  --log kani.txt --rc N --crate DIR [--harnesses kani-harnesses.json] --output kani-<crate>.json
+  lean.py harnesses --pairs kani-files.bin [--prefix sub/] --output kani-harnesses.json
   lean.py brief --art DIR [--gate]
 
 lean: parses `lake build --wfail` output ("error: <file>:<line>:<col>: msg",
@@ -13,7 +14,13 @@ say "unfinished proof" rather than "error". Annotations point into the
 repository (--root is the project's path from the repository root).
 kani: parses `cargo kani` output ("Checking harness <name>...",
 "VERIFICATION:- SUCCESSFUL|FAILED", "Complete - N successfully verified
-harnesses, M failures, T total").
+harnesses, M failures, T total"). With --harnesses, every harness found in
+the crate's source before the build must report a verdict, or it counts as a
+failure: build scripts and proc macros are PR code and must not be able to
+hide a harness (a cfg flag) and still pass.
+harnesses: the expected harness names per crate, read from the source by
+`#[kani::proof]` / `#[kani::proof_for_contract(..)]` before anything builds;
+--pairs holds NUL-separated crate directory and file pairs.
 brief: writes verify-brief.md (first line <!-- verify-lean -->), gate.json
 ({tier, fail, warn}) and summary.json (only the fields it owns: `lean` and
 `kani`, success | failure | null as in policies/verification/summary.schema.json,
@@ -28,6 +35,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 
 # Lake prints "error: <file>:<l>:<c>: msg"; Lean itself prints "<file>:<l>:<c>: error: msg"
 MSG = re.compile(r"^(?P<level>error|warning): (?P<file>[^:\n]+\.lean):(?P<line>\d+):(?P<col>\d+): (?P<msg>.*)$")
@@ -35,6 +43,19 @@ MSG2 = re.compile(r"^(?P<file>[^:\n]+\.lean):(?P<line>\d+):(?P<col>\d+): (?P<lev
 # file-level messages carry no position, e.g. "warning: Tiles/Column.lean: imports `Mathlib` ..."
 MSG3 = re.compile(r"^(?P<level>error|warning): (?P<file>[^:\n]+\.lean): (?P<msg>.*)$")
 MARKER = "<!-- verify-lean -->"
+HARNESS = re.compile(r"#\[\s*kani::proof(?:_for_contract\s*\([^\]]*\))?\s*\](?:\s*#\[[^\]]*\])*\s*"
+                     r"(?:pub(?:\([^)]*\))?\s+)?(?:(?:const|async|unsafe)\s+)*fn\s+([A-Za-z_]\w*)")
+
+
+def _contained(path, *roots):
+    """Resolve path and refuse it unless it sits under one of roots (default: workspace, runner temp, system temp)."""
+    roots = roots or (os.environ.get("GITHUB_WORKSPACE") or os.getcwd(), os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), tempfile.gettempdir())
+    p = os.path.realpath(path)
+    for r in roots:
+        r = os.path.realpath(r)
+        if p == r or p.startswith(r + os.sep):
+            return p
+    raise SystemExit(f"::error::path {path!r} is outside the workspace and runner temp")
 
 
 def esc(text):
@@ -54,7 +75,7 @@ def cell(text):
 
 def lines(p):
     try:
-        with open(p, encoding="utf-8") as fh:
+        with open(_contained(p), encoding="utf-8") as fh:
             return [l.strip() for l in fh if l.strip()]
     except OSError:
         return []
@@ -62,7 +83,9 @@ def lines(p):
 
 def lean(a):
     issues = []
-    for l in open(a.log, encoding="utf-8", errors="ignore").read().splitlines():
+    with open(_contained(a.log), encoding="utf-8", errors="ignore") as fh:
+        log = fh.read()
+    for l in log.splitlines():
         m = MSG.match(l.strip()) or MSG2.match(l.strip()) or MSG3.match(l.strip())
         if not m:
             continue
@@ -93,8 +116,32 @@ def lean(a):
     return 0
 
 
+def crate_name(d, prefix):
+    """A crate directory as kani-wanted.txt names it: repository path, no trailing "/."."""
+    return (prefix.rstrip("/") or ".") if d == "." else prefix + d
+
+
+def harnesses(a):
+    with open(_contained(a.pairs), "rb") as fh:
+        parts = fh.read().decode("utf-8", "surrogateescape").split("\0")
+    out = {}
+    for d, f in zip(parts[0::2], parts[1::2]):
+        try:
+            with open(_contained(f), encoding="utf-8", errors="ignore") as fh:
+                src = "\n".join(l for l in fh.read().splitlines() if not l.lstrip().startswith("//"))
+        except OSError:
+            continue
+        names = out.setdefault(crate_name(d, a.prefix), [])
+        names += [n for n in HARNESS.findall(src) if n not in names]
+    with open(a.output, "w") as fh:
+        json.dump(out, fh, indent=1)
+    print(f"  {sum(len(v) for v in out.values())} kani::proof harness(es) in {len(out)} crate(s)")
+    return 0
+
+
 def kani(a):
-    txt = open(a.log, encoding="utf-8", errors="ignore").read()
+    with open(_contained(a.log), encoding="utf-8", errors="ignore") as fh:
+        txt = fh.read()
     harnesses, cur = [], None
     for l in txt.splitlines():
         m = re.match(r"^Checking harness (\S+)\.\.\.", l)
@@ -110,6 +157,16 @@ def kani(a):
            "verified": int(m.group(1)) if m else sum(1 for h in harnesses if h["result"] == "successful"),
            "failures": int(m.group(2)) if m else sum(1 for h in harnesses if h["result"] == "failed"),
            "failed_checks": [{"check": c, "description": d} for c, d in failed_checks][:20]}
+    expected = []
+    if a.harnesses:
+        with open(_contained(a.harnesses), encoding="utf-8") as fh:
+            expected = json.load(fh).get(a.crate, [])
+    # a harness counts as run only with a verdict; names in the log are module paths
+    ran = [h["name"] for h in harnesses if h["result"]]
+    for e in expected:
+        if not any(n == e or n.endswith("::" + e) for n in ran):
+            out["failures"] += 1
+            out["failed_checks"].append({"check": e, "description": "harness did not run: #[kani::proof] is in the source but the Kani log has no verdict for it"})
     if a.rc != 0 and not out["failures"]:
         out["failures"] = 1
         out["failed_checks"].append({"check": "cargo kani", "description": f"exited {a.rc} without a harness result (build or setup error)"})
@@ -135,7 +192,7 @@ def brief(a):
     def jload(path):
         """Present but unparseable -> None, recorded so the gate fails closed."""
         try:
-            with open(path, encoding="utf-8") as fh:
+            with open(_contained(path, art), encoding="utf-8") as fh:
                 return json.load(fh)
         except (OSError, ValueError):
             unreadable.append(os.path.basename(path))
@@ -147,7 +204,7 @@ def brief(a):
     if want_lean and os.path.isfile(f"{art}/lean.json"):
         ln = jload(f"{art}/lean.json")
         ln = ln if isinstance(ln, dict) else None
-    ks = [k for k in (jload(os.path.join(art, f)) for f in names if want_kani and f.startswith("kani-") and f.endswith(".json"))
+    ks = [k for k in (jload(os.path.join(art, f)) for f in names if want_kani and f.startswith("kani-") and f.endswith(".json") and f != "kani-harnesses.json")
           if isinstance(k, dict)]
     fail, warn = [], []
     # project.txt and kani-wanted.txt say what must have a result: a build or
@@ -229,11 +286,13 @@ def main():
     p = sub.add_parser("lean"); p.add_argument("--log", required=True); p.add_argument("--rc", type=int, required=True)
     p.add_argument("--root", default=""); p.add_argument("--output", required=True)
     k = sub.add_parser("kani"); k.add_argument("--log", required=True); k.add_argument("--rc", type=int, required=True)
-    k.add_argument("--crate", required=True); k.add_argument("--output", required=True)
+    k.add_argument("--crate", required=True); k.add_argument("--output", required=True); k.add_argument("--harnesses", default="")
+    h = sub.add_parser("harnesses"); h.add_argument("--pairs", required=True); h.add_argument("--prefix", default="")
+    h.add_argument("--output", required=True)
     b = sub.add_parser("brief"); b.add_argument("--art", required=True); b.add_argument("--gate", action="store_true")
     b.add_argument("--part", choices=("all", "lean", "kani"), default="all", help="one tool's section only (verify-lean.yml jobs)")
     a = ap.parse_args()
-    return {"lean": lean, "kani": kani, "brief": brief}[a.cmd](a)
+    return {"lean": lean, "kani": kani, "harnesses": harnesses, "brief": brief}[a.cmd](a)
 
 
 if __name__ == "__main__":

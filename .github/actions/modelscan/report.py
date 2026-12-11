@@ -38,9 +38,11 @@ import glob
 import hashlib
 import json
 import os
+import pickletools
 import posixpath
 import subprocess
 import sys
+import tempfile
 import uuid
 from datetime import datetime, timezone
 
@@ -48,12 +50,42 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ai-inventory"))
 from check import parse_inventory  # noqa: E402  (issue #102 inventory table parser)
 
-EXTENSIONS = (".pkl", ".pickle", ".pt", ".pth", ".h5", ".hdf5", ".keras", ".bin", ".safetensors", ".onnx", ".ckpt", ".joblib", ".npy", ".npz", ".gguf")
+# One table for discovery, modelscan coverage and the gate: extension -> (format, can run code on load).
+# The pickle-capable rows are every extension modelscan 0.8.8 opens as pickle,
+# PyTorch or numpy (modelscan/settings.py); one it did not scan is an error.
+FORMATS = {
+    ".pkl": ("pickle", True), ".pickle": ("pickle", True), ".joblib": ("pickle", True), ".dill": ("pickle", True),
+    ".dat": ("pickle", True), ".data": ("pickle", True),
+    ".pt": ("pickle", True), ".pth": ("pickle", True), ".bin": ("pickle", True), ".ckpt": ("pickle", True),
+    ".npy": ("numpy", True), ".npz": ("numpy", True),  # object arrays load through pickle with allow_pickle
+    ".h5": ("hdf5", True), ".hdf5": ("hdf5", True), ".keras": ("keras", True),
+    ".safetensors": ("safetensors", False), ".onnx": ("onnx", False), ".gguf": ("gguf", False),
+}
+EXTENSIONS = tuple(FORMATS)
 SEVERITIES = ["low", "medium", "high", "critical"]
 # formats that run code on load through pickle; safetensors holds tensors only
-PICKLE = (".pkl", ".pickle", ".pt", ".pth", ".bin", ".ckpt", ".joblib")
+PICKLE = tuple(ext for ext, (fmt, _) in FORMATS.items() if fmt == "pickle")
 # formats that can run code on load; one modelscan did not scan is an error
-RUNS_CODE = PICKLE + (".h5", ".hdf5", ".keras")
+RUNS_CODE = tuple(ext for ext, (_, runs) in FORMATS.items() if runs)
+# extensions data files share with pickles: modelscan proving one is not a pickle drops it from the models
+GENERIC = (".bin", ".dat", ".data")
+# joblib's compressor and legacy prefixes (zlib, gzip, bz2, xz, lzma, lz4, "ZF"), zstd, zip, and a
+# pickle PROTO byte: a loader may unpack or read these as a pickle, so they never count as data
+PICKLE_OPCODES = {op.code.encode("latin-1") for op in pickletools.opcodes}
+PACKED = (b"\x78", b"\x1f\x8b", b"BZh", b"\xfd7zXZ\x00", b"\x5d\x00", b"\x04\x22\x4d\x18", b"ZF", b"\x28\xb5\x2f\xfd", b"PK\x03\x04", b"\x80")
+
+
+def data_only(root, rel):
+    """A generic-extension file that is not packed: modelscan's not-a-pickle verdict can stand."""
+    if not rel.lower().endswith(GENERIC):
+        return False
+    try:
+        with open(_contained(os.path.join(root, rel)), "rb") as fh:
+            head = fh.read(8)
+    except OSError:
+        return False
+    # positive proof: the unpickler rejects the first byte, so nothing in the file can run
+    return not head or (head[:1] not in PICKLE_OPCODES and not head.startswith(PACKED))
 EXCLUDE = (".git", "node_modules", ".sparkgeo-github-actions", ".sparkgeo-policies")
 
 
@@ -82,10 +114,7 @@ def repo_rel(path):
 
 def model_format(rel):
     low = rel.lower()
-    if low.endswith(PICKLE):
-        return "pickle"
-    for ext, name in ((".safetensors", "safetensors"), (".onnx", "onnx"), (".gguf", "gguf"),
-                      (".h5", "hdf5"), (".hdf5", "hdf5"), (".keras", "keras"), (".npy", "numpy"), (".npz", "numpy")):
+    for ext, (name, _) in FORMATS.items():
         if low.endswith(ext):
             return name
     return "savedmodel" if "." not in os.path.basename(rel) else "other"
@@ -115,9 +144,20 @@ def esc(text):
     return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 
+def _contained(path, *roots):
+    """Resolve path and refuse it unless it sits under one of roots (default: workspace, runner temp, system temp)."""
+    roots = roots or (os.environ.get("GITHUB_WORKSPACE") or os.getcwd(), os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), tempfile.gettempdir())
+    p = os.path.realpath(path)
+    for r in roots:
+        r = os.path.realpath(r)
+        if p == r or p.startswith(r + os.sep):
+            return p
+    raise SystemExit(f"::error::path {path!r} is outside the workspace and runner temp")
+
+
 def sha256_file(path):
     h = hashlib.sha256()
-    with open(path, "rb") as fh:
+    with open(_contained(path), "rb") as fh:
         for chunk in iter(lambda: fh.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
@@ -259,28 +299,23 @@ def main():
         for err in rep.get("errors", []):
             src = err.get("source") or ""
             msg = f"{base}{src}: modelscan {(err.get('category') or 'ERROR').lower()}: {err.get('description')}"
-            # an unreadable file this gate does not list as a model (a .dat
-            # data file, vendored node_modules) is reported, not gated
-            (errors if model_key(f"{base}{src}", models) else warnings).append(msg)
+            key = model_key(f"{base}{src}", models)
+            # an unknown first opcode: the unpickler stops before running anything, so it is not a pickle
+            # only for .bin/.dat/.data that are not compressed; a .pkl or .joblib modelscan cannot read stays an error
+            if err.get("category") == "PICKLE_GENOPS" and "at position 0," in (err.get("description") or "") and key and data_only(args.root, key):
+                if key:
+                    models[key].setdefault("skipped", "NOT_PICKLE")
+                warnings.append(msg)
+                continue
+            # an unreadable file in a format that can run code is never passed; another
+            # unreadable file (vendored node_modules, a data format) is reported, not gated
+            (errors if key or src.split(":", 1)[0].lower().endswith(RUNS_CODE) else warnings).append(msg)
 
-    # a .bin modelscan rejected by magic number is not a pickle or zip: a data file, not a model
-    for rel in [r for r, e in models.items() if r.lower().endswith(".bin") and not e.get("scanned") and e.get("skipped") == "MAGIC_NUMBER"]:
+    # a .bin, .dat or .data modelscan proved is not a pickle or zip is a data file, not a model
+    for rel in [r for r, e in models.items() if data_only(args.root, r) and not e.get("scanned") and e.get("skipped") in ("MAGIC_NUMBER", "NOT_PICKLE")]:
         del models[rel]
 
-    # discovered models modelscan did not open are not clean
-    scanning = bool([p for p in args.scan.split(",") if p.strip()])
-    for rel, entry in sorted(models.items()):
-        if entry.get("scanned") or not scanning:
-            continue
-        why = entry.get("skipped", "not in any modelscan report")
-        if not (rel.lower().endswith(RUNS_CODE) or model_format(rel) == "savedmodel"):
-            continue  # data-only format (safetensors, onnx, gguf, npz): labelled not-scanned below
-        if why == "MAGIC_NUMBER":  # not a pickle or zip, so no loader runs it as one
-            warnings.append(f"{rel}: modelscan did not scan it ({why})")
-        else:
-            errors.append(f"{rel}: modelscan did not scan it ({why}) and the format can run code on load")
-
-    # manifest: runtime models pinned by hash
+    # manifest: runtime models pinned by hash, listed before the coverage check so they are held to it
     manifest_path = os.path.join(args.root, args.manifest)
     manifest = []
     if os.path.exists(manifest_path):
@@ -306,6 +341,19 @@ def main():
                 models[rel]["manifest"] = m
                 if m.get("sha256") and m["sha256"].removeprefix("sha256:").lower() != models[rel]["sha256"]:
                     errors.append(f"{label}: sha256 {m['sha256']} does not match the file ({models[rel]['sha256']})")
+
+    # discovered and manifest models modelscan did not open are not clean
+    scanning = bool([p for p in args.scan.split(",") if p.strip()])
+    for rel, entry in sorted(models.items()):
+        if entry.get("scanned") or not (scanning or entry.get("manifest")):
+            continue
+        why = entry.get("skipped", "not in any modelscan report")
+        if not (rel.lower().endswith(RUNS_CODE) or model_format(rel) == "savedmodel"):
+            continue  # data-only format (safetensors, onnx, gguf): labelled not-scanned below
+        if why in ("MAGIC_NUMBER", "NOT_PICKLE") and data_only(args.root, rel):  # not a pickle or zip, so no loader runs it as one
+            warnings.append(f"{rel}: modelscan did not scan it ({why})")
+        else:
+            errors.append(f"{rel}: modelscan did not scan it ({why}) and the format can run code on load")
 
     # signatures
     for rel, entry in models.items():

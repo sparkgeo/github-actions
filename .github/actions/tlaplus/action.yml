@@ -8,7 +8,9 @@ description: |
   error fails, with the counterexample trace kept for the PR comment.
   Optionally also runs Apalache (symbolic, bounded by length; needs @type
   annotations). Writes tla-*.json / apalache-*.json; the gate (models.py
-  brief) runs when gate is true.
+  brief) runs when gate is true. Each checker's log is captured up to 16 MiB;
+  a log that reaches the cap is an error, and the trace kept from it is
+  bounded (500 states, 200 variables, 2000 characters a value).
 
   Required permissions on the calling job: contents: read.
 inputs:
@@ -121,6 +123,10 @@ runs:
              grep -E '\.tla$' "${ART}/all-specs.txt" > "${ART}/tla-specs.txt" || true
         fi
         : > "${ART}/skipped.txt"
+        # A spec decides how much its checker prints: capture at most CAP bytes
+        # (the log is uploaded), and a log that reaches it cannot pass.
+        CAP=$((16 * 1024 * 1024))
+        capped() { if [ "$(stat -c %s "$1")" -lt "${CAP}" ]; then echo 0; else echo "${CAP}"; fi; }
         # what must get an Apalache result (the brief blocks on a missing one)
         if [ -n "${AP}" ]; then while IFS= read -r s; do [ -f "${s%.tla}.cfg" ] && echo "${s}"; done < "${ART}/tla-specs.txt" > "${ART}/apalache-specs.txt" || true; fi
         i=0
@@ -129,16 +135,23 @@ runs:
           [ -f "${cfg}" ] || { echo "  ${spec}: no sibling .cfg, skipped"; echo "${spec}" >> "${ART}/skipped.txt"; continue; }
           # indexed, so a/b.tla and a.b.tla never share a result file
           i=$((i + 1)); n="$(printf '%03d' "${i}")-$(printf "%s" "$(basename "${spec%.tla}")" | tr -c 'A-Za-z0-9_-' '_')"
-          rc=0
+          # past the cap the rest is drained, not stored; timeout-seconds still bounds the run
+          set +e
           ( cd "$(dirname "${spec}")" && timeout "${TIMEOUT}" java -XX:+UseParallelGC -cp "${JAR}" tlc2.TLC -workers "${WORKERS}" \
-              -metadir "${RUNNER_TEMP}/tlc-states/${n}" -config "$(basename "${cfg}")" "$(basename "${spec}")" ) > "${ART}/tlc-${n}.txt" 2>&1 || rc=$?
+              -metadir "${RUNNER_TEMP}/tlc-states/${n}" -config "$(basename "${cfg}")" "$(basename "${spec}")" ) 2>&1 \
+            | { head -c "${CAP}" > "${ART}/tlc-${n}.txt"; cat > /dev/null; }
+          rc="${PIPESTATUS[0]}"
+          set -e
           grep -E 'Error|Invariant .* is violated|Model checking completed|states generated' "${ART}/tlc-${n}.txt" | tail -4 || true
-          python3 -I "${GITHUB_ACTION_PATH}/models.py" tlc --log "${ART}/tlc-${n}.txt" --spec "${spec}" --rc "${rc}" --output "${ART}/tla-${n}.json"
+          python3 -I "${GITHUB_ACTION_PATH}/models.py" tlc --log "${ART}/tlc-${n}.txt" --spec "${spec}" --rc "${rc}" --truncated "$(capped "${ART}/tlc-${n}.txt")" --output "${ART}/tla-${n}.json"
           if [ -n "${AP}" ]; then
-            rc=0
+            set +e
             ( cd "$(dirname "${spec}")" && timeout "${TIMEOUT}" "${AP}" check --config="$(basename "${cfg}")" --length="${LENGTH}" \
-                --out-dir="${RUNNER_TEMP}/apalache-out/${n}" "$(basename "${spec}")" ) > "${ART}/apalache-${n}.txt" 2>&1 || rc=$?
-            python3 -I "${GITHUB_ACTION_PATH}/models.py" apalache --log "${ART}/apalache-${n}.txt" --spec "${spec}" --rc "${rc}" --output "${ART}/apalache-${n}.json"
+                --out-dir="${RUNNER_TEMP}/apalache-out/${n}" "$(basename "${spec}")" ) 2>&1 \
+              | { head -c "${CAP}" > "${ART}/apalache-${n}.txt"; cat > /dev/null; }
+            rc="${PIPESTATUS[0]}"
+            set -e
+            python3 -I "${GITHUB_ACTION_PATH}/models.py" apalache --log "${ART}/apalache-${n}.txt" --spec "${spec}" --rc "${rc}" --truncated "$(capped "${ART}/apalache-${n}.txt")" --output "${ART}/apalache-${n}.json"
           fi
         done < "${ART}/tla-specs.txt"
 

@@ -113,6 +113,13 @@ jobs:
           # Blacksmith git mirror.
           dissociate: true
 
+      - name: actions-ref is a commit SHA
+        shell: bash
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error title=actions-ref::actions-ref must be the 40-character commit SHA this workflow is pinned to, not a branch or tag"; exit 1; }
+
       # Load the composite actions at the caller-pinned ref into a fixed path,
       # then invoke them locally. Keeps the action reference immutable (no
       # mutable cross-repo @main) while honouring the repo's SHA-pin policy.
@@ -207,6 +214,13 @@ jobs:
         with:
           persist-credentials: false
           dissociate: true
+
+      - name: actions-ref is a commit SHA
+        shell: bash
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error title=actions-ref::actions-ref must be the 40-character commit SHA this workflow is pinned to, not a branch or tag"; exit 1; }
 
       - name: Checkout verify composites
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3

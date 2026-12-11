@@ -15,7 +15,9 @@ Scanning is active probing. The scope file (`easm/scope.json` in the private rep
 | `known_hosts[]` | Internet-facing hosts the asset register cannot name (the register lists cloud resources from plan output, not DNS names it did not create); each with an `owner` |
 | `exclude[]` | Lower-case hostnames never probed, whatever discovery finds |
 
-`reconcile.py check-scope` runs first in the composite and in CI (`tests/easm/run.sh`, on the example scope). A missing file, a file without domains, an entry without owner or authorisation, a known host outside the domains or an exclude entry that is not a lower-case hostname fails the job. Adding a client domain is a reviewed PR in the private repo that cites the authorisation.
+`reconcile.py check-scope` runs first in the composite and in CI (`tests/easm/run.sh`, on the example scope). A missing file, a file without domains, an entry without owner or authorisation, a known host outside the domains or an exclude entry that is not a lower-case hostname fails the job. So does a domain that is not equal to or under the composite's `allowed-domains`, which the example passes from the `EASM_ALLOWED_DOMAINS` variable: a branch can edit the scope file, so the file alone cannot authorise a domain, and an empty allowlist fails.
+
+After `dnsx`, `reconcile.py pin` keeps only hosts whose every A and AAAA address is public (no loopback, private, link-local, shared, multicast or reserved address) and appends them, with those addresses, to `/etc/hosts` for the rest of the step (restored after it; the runner needs passwordless `sudo`). httpx, naabu and nuclei read `/etc/hosts` before DNS, so a record that changes mid-scan cannot point them at the runner's network, and nuclei runs with `-lna`. Adding a client domain is a reviewed PR in the private repo that cites the authorisation.
 
 ## Runner and egress
 
@@ -60,7 +62,7 @@ The example uses the labels in [`docs/findings-labels.md`](findings-labels.md) (
 ## Local run
 
 ```bash
-python3 -I .github/actions/easm/reconcile.py check-scope --scope easm/scope.json
+python3 -I .github/actions/easm/reconcile.py check-scope --scope easm/scope.json --allowed-domains "example.com"
 python3 -I .github/actions/easm/reconcile.py targets --scope easm/scope.json --register assets.json --hosts crtsh.txt --out targets.txt
 python3 -I .github/actions/easm/reconcile.py reconcile --scope easm/scope.json --register assets.json --out-dir /tmp/easm \
   --dnsx dnsx.jsonl --httpx httpx.jsonl --naabu naabu.jsonl --nuclei nuclei.jsonl --dnstwist dnstwist.json

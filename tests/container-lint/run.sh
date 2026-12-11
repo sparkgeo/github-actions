@@ -36,5 +36,14 @@ $F/edge-good/Dockerfile|0|0|
 $F/edge-bad/Dockerfile|1|6|4,5,7,8,9,12
 $F/missing/Dockerfile|1|1|
 CASES
+
+# A Dockerfile symlinked out of the workspace and temp dirs is refused, not read.
+esc_dir="$(mktemp -d)"; ln -s /etc/hostname "$esc_dir/Dockerfile"; log="$(mktemp)"
+if GITHUB_OUTPUT=/dev/null python3 -I "$CHECK" "$esc_dir/Dockerfile" > "$log" 2>&1 || ! grep -q 'outside the workspace' "$log"; then
+  echo "FAIL symlink out of the workspace was read"; sed 's/^/     /' "$log"; fails=$((fails+1))
+else
+  echo "ok   symlink out of the workspace refused"
+fi
+rm -rf "$esc_dir" "$log"
 echo "$fails failure(s)"
 exit "$fails"

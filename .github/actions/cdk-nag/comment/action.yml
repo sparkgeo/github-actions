@@ -1,0 +1,50 @@
+name: "cdk-nag PR comment"
+description: |
+  Posts or updates the cdk-nag composite's PR comment (its comment-body
+  output). Run it in a separate job that needs the cdk-nag job and never
+  checks out or runs the pull request's code: that job installs the app's
+  dependencies and synthesises it, so any of that code could capture a
+  write-capable token held later in the same job. Only this job gets
+  pull-requests: write.
+
+  Fork and Dependabot PRs get a read-only token: skip, as the sibling actions
+  do. The comment is advisory, so an API error (permissions, size) warns.
+
+  Required permissions on the calling job: pull-requests: write.
+inputs:
+  body:
+    description: "The cdk-nag composite's comment-body output."
+    required: true
+  github-token:
+    description: "Token for the PR comment."
+    default: ${{ github.token }}
+runs:
+  using: "composite"
+  steps:
+    - name: Post or update the PR comment
+      if: ${{ inputs.body != '' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
+      continue-on-error: true
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        REPO: ${{ github.repository }}
+        PR: ${{ github.event.pull_request.number }}
+        BODY: ${{ inputs.body }}
+      run: |
+        set -euo pipefail
+        # One comment per app: its first line is the marker with the working directory. Only a
+        # github-actions[bot] comment is ours to edit; a user comment carrying the marker is never touched.
+        MARKER="$(head -n 1 <<< "${BODY}")"
+        # The body comes from the job that ran the app's code: a forged marker must not pick another comment.
+        [[ "${MARKER}" =~ ^\<!--\ dr-check-cdk\ [^\<\>]*\ --\>$ ]] \
+          || { echo "::warning title=dr-check-cdk::the comment body does not start with the dr-check-cdk marker; not posted"; exit 0; }
+        id="$(gh api --paginate "repos/${REPO}/issues/${PR}/comments?per_page=100" \
+          | MARKER="${MARKER}" jq -r '.[] | select(.user.login == "github-actions[bot]" and ((.body | split("\n"))[0] == env.MARKER)) | .id' \
+          | head -n 1)"
+        if [ -n "${id}" ]; then
+          gh api -X PATCH "repos/${REPO}/issues/comments/${id}" -f body="${BODY}" > /dev/null \
+            || echo "::warning title=dr-check-cdk::could not update the PR comment (needs pull-requests: write); the findings are in the job summary"
+        else
+          gh api -X POST "repos/${REPO}/issues/${PR}/comments" -f body="${BODY}" > /dev/null \
+            || echo "::warning title=dr-check-cdk::could not post the PR comment (needs pull-requests: write); the findings are in the job summary"
+        fi

@@ -9,6 +9,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "${HERE}/../.." && pwd)"
+export GITHUB_WORKSPACE="${ROOT}"  # the scripts read only inside the workspace and temp, as in the action
 PY="${ROOT}/.github/actions/dafny/dafny.py"
 FIX="${HERE}/fixtures"
 EXAMPLE="${ROOT}/docs/examples/verify/dafny/compiled"

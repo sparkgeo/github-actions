@@ -1,4 +1,5 @@
 {
+  "schema_version": 1,
   "generated_at": "2026-10-07T03:00:00Z",
   "entries": [
     {"image": "sha256:0000", "workload": "default/app", "cve": "CVE-2020-28500", "package": "lodash", "relevant": false, "last_seen": "2026-10-07T03:00:00Z"},

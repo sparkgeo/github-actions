@@ -8,6 +8,11 @@ description: |
   matching CBMC bundle and nightly toolchain); shell rather than
   model-checking/kani-github-action, which the org allowlist does not list.
   Writes kani-<crate>.json and, with gate, the brief and summary.json.
+  Build scripts and proc macros are PR code in the same job, so the harness
+  names are read from the source before anything builds, every one must
+  report a verdict, each log is hashed as soon as its cargo kani exits, and
+  the results are parsed only after the last build, by a verifier whose hash
+  matches the one taken before the first.
 
   Required permissions on the calling job: contents: read.
 inputs:
@@ -47,10 +52,12 @@ runs:
         # the crate of each harness file: the nearest directory up with a Cargo.toml.
         # NUL-separated end to end: a path with spaces or non-ASCII bytes must not
         # be split or quoted, or its harness would be missed and Kani never run.
+        : > "${ART}/kani-files.bin"
         git ls-files -z -- '*.rs' | xargs -0 -r grep -l --null -e 'kani::proof' 2>/dev/null | while IFS= read -r -d '' f; do
           d="$(dirname "${f}")"
           while [ "${d}" != "." ] && [ ! -f "${d}/Cargo.toml" ]; do d="$(dirname "${d}")"; done
           printf '%s\n' "${d}"
+          printf '%s\0%s\0' "${d}" "${f}" >> "${ART}/kani-files.bin"
         done | sort -u > "${ART}/kani-crates.txt" || true
         # the crates that must get a result, as the brief names them (repository
         # paths; plain string joins, so '&' or '|' in a path is kept as is)
@@ -60,7 +67,11 @@ runs:
         done < "${ART}/kani-crates.txt" > "${ART}/kani-wanted.txt"
         found=false; [ -s "${ART}/kani-crates.txt" ] && found=true
         echo "  kani::proof found: ${found} ($(wc -l < "${ART}/kani-crates.txt") crate(s))"
-        { echo "found=${found}"; echo "art=${ART}"; } >> "${GITHUB_OUTPUT}"
+        # the harnesses each crate must report, read before any PR build script runs
+        python3 -I -S "${GITHUB_ACTION_PATH}/../lean/lean.py" harnesses --pairs "${ART}/kani-files.bin" --prefix "${PREFIX}" --output "${ART}/kani-harnesses.json"
+        { echo "found=${found}"; echo "art=${ART}"
+          echo "seal=$( (cd "${ART}" && sha256sum -- kani-crates.txt kani-wanted.txt kani-harnesses.json) | sha256sum | cut -c1-64)"
+          echo "verifier=$(sha256sum < "${GITHUB_ACTION_PATH}/../lean/lean.py" | cut -c1-64)"; } >> "${GITHUB_OUTPUT}"
 
     - id: install
       if: steps.detect.outputs.found == 'true'
@@ -78,25 +89,45 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       env:
         ART: ${{ steps.detect.outputs.art }}
+        SEAL: ${{ steps.detect.outputs.seal }}
+        VERIFIER: ${{ steps.detect.outputs.verifier }}
       run: |
         set -euo pipefail
+        OUT="${GITHUB_OUTPUT}"; unset GITHUB_OUTPUT GITHUB_ENV GITHUB_PATH GITHUB_STATE  # build scripts are PR code
         PREFIX="$(git rev-parse --show-prefix 2>/dev/null || true)"
         # as kani-wanted.txt names it: repository path, no trailing "/."
         crate_name() { if [ "$1" = "." ]; then local p="${PREFIX%/}"; printf '%s' "${p:-.}"; else printf '%s%s' "${PREFIX}" "$1"; fi; }
+        tampered() { echo "::error title=kani::$1 changed while PR code ran; the results cannot be trusted"; echo "outcome=failure" >> "${OUT}"; exit 1; }
+        [ "$( (cd "${ART}" && sha256sum -- kani-crates.txt kani-wanted.txt kani-harnesses.json) | sha256sum | cut -c1-64)" = "${SEAL}" ] || tampered "the crate list"
+        mapfile -t CRATES < "${ART}/kani-crates.txt"
+        wanted="$(cat "${ART}/kani-wanted.txt"; echo .)"; harnesses="$(cat "${ART}/kani-harnesses.json")"
         outcome=success
-        i=0
-        while IFS= read -r crate; do
+        i=0; logs=""; rcs=()
+        for crate in "${CRATES[@]}"; do
           # indexed, so a/b and a_b never share a result file
           i=$((i + 1)); n="$(printf '%03d' "${i}")-$(printf "%s" "$(basename "${crate}")" | tr -c 'A-Za-z0-9_-' '_')"
           rc=0
           # stdin from /dev/null: cargo must not read the rest of the crate list
           ( cd "${crate}" && cargo kani ) < /dev/null > "${ART}/kani-${n}.txt" 2>&1 || rc=$?
+          logs+="$(sha256sum "${ART}/kani-${n}.txt")"$'\n'; rcs+=("${rc}")
           grep -E '^Complete - ' "${ART}/kani-${n}.txt" || tail -5 "${ART}/kani-${n}.txt"
           [ "${rc}" -eq 0 ] || outcome=failure
-          python3 -I "${GITHUB_ACTION_PATH}/../lean/lean.py" kani --log "${ART}/kani-${n}.txt" --rc "${rc}" \
-            --crate "$(crate_name "${crate}")" --output "${ART}/kani-${n}.json"
-        done < "${ART}/kani-crates.txt"
-        echo "outcome=${outcome}" >> "${GITHUB_OUTPUT}"
+        done
+        # Parsed only now, when no build runs: each log as cargo kani left it,
+        # by the lean.py hashed before the first build, against the harness
+        # list and crate list read before it.
+        printf '%s' "${logs}" | sha256sum -c --quiet - || tampered "a Kani log"
+        [ "$(sha256sum < "${GITHUB_ACTION_PATH}/../lean/lean.py" | cut -c1-64)" = "${VERIFIER}" ] || tampered "lean.py"
+        printf '%s' "${wanted%.}" > "${ART}/kani-wanted.txt"; printf '%s\n' "${harnesses}" > "${ART}/kani-harnesses.json"
+        rm -f "${ART}"/kani-[0-9]*.json
+        i=0
+        for crate in "${CRATES[@]}"; do
+          i=$((i + 1)); n="$(printf '%03d' "${i}")-$(printf "%s" "$(basename "${crate}")" | tr -c 'A-Za-z0-9_-' '_')"
+          python3 -I -S "${GITHUB_ACTION_PATH}/../lean/lean.py" kani --log "${ART}/kani-${n}.txt" --rc "${rcs[$((i - 1))]}" \
+            --crate "$(crate_name "${crate}")" --harnesses "${ART}/kani-harnesses.json" --output "${ART}/kani-${n}.json"
+          [ "$(jq '.failures' "${ART}/kani-${n}.json")" = 0 ] || outcome=failure
+        done
+        echo "outcome=${outcome}" >> "${OUT}"
 
     - id: brief
       if: always() && inputs.gate == 'true' && steps.detect.outputs.art != ''
@@ -106,6 +137,6 @@ runs:
       run: |
         set -euo pipefail
         rc=0
-        python3 -I "${GITHUB_ACTION_PATH}/../lean/lean.py" brief --art "${ART}" --gate || rc=$?
+        python3 -I -S "${GITHUB_ACTION_PATH}/../lean/lean.py" brief --art "${ART}" --gate || rc=$?
         cat "${ART}/verify-brief.md" >> "${GITHUB_STEP_SUMMARY}"
         exit "${rc}"

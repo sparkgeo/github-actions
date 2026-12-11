@@ -8,7 +8,7 @@
 # community CLI reports every failed check with severity null. Per
 # docs/gate-policy.md every checkov finding therefore counts as `high`:
 # high|medium|low fail on any finding, critical and none never fail. Files
-# checkov cannot parse are not scanned, so they block like a finding.
+# checkov cannot parse are not scanned, so they block at every threshold.
 set -euo pipefail
 
 case "${FAIL_ON}" in
@@ -59,7 +59,7 @@ while IFS=$'\x1f' read -r file line check resource name; do
   echo "::${LEVEL} file=${PREFIX}${file#/},line=${line},title=checkov ${check}::${resource}: ${name}"
 done <<< "${ROWS}"
 if [ "${PARSE_ERRORS}" -gt 0 ]; then
-  echo "::${LEVEL} title=checkov::checkov could not parse ${PARSE_ERRORS} file(s); their resources were not scanned. See the scan log for the file names."
+  echo "::error title=checkov::checkov could not parse ${PARSE_ERRORS} file(s); their resources were not scanned. See the scan log for the file names."
 fi
 
 {
@@ -73,7 +73,12 @@ echo "checkov: ${FAILED} failed, ${PASSED} passed, ${SKIPPED} skipped, ${PARSE_E
 if [ "${FAIL_ON}" = "critical" ] && [ "${FAILED}" -gt 0 ]; then
   echo "::notice title=checkov::findings count as high without a Prisma Cloud API key, so fail-on-severity=critical never blocks; use high to enforce"
 fi
-if [ "${BLOCKING}" = "true" ] && { [ "${FAILED}" -gt 0 ] || [ "${PARSE_ERRORS}" -gt 0 ]; }; then
+# An unparsed file is an unscanned file: fail closed whatever the threshold.
+if [ "${PARSE_ERRORS}" -gt 0 ]; then
+  echo "::error title=checkov::${PARSE_ERRORS} unparsable file(s); fix or exclude them (threshold '${FAIL_ON}' does not apply)."
+  exit 1
+fi
+if [ "${BLOCKING}" = "true" ] && [ "${FAILED}" -gt 0 ]; then
   echo "::error title=checkov::${FAILED} failed check(s) and ${PARSE_ERRORS} unparsable file(s) at threshold '${FAIL_ON}'."
   exit 1
 fi

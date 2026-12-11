@@ -9,7 +9,8 @@ description: |
   a baseline report when one is given. Exit 1 when the scan fails or writes
   no report, or with fail-on-new-sinks when a third-party sink, destination
   or data-element flow is not in the baseline. A baseline that is missing or
-  not valid JSON is an error. The pull is retried; the scan runs with
+  not valid JSON is an error. On a pull request, fail-on-new-sinks without a
+  baseline fails too, unless allow-missing-baseline is true (bootstrap). The pull is retried; the scan runs with
   --network none. The code never leaves the runner; the full privado.json is left in
   <working-directory>/.privado/ for the caller to upload.
 
@@ -23,6 +24,9 @@ inputs:
     default: ""
   fail-on-new-sinks:
     description: "Fail when the scan adds a third-party sink, destination or data-element flow not in the baseline."
+    default: "false"
+  allow-missing-baseline:
+    description: "Bootstrap: with fail-on-new-sinks, let a pull request without a baseline pass (reported in full, not diffed). Other events never need a baseline."
     default: "false"
   extra-args:
     description: "Additional privado-core scan flags (see the image's --help), space-separated."
@@ -89,11 +93,15 @@ runs:
         DIR: ${{ inputs.working-directory }}
         BASELINE: ${{ inputs.baseline }}
         FAIL: ${{ inputs.fail-on-new-sinks }}
+        ALLOW_NO_BASELINE: ${{ inputs.allow-missing-baseline }}
+        EVENT: ${{ github.event_name }}
         COMMENT: ${{ inputs.comment-path }}
       run: |
         set -euo pipefail
         ARGS=(--report "${DIR}/.privado/privado.json" --output "${DIR}/.privado/report.json")
         [ -n "${BASELINE}" ] && ARGS+=(--baseline "${BASELINE}")
         [ "${FAIL}" = "true" ] && ARGS+=(--fail-on-new-sinks)
+        # Only a PR is diffed; a push to the default branch is what publishes the baseline.
+        if [ "${ALLOW_NO_BASELINE}" = "true" ] || [[ "${EVENT}" != pull_request* ]]; then ARGS+=(--allow-no-baseline); fi
         [ -n "${COMMENT}" ] && ARGS+=(--comment "${COMMENT}")
         python3 -I "${GITHUB_ACTION_PATH}/report.py" "${ARGS[@]}"

@@ -259,6 +259,10 @@ rep "${TMP}/multi" dead --cache-dir "${TMP}/deadcache" --api-url http://127.0.0.
 grep -q '^::warning title=dependency-reputation::deps.dev lookup failed for serde@1.0.210' "${TMP}/dead.log" || fail "dead warning"
 rep "${TMP}/multi" deadoff --cache-dir "${TMP}/deadcache" --api-url http://127.0.0.1:9 --fail-on-malicious false
 [ "${rc}" -eq 0 ] || fail "lookup failure with fail-on-malicious false rc ${rc}"
+grep -q 'refused 127.0.0.1: resolves to non-public address' "${TMP}/dead.log" || fail "loopback API host not refused before connecting"
+rep "${TMP}/multi" filescheme --cache-dir "${TMP}/deadcache" --api-url file:///etc
+[ "$(jq -r '.packages[0].flags | join(",")' "${TMP}/filescheme.json")" = "lookup-failed" ] || fail "file:// API URL was read"
+grep -q 'refused file scheme' "${TMP}/filescheme.log" || fail "file scheme not refused: $(cat "${TMP}/filescheme.log")"
 
 echo "== cache entries older than a day are fetched again online; offline uses them"
 mkdir -p "${TMP}/oldcache/CARGO"

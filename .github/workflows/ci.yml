@@ -61,6 +61,15 @@ jobs:
             done < <(grep -nE '^[[:space:]]*ref:.*inputs\.actions-ref' "${1}" || true)
             return "${rc}"
           }
+          # A branch or tag passes as actions-ref but moves under the caller's
+          # pin, so every actions-ref checkout needs an earlier step in its job
+          # that refuses anything but a 40-character commit SHA.
+          check_sha_step() {
+            awk -v f="${1}" '/^  [A-Za-z0-9_-]+:[[:space:]]*(#.*)?$/ { ok = 0 }
+                 /^      - name: actions-ref is a commit SHA[[:space:]]*$/ { ok = 1 }
+                 /^[[:space:]]*ref:.*inputs\.actions-ref/ && !ok { printf "::error file=%s,line=%d::add the \"actions-ref is a commit SHA\" step to this job before the checkout\n", f, FNR; bad = 1 }
+                 END { exit bad }' "${1}"
+          }
           # Self-test: the check must reject a bare ref and a moving fallback,
           # and accept the canonical line with a trailing comment.
           t="$(mktemp)"
@@ -70,6 +79,11 @@ jobs:
           done
           printf '          %s  # pinned\n' "${canon}" > "${t}"
           check_refs "${t}" || { echo "::error::guard self-test rejected the canonical ref"; bad=1; }
+          # The SHA step guards only its own job, and only checkouts after it.
+          printf '  a:\n    steps:\n      - name: actions-ref is a commit SHA\n  b:\n    steps:\n      - uses: x\n        with:\n          %s\n' "${canon}" > "${t}"
+          if check_sha_step "${t}" > /dev/null; then echo "::error::guard self-test accepted a checkout with no SHA step in its job"; bad=1; fi
+          printf '  b:\n    steps:\n      - name: actions-ref is a commit SHA\n      - uses: x\n        with:\n          %s\n' "${canon}" > "${t}"
+          check_sha_step "${t}" || { echo "::error::guard self-test rejected a checkout after the SHA step"; bad=1; }
           # This repo's own callers: a pull_request-only value is empty on
           # push, schedule and dispatch, so it needs the github.sha fallback.
           while IFS=: read -r line _; do
@@ -90,6 +104,7 @@ jobs:
               echo "::error file=${f}::actions-ref must be required: true with no default (#282)"; bad=1
             fi
             check_refs "${f}" || bad=1
+            check_sha_step "${f}" || bad=1
           done
           exit "${bad}"
 
@@ -550,6 +565,9 @@ jobs:
           CHECKOV: ${{ runner.temp }}/checkov
           TRIVY: ${{ runner.temp }}/trivy
         run: tests/serverless-scan/run.sh
+
+      - name: Package unzip refuses absolute, '..' and symlink members
+        run: tests/serverless-scan/unzip.sh
 
       - name: Composite on the Terraform fail fixture (advisory)
         id: failing
@@ -1389,8 +1407,9 @@ jobs:
       - name: Wired outputs match the fixture
         env:
           OUT: ${{ steps.wired.outputs.fallback }}/${{ steps.wired.outputs.mapped-count }}/${{ steps.wired.outputs.bare-high-risk-count }}/${{ steps.wired.outputs.error-count }}
+        # bare high risk: docs/guide.md (the map's glob) and lib/auth/session.py (the default floor)
         run: |
-          [ "${OUT}" = "false/5/1/0" ] || { echo "::error title=verify-map::wired outputs '${OUT}' (want false/5/1/0)"; exit 1; }
+          [ "${OUT}" = "false/5/2/0" ] || { echo "::error title=verify-map::wired outputs '${OUT}' (want false/5/2/0)"; exit 1; }
 
       - name: Outcome
         env:
@@ -2444,7 +2463,7 @@ jobs:
           KANI: ${{ steps.kani.outputs.kani }}
           T: ${{ runner.temp }}
         run: |
-          r="$(jq -r '"\(.verified),\(.failures),\(.failed_checks[0].description)"' "${T}"/kani/kani-*.json)"
+          r="$(jq -r '"\(.verified),\(.failures),\(.failed_checks[0].description)"' "${T}"/kani/kani-[0-9]*.json)"  # not kani-harnesses.json
           { [ "${FOUND}" = "true" ] && [ "${KANI}" = "failure" ] && [ "${r}" = "1,1,attempt to multiply with overflow" ]; } \
             || { echo "::error title=verify-kani::expected one verified harness and the multiply overflow; got found=${FOUND} kani=${KANI} result=${r}"; exit 1; }
 
@@ -2948,14 +2967,18 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Gate script fixtures
-        shell: bash
-        run: bash tests/k8s-scan/run.sh
-
       - uses: ./.github/actions/k8s-scan
         with:
           charts-dir: tests/k8s-scan/fixtures/charts/hardened
           kustomize-dir: tests/k8s-scan/fixtures/kustomize/overlays
+
+      # After the composite: run.sh needs mikefarah yq, which the composite
+      # installs (pinned, hash-checked) into the runner temp directory.
+      - name: Gate script fixtures
+        shell: bash
+        env:
+          YQ: ${{ runner.temp }}/yq
+        run: bash tests/k8s-scan/run.sh
 
       # Fail closed: an image trivy cannot pull must fail the composite.
       - name: Unpullable image (must fail)
@@ -3235,19 +3258,23 @@ jobs:
       - name: Report fixtures
         run: tests/govulncheck/run.sh
 
+      # The vulnerable module is generated, never committed (no vulnerable manifest in the repo).
+      - name: Write the vulnerable test module
+        run: tests/govulncheck/vulnerable-module.sh tests/govulncheck/fixtures/vulnerable
+
       # Default fail-on (reachable): the composite itself must fail the step.
       - id: fixture
         continue-on-error: true
         uses: ./.github/actions/govulncheck
         with:
-          working-directory: tests/govulncheck/fixtures/module
+          working-directory: tests/govulncheck/fixtures/vulnerable
           sarif-upload: "false"
 
       # Two patterns in one input must scan both, not turn into one bad pattern.
       - id: patterns
         uses: ./.github/actions/govulncheck
         with:
-          working-directory: tests/govulncheck/fixtures/module
+          working-directory: tests/govulncheck/fixtures/vulnerable
           packages: ./... .
           fail-on: none
           sarif-upload: "false"
@@ -3257,7 +3284,7 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/govulncheck
         with:
-          working-directory: tests/govulncheck/fixtures/module
+          working-directory: tests/govulncheck/fixtures/vulnerable
           packages: ./does-not-exist/...
           fail-on: none
           sarif-upload: "false"
@@ -3311,10 +3338,13 @@ jobs:
           IMPORTED: ${{ needs.govulncheck-workflow.outputs.imported-count }}
           MODULE: ${{ needs.govulncheck-workflow.outputs.module-count }}
         run: |
-          # At least the fixture's own advisories; the live database adds more.
-          if [ "${REACHABLE:-0}" -lt 1 ] || [ "${IMPORTED:-0}" -lt 1 ] || [ -z "${MODULE}" ]; then
-            echo "::error title=govulncheck::workflow outputs '${REACHABLE}|${IMPORTED}|${MODULE}' (want >=1, >=1, set)"; exit 1
-          fi
+          # The workflow fixture module is clean, so check every count is set
+          # and numeric; the live database can still add advisories.
+          for v in "${REACHABLE}" "${IMPORTED}" "${MODULE}"; do
+            case "${v}" in
+              ''|*[!0-9]*) echo "::error title=govulncheck::workflow outputs '${REACHABLE}|${IMPORTED}|${MODULE}' (want three non-negative integers)"; exit 1 ;;
+            esac
+          done
 
   # AI agent inventory (#102): check.py against the fixture repository, then
   # the composite on this repository, which carries no agent configuration
@@ -3702,8 +3732,8 @@ jobs:
   # Accessibility scan (#70): report.py against recorded axe results, then
   # live axe-core runs (runner Chrome) over the fixture site: report-only
   # (index.html carries known violations, clean.html none), the gate (must
-  # fail), clean.html alone under the gate (must pass) and a 404 path (must
-  # fail even in report-only mode).
+  # fail), clean.html alone under the gate (must pass), a 404 path and an
+  # off-origin URL (both must fail even in report-only mode).
   a11y:
     name: Accessibility Scan
     runs-on: blacksmith-2vcpu-ubuntu-2404
@@ -3757,6 +3787,16 @@ jobs:
           fail-on-violations: "false"
           output-dir: ${{ runner.temp }}/a11y-missing
 
+      # urls-file can come from a PR: a URL off the scanned origin must fail, even report-only.
+      - id: offsite
+        continue-on-error: true
+        uses: ./.github/actions/axe
+        with:
+          build-dir: tests/a11y/fixtures/site
+          urls-file: tests/a11y/fixtures/urls-offsite.txt
+          fail-on-violations: "false"
+          output-dir: ${{ runner.temp }}/a11y-offsite
+
       - name: Outcome
         env:
           PAGES: ${{ steps.live.outputs.page-count }}
@@ -3765,6 +3805,7 @@ jobs:
           GATE: ${{ steps.gate.outcome }}
           CLEAN_GATE: ${{ steps.clean.outcome }}
           MISSING: ${{ steps.missing.outcome }}
+          OFFSITE: ${{ steps.offsite.outcome }}
           OUT: ${{ runner.temp }}/a11y
         run: |
           err() { echo "::error title=a11y::$*"; exit 1; }
@@ -3778,8 +3819,8 @@ jobs:
           CLEAN="$(jq -r '.pages[] | select(.url | contains("/clean.html#main")) | .violations' "${OUT}/summary.json")"
           if [ "${CLEAN}" != "0" ]; then err "clean.html#main should have 0 violations, got '${CLEAN}'"; fi
           if [ ! -s "${OUT}/report.html" ]; then err "no HTML report"; fi
-          if [ "${GATE}|${CLEAN_GATE}|${MISSING}" != "failure|success|failure" ]; then
-            err "gate|clean|missing outcomes ${GATE}|${CLEAN_GATE}|${MISSING} (want failure|success|failure)"
+          if [ "${GATE}|${CLEAN_GATE}|${MISSING}|${OFFSITE}" != "failure|success|failure|failure" ]; then
+            err "gate|clean|missing|offsite outcomes ${GATE}|${CLEAN_GATE}|${MISSING}|${OFFSITE} (want failure|success|failure|failure)"
           fi
 
   # Dogfood a11y-scan.yml at the PR head on the fixture site, report-only.
@@ -4745,6 +4786,13 @@ jobs:
           KUBECONFORM: ${{ runner.temp }}/kubeconform
         run: tests/runtime-sensor/run.sh
 
+      - name: Enforcement-gate fixtures
+        run: bash tests/sensor-rules-lint/run.sh
+
+      # Needs helm (runner image) and network for the pinned charts.
+      - name: Deploy script checks
+        run: bash tests/runtime-sensor/deploy-test.sh
+
   # Runtime sensor on a throwaway kind cluster (#16): install with the custom
   # fixture rules, act like an attacker in a workload, and require the alert.
   runtime-sensor:
@@ -5250,6 +5298,11 @@ jobs:
         env:
           GITLEAKS: ${{ runner.temp }}/gitleaks
         run: tests/gitleaks-pii/run.sh
+
+      - name: PR-controlled gitleaks policy cannot bypass the gate
+        env:
+          GITLEAKS: ${{ runner.temp }}/gitleaks
+        run: bash tests/gitleaks/run.sh
 
   # Verified active-secret detection with TruffleHog.
   # Hard-fails on any verified secret; unverified matches are warnings in the
@@ -5862,24 +5915,14 @@ jobs:
         with:
           base-ref: ${{ github.event_name == 'push' && github.event.before || '' }}
           head-ref: ${{ github.event_name == 'push' && github.sha || '' }}
-          # tests/govulncheck/fixtures/module pins golang.org/x/text v0.3.6 on
-          # purpose: GO-2021-0113 (GHSA-ppp9-7jff-5vj2) is the reachable
-          # advisory and GO-2022-1059 (GHSA-69ch-w2m2-3vjp) the imported one
-          # that the govulncheck job asserts on. Nothing in this repo builds or
-          # ships it. allow-ghsas cannot be scoped to a path: remove these if a
-          # real module ever needs golang.org/x/text. The fixture's two other
-          # advisories (GO-2026-5970, GO-2026-6629) have no GHSA id. The same
-          # module carries the Go patent licence tag (BSD-3-Clause AND
+          # tests/govulncheck/fixtures/module pins golang.org/x/text v0.45.0
+          # (no known advisory); the vulnerable module the govulncheck job
+          # asserts on is generated at test time by
+          # tests/govulncheck/vulnerable-module.sh and never committed. The
+          # fixture carries the Go patent licence tag (BSD-3-Clause AND
           # LicenseRef-scancode-google-patent-license-golang) that every
           # golang.org/x module has: the licence exemption below is pinned to
-          # the fixture's version. osv-scanner skips it through
-          # tests/govulncheck/fixtures/module/osv-scanner.toml.
-          # GHSA-27vj-qcqg-25rc: fsspec 2025.3.0 in the garak composite's
-          # hash-locked requirements.txt (garak 0.17.0 caps datasets below 4,
-          # which caps fsspec). The advisory is template injection in
-          # ReferenceFileSystem; garak never opens one. Remove when garak
-          # 0.18.0 (fsspec 2026.9.0) clears the 7-day cooldown.
-          allow-ghsas: GHSA-ppp9-7jff-5vj2, GHSA-69ch-w2m2-3vjp, GHSA-27vj-qcqg-25rc
+          # the fixture's version.
           # MPL-2.0 tool run in CI, never redistributed (also used by the
           # terramate-opentofu-setup composite). typing-extensions is
           # Python-2.0.1 (PSF, permissive) and only installs for the CDK
@@ -5916,8 +5959,9 @@ jobs:
           # BSD, BSL-1.0, ISC, MIT, Zlib); all permissive or file-level copyleft.
           # tests/dr-check-cdk/fixtures/app and tests/cost-diff-cdk/fixtures/app
           # are synthesised in CI and never shipped; aws-cdk-lib bundles
-          # minimatch 10.2.5, which is
-          # BlueOak-1.0.0. Scoped to that version; bump it with the fixture.
+          # minimatch 11.0.9, @isaacs/nonrecursive-glob-match 1.1.0 and
+          # graceful-fs 4.2.12, which are BlueOak-1.0.0 (permissive). Scoped to
+          # those versions; bump them with the fixture.
           # tests/deepteam/project is a CI test install too: confident-trace
           # 0.1.16 (via deepeval) puts the full Apache-2.0 text in its licence
           # field, which the detector cannot read. deepeval's pytest plugins
@@ -5937,7 +5981,7 @@ jobs:
           # 8.0.2 (via @modelcontextprotocol/sdk, a Stagehand dependency)
           # declares BSD-2-Clause; the detector reports BSD-2-Clause AND JSON.
           # Neither is redistributed. Scoped to those versions.
-          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/confident-trace@0.1.16,pkg:pypi/pytest-repeat@0.9.4,pkg:pypi/pytest-rerunfailures@16.7,pkg:pypi/pyfiglet@1.0.4,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:pypi/tqdm,pkg:pypi/pygit2,pkg:pypi/fqdn,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6,pkg:npm/minimatch@10.2.5,pkg:pypi/mikeshardmind-base2048@1.0.4,pkg:pypi/datetime,pkg:pypi/zope-interface,pkg:pypi/orjson,pkg:pypi/pillow,pkg:pypi/torch,pkg:pypi/cvss@3.6,pkg:pypi/caido-server-auth@0.1.3,pkg:npm/json-schema@0.4.0,pkg:npm/json-schema-typed@8.0.2
+          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/confident-trace@0.1.16,pkg:pypi/pytest-repeat@0.9.4,pkg:pypi/pytest-rerunfailures@16.7,pkg:pypi/pyfiglet@1.0.4,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:pypi/tqdm,pkg:pypi/pygit2,pkg:pypi/fqdn,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.45.0,pkg:npm/minimatch@11.0.9,pkg:npm/%40isaacs/nonrecursive-glob-match@1.1.0,pkg:npm/graceful-fs@4.2.12,pkg:pypi/mikeshardmind-base2048@1.0.4,pkg:pypi/datetime,pkg:pypi/zope-interface,pkg:pypi/orjson,pkg:pypi/pillow,pkg:pypi/torch,pkg:pypi/cvss@3.6,pkg:pypi/caido-server-auth@0.1.3,pkg:npm/json-schema@0.4.0,pkg:npm/json-schema-typed@8.0.2
 
   # Unit and drift checks for the licence gate scripts (#69): the allowlist
   # resolution, the no-licence denial, and the doc and hook lists.
@@ -5973,8 +6017,7 @@ jobs:
       actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
       comment-summary-in-pr: never
       # Same exemptions as the dependency-review job above.
-      allow-ghsas: GHSA-ppp9-7jff-5vj2, GHSA-69ch-w2m2-3vjp, GHSA-27vj-qcqg-25rc
-      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/confident-trace@0.1.16,pkg:pypi/pytest-repeat@0.9.4,pkg:pypi/pytest-rerunfailures@16.7,pkg:pypi/pyfiglet@1.0.4,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:pypi/tqdm,pkg:pypi/pygit2,pkg:pypi/fqdn,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6,pkg:npm/minimatch@10.2.5,pkg:pypi/mikeshardmind-base2048@1.0.4,pkg:pypi/datetime,pkg:pypi/zope-interface,pkg:pypi/orjson,pkg:pypi/pillow,pkg:pypi/torch,pkg:pypi/cvss@3.6,pkg:pypi/caido-server-auth@0.1.3,pkg:npm/json-schema@0.4.0,pkg:npm/json-schema-typed@8.0.2
+      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/confident-trace@0.1.16,pkg:pypi/pytest-repeat@0.9.4,pkg:pypi/pytest-rerunfailures@16.7,pkg:pypi/pyfiglet@1.0.4,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:pypi/tqdm,pkg:pypi/pygit2,pkg:pypi/fqdn,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.45.0,pkg:npm/minimatch@11.0.9,pkg:npm/%40isaacs/nonrecursive-glob-match@1.1.0,pkg:npm/graceful-fs@4.2.12,pkg:pypi/mikeshardmind-base2048@1.0.4,pkg:pypi/datetime,pkg:pypi/zope-interface,pkg:pypi/orjson,pkg:pypi/pillow,pkg:pypi/torch,pkg:pypi/cvss@3.6,pkg:pypi/caido-server-auth@0.1.3,pkg:npm/json-schema@0.4.0,pkg:npm/json-schema-typed@8.0.2
 
   # Verify Terramate and OpenTofu are installed correctly.
   # Terramate stack steps are no-ops in this repo (no stacks defined).
@@ -6675,6 +6718,12 @@ jobs:
           python3 -I .github/actions/zap-api/soap_check.py http://127.0.0.1:8082 tests/dast-api/fixtures/service.wsdl
           if python3 -I .github/actions/zap-api/soap_check.py http://127.0.0.1:8083 tests/dast-api/fixtures/service.wsdl; then
             echo "::error title=dast-api::a WSDL naming another endpoint was accepted"; exit 1
+          fi
+          # A DTD could declare entities (billion laughs, external files): refused before parsing.
+          sed '1a <!DOCTYPE definitions [<!ENTITY x "y">]>' tests/dast-api/fixtures/service.wsdl > "${RUNNER_TEMP}/dtd.wsdl"
+          if out="$(python3 -I .github/actions/zap-api/soap_check.py http://127.0.0.1:8082 "${RUNNER_TEMP}/dtd.wsdl" 2>&1)" \
+            || ! grep -q 'a DTD is not allowed' <<< "${out}"; then
+            echo "::error title=dast-api::a WSDL with a DTD was not refused for its DTD: ${out}"; exit 1
           fi
 
       - name: The SQL injection needs the header

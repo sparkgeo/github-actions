@@ -1,0 +1,38 @@
+# Rendered-manifest shapes a text match on `image:` misses: quoted keys,
+# a space before the colon, flow style, a complex key, a JSON document and
+# a List. images.sh must report every image.
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: hook-
+spec:
+  template:
+    spec:
+      containers:
+        - name: a
+          "image": "example.invalid/one:1"
+---
+{"apiVersion":"v1","kind":"Pod","metadata":{"name":"p"},"spec":{"containers":[{"name":"b","image":"example.invalid/two:2"}]}}
+---
+apiVersion: v1
+kind: List
+items:
+  - apiVersion: v1
+    kind: Pod
+    metadata: {name: q}
+    spec:
+      initContainers:
+        - name: c
+          image : example.invalid/three:3
+      containers:
+        - {name: d, 'image': example.invalid/four}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: q2}
+spec:
+  containers:
+    - name: e
+      ? image
+      : example.invalid/five

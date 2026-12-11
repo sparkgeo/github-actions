@@ -87,6 +87,19 @@ python3 -I "${PY}" parse --log "${LOGS}/ok.txt" --package orient --rc 0 --output
 run "${O}" --gate --fail-on-unsupported
 { [ "${rc}" -eq 0 ] && grep -q '^| `orient` | verified |$' "${O}/verify-brief.md" && grep -q '^gobra=0$' "${O}/out.txt" && grep -q '^blocking=0$' "${O}/out.txt"; } || fail "verified package: $(cat "${O}/brief.log")"
 
+echo "== scope step: mapped paths with spaces and quotes keep their package; a key with a newline fails"
+SC="${TMP}/scope"; mkdir -p "${SC}/mod/geo dir" "${SC}/mod/q\"x"
+printf 'module example.com/m\n' > "${SC}/mod/go.mod"
+(cd "${SC}/mod" && git init -q)
+awk '/^    - id: scope$/ {s = 1} s && /^      run: \|$/ {r = 1; next} r && /^    - / {exit} r {sub(/^        /, ""); print}' "${ROOT}/.github/actions/gobra/action.yml" > "${SC}/scope.sh"
+jq -n '{files: {"geo dir/a.go": {rungs: ["gobra"]}, "q\"x/b.go": {rungs: ["gobra"]}, "other/c.go": {rungs: ["fuzz"]}}}' > "${SC}/map.json"
+(cd "${SC}/mod" && PACKAGES="" MAP="${SC}/map.json" OUT="${SC}/art" GITHUB_OUTPUT="${SC}/out" bash -euo pipefail "${SC}/scope.sh") > "${SC}/scope.log" 2>&1 || fail "scope: $(cat "${SC}/scope.log")"
+[ "$(paste -sd '|' "${SC}/art/packages.txt")" = 'geo dir|q"x' ] || fail "packages: $(cat "${SC}/art/packages.txt")"
+jq -n '{files: {"geo/a.go\nx.go": {rungs: ["gobra"]}}}' > "${SC}/nl.json"
+! (cd "${SC}/mod" && PACKAGES="" MAP="${SC}/nl.json" OUT="${SC}/art2" GITHUB_OUTPUT="${SC}/out" bash -euo pipefail "${SC}/scope.sh") > "${SC}/nl.log" 2>&1 \
+  || fail "a map key with a newline must fail the scope step"
+grep -q 'control character' "${SC}/art2/scope-error.txt" || fail "scope error: $(cat "${SC}/nl.log")"
+
 echo "== brief: no package in scope"
 D="${TMP}/none"; mkdir -p "${D}"
 run "${D}" --gate

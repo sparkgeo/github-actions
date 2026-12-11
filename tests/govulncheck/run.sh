@@ -3,7 +3,8 @@
 # module (one reachable advisory, one imported-not-called, two module-only),
 # plus inline streams for the failure paths and odd trace shapes.
 # Needs python3 and jq. The composite itself is exercised by the govulncheck
-# job in ci.yml against tests/govulncheck/fixtures/module.
+# job in ci.yml against the module vulnerable-module.sh writes at test time
+# (tests/govulncheck/fixtures/vulnerable, never committed).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -25,8 +26,13 @@ run() {  # <name> [args]; sets rc; writes $TMP/<name>.{log,out,summary,json}
 q() { jq -r "$2" "${TMP}/$1.json"; }
 output() { grep "^$2=" "${TMP}/$1.out" | cut -d= -f2-; }
 
+echo "== the generated module matches the recorded stream"
+bash "${HERE}/vulnerable-module.sh" "${TMP}/module"
+grep -qx 'require golang.org/x/text v0.3.6' "${TMP}/module/go.mod" || fail "generated module must pin x/text v0.3.6"
+[ "$(awk 'NR == 14 { print index($0, "language.MustParse") }' "${TMP}/module/main.go")" = "14" ] || fail "MustParse must sit on main.go:14, as in the recorded stream"
+
 echo "== fail-on reachable: one reachable advisory fails the gate"
-run gate --fail-on reachable --working-directory tests/govulncheck/fixtures/module
+run gate --fail-on reachable --working-directory tests/govulncheck/fixtures/vulnerable
 [ "${rc}" -eq 1 ] || fail "expected rc 1, got ${rc}: $(cat "${TMP}/gate.log")"
 [ "$(q gate '.counts | "\(.reachable) \(.imported) \(.module)"')" = "1 1 2" ] || fail "counts $(q gate .counts)"
 [ "$(q gate '.findings[0].id')" = "GO-2021-0113" ] && [ "$(q gate '.findings[0].level')" = "reachable" ] || fail "reachable first"
@@ -35,7 +41,7 @@ run gate --fail-on reachable --working-directory tests/govulncheck/fixtures/modu
 [ "$(q gate '.findings[0].aliases | join(",")')" = "CVE-2021-38561,GHSA-ppp9-7jff-5vj2" ] || fail "aliases"
 [ "$(q gate '.findings[] | select(.id == "GO-2022-1059") | "\(.level) \(.package)"')" = "imported golang.org/x/text/language" ] || fail "imported level keeps the package"
 [ "$(q gate '[.findings[] | select(.level == "module") | .id] | join(",")')" = "GO-2026-5970,GO-2026-6629" ] || fail "module-only ids"
-grep -q '^::error file=tests/govulncheck/fixtures/module/main.go,line=14,col=32,title=govulncheck GO-2021-0113::' "${TMP}/gate.log" || fail "inline error annotation: $(grep '::error' "${TMP}/gate.log")"
+grep -q '^::error file=tests/govulncheck/fixtures/vulnerable/main.go,line=14,col=32,title=govulncheck GO-2021-0113::' "${TMP}/gate.log" || fail "inline error annotation: $(grep '::error' "${TMP}/gate.log")"
 grep -q '^::notice title=govulncheck GO-2022-1059 (imported but not called)::' "${TMP}/gate.log" || fail "notice for the imported advisory"
 ! grep -q 'GO-2026-5970' <(grep -E '^::(error|notice)' "${TMP}/gate.log") || fail "module-only advisories must not annotate"
 grep -q '^## govulncheck: 1 reachable, 1 imported but not called, 2 module-only' "${TMP}/gate.summary" || fail "summary heading: $(head -1 "${TMP}/gate.summary")"

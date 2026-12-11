@@ -80,6 +80,13 @@ run dest --baseline "${TMP}/dest-base.json" --fail-on-new-sinks
 grep -qF 'new destination `https://api.example-crm.com/v1/contacts` on an existing sink' "${TMP}/dest.md" || fail "destination listed in the comment"
 [ "$(grep '^new-third-party-count=' "${TMP}/dest.out" | cut -d= -f2)" = "1" ] || fail "destination counted once"
 
+echo "== the gate without a baseline fails closed; an explicit bootstrap passes and is marked"
+run gatenobase --fail-on-new-sinks
+{ [ "${rc}" -eq 1 ] && grep -q '^::error title=pii-dataflow::fail-on-new-sinks has no baseline' "${TMP}/gatenobase.log"; } || fail "gate without baseline: $(cat "${TMP}/gatenobase.log")"
+[ "$(jq -r '.baseline' "${TMP}/gatenobase.json")" = "false" ] || fail "report still written, marked without baseline"
+run bootstrap --fail-on-new-sinks --allow-no-baseline
+[ "${rc}" -eq 0 ] || fail "bootstrap rc ${rc}: $(cat "${TMP}/bootstrap.log")"
+
 echo "== a baseline path that does not exist is an error, not a first run"
 run nobase --baseline "${TMP}/missing.json" --fail-on-new-sinks
 { [ "${rc}" -eq 1 ] && grep -q '^::error title=pii-dataflow::baseline .* does not exist' "${TMP}/nobase.log"; } || fail "missing baseline: $(cat "${TMP}/nobase.log")"

@@ -5,9 +5,10 @@ package main
 # as a Deployment). Other CRDs are not checked.
 pod_spec := input.spec if input.kind == "Pod"
 
-pod_spec := input.spec.template.spec if {
-	input.kind in {"Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "ReplicationController", "Job", "Rollout"}
-}
+# Kinds with the pod template at spec.template; tags.rego labels the same set.
+template_kinds := {"Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "ReplicationController", "Job", "Rollout"}
+
+pod_spec := input.spec.template.spec if input.kind in template_kinds
 
 pod_spec := input.spec.jobTemplate.spec.template.spec if input.kind == "CronJob"
 

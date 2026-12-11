@@ -100,6 +100,13 @@ jobs:
           # Blacksmith git mirror and leave this history unreadable.
           dissociate: true
 
+      - name: actions-ref is a commit SHA
+        shell: bash
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error title=actions-ref::actions-ref must be the 40-character commit SHA this workflow is pinned to, not a branch or tag"; exit 1; }
+
       # Load the composite actions at the caller-pinned ref into a fixed path,
       # then invoke them locally. Keeps the action reference immutable (no
       # mutable cross-repo @main) while honouring the repo's SHA-pin policy.
@@ -181,21 +188,28 @@ jobs:
 
       # One comment per PR, found by its marker among this token's own comments
       # and edited in place, so another workflow's bot comment is never
-      # overwritten.
+      # overwritten. The comment rolls, so it names the commit it verified and
+      # is skipped once the PR head has moved on; gate merges on the check.
       - name: Post the brief
         if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
           BRIEF: verify/verify-brief.md
         run: |
           set -euo pipefail
           [ -f "${BRIEF}" ] || exit 0
           marker="$(head -n 1 "${BRIEF}")"
-          body="$(jq -n --rawfile r "${BRIEF}" '{body: $r}')"
+          body="$(jq -n --rawfile r "${BRIEF}" --arg sha "${HEAD}" '{body: ($r + "\n\nResults for commit " + $sha + ".\n")}')"
           post() {
-            local existing
+            local existing current
+            current="$(gh api "repos/${REPO}/pulls/${PR}" --jq .head.sha)" || return 1
+            if [ "${current}" != "${HEAD}" ]; then
+              echo "::notice title=verify-gobra::PR head moved from ${HEAD} to ${current}; not posting results for an outdated commit"
+              return 0
+            fi
             existing="$(gh api --paginate "repos/${REPO}/issues/${PR}/comments" \
               --jq '.[] | select(.user.login == "github-actions[bot]") | [.id, (.body | split("\n") | .[0])] | @tsv' \
               | awk -F '\t' -v m="${marker}" '$2 == m && !f { print $1; f = 1 }')" || return 1
@@ -212,8 +226,12 @@ jobs:
       - name: Gate
         env:
           GATE: verify/gate.json
+          RESULT: ${{ needs.gobra.result }}
+          BLOCKING: ${{ needs.gobra.outputs.blocking }}
         run: |
           [ -f "${GATE}" ] || { echo "::error title=verify-gobra::no gate.json; the verify job did not finish"; exit 1; }
           jq -r '.warn[] | "  warn: " + .' "${GATE}"
           jq -r '.fail[] | "  FAIL: " + .' "${GATE}"
           jq -e '.fail | length == 0' "${GATE}" > /dev/null
+          # gate.json comes from the job that ran the PR's code: its own result and output must agree.
+          { [ "${RESULT}" = "success" ] && [ "${BLOCKING}" = "0" ]; } || { echo "::error title=verify-gobra::verify job did not succeed with zero blocking (result ${RESULT}, blocking '${BLOCKING}')"; exit 1; }

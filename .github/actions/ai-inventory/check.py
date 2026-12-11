@@ -27,6 +27,24 @@ import json
 import os
 import re
 import sys
+import tempfile
+
+
+def _contained(path, *roots):
+    """Resolve path and refuse it unless it sits under one of roots (default: workspace, runner temp, system temp)."""
+    roots = roots or (os.environ.get("GITHUB_WORKSPACE") or os.getcwd(), os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), tempfile.gettempdir())
+    p = os.path.realpath(path)
+    for r in roots:
+        r = os.path.realpath(r)
+        if p == r or p.startswith(r + os.sep):
+            return p
+    raise SystemExit(f"::error::path {path!r} is outside the workspace and runner temp")
+
+
+# The bundled patterns file lives in this action's own checkout, outside the workspace when used remotely.
+_ROOTS = (os.environ.get("GITHUB_WORKSPACE") or os.getcwd(), os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(),
+          tempfile.gettempdir(), os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", ".."))
+
 
 REQUIRED_COLUMNS = ["name", "config path", "provider", "class", "risk tier", "lifecycle state", "credential",
                     "permitted tools and data classes", "write access to production", "human approval required",
@@ -70,7 +88,7 @@ def glob_to_regex(pattern):
 def load_patterns(path, extra):
     pats = []
     if path:
-        for line in open(path):
+        for line in open(_contained(path, *_ROOTS)):
             line = line.split("#", 1)[0].strip()
             if line:
                 pats.append(line)
@@ -120,7 +138,7 @@ def parse_inventory(path):
     """Return (rows, errors). rows: list of dicts keyed by normalised header."""
     if not os.path.exists(path):
         return [], [f"inventory {path} does not exist"]
-    lines = open(path).read().split("\n")
+    lines = open(_contained(path)).read().split("\n")
     for i, line in enumerate(lines):
         is_header = (line.strip().startswith("|") and "config path" in line.lower()
                      and i + 1 < len(lines) and re.match(r"^\s*\|?\s*:?-{3,}", lines[i + 1]))

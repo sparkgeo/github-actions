@@ -22,6 +22,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 
 # -I leaves the script directory off sys.path; riskglobs.py is stdlib only
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "verify-map"))
@@ -30,9 +31,20 @@ from riskglobs import HIGH_RISK_GLOBS, glob_match  # noqa: E402
 CORPUS_RE = re.compile(r"^(?:(?P<pkg>.+)/)?testdata/fuzz/(?P<target>[^/]+)/(?P<file>[^/]+)$")
 
 
+def _contained(path, *roots):
+    """Resolve path and refuse it unless it sits under one of roots (default: workspace, runner temp, system temp)."""
+    roots = roots or (os.environ.get("GITHUB_WORKSPACE") or os.getcwd(), os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), tempfile.gettempdir())
+    p = os.path.realpath(path)
+    for r in roots:
+        r = os.path.realpath(r)
+        if p == r or p.startswith(r + os.sep):
+            return p
+    raise SystemExit(f"::error::path {path!r} is outside the workspace and runner temp")
+
+
 def read_lines(p):
     try:
-        with open(p, encoding="utf-8", errors="ignore") as fh:
+        with open(_contained(p), encoding="utf-8", errors="ignore") as fh:
             return [l.strip() for l in fh if l.strip()]
     except OSError:
         return []
@@ -40,7 +52,7 @@ def read_lines(p):
 
 def status(art, name):
     try:
-        with open(f"{art}/status/{name}") as fh:
+        with open(_contained(f"{art}/status/{name}", art)) as fh:
             return int(fh.read().strip())
     except (OSError, ValueError):
         return None

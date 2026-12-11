@@ -15,10 +15,12 @@ description: |
   started.
 
   local-only (default true) runs `inspect`, which connects to those servers
-  and reads their descriptions on the runner only. local-only=false also runs
-  `scan`, which sends the descriptions to the Snyk analysis API and gates on
-  its risk scores with fail-on. Allowlisted servers run as the runner user
-  with the workspace as working directory: call it with no secrets in the job.
+  and reads their descriptions on the runner only. local-only=false also
+  sends the descriptions (and skills) to the Snyk analysis API from a separate
+  step that starts no server and gates on its risk scores with fail-on;
+  snyk-token reaches only that step, never a process an MCP server can see.
+  Allowlisted servers run as the runner user with the workspace as working
+  directory: call it with no secrets in the job.
 
   Required permissions on the calling job: contents: read.
 inputs:
@@ -91,10 +93,10 @@ runs:
         BUNDLED: ${{ github.action_path }}/../../../policies/ai/mcp-allowlist.json
         LOCAL_ONLY: ${{ inputs.local-only }}
         FAIL_ON: ${{ inputs.fail-on }}
-        SNYK_TOKEN: ${{ inputs.snyk-token }}
+        HAS_TOKEN: ${{ inputs.snyk-token != '' }}
       run: |
         set -euo pipefail
-        if [ "${LOCAL_ONLY}" != "true" ] && [ -z "${SNYK_TOKEN}" ]; then
+        if [ "${LOCAL_ONLY}" != "true" ] && [ "${HAS_TOKEN}" != "true" ]; then
           echo "::error title=mcp-scan::local-only: false needs snyk-token; the analysis API rejects requests without one"
           exit 1
         fi
@@ -108,13 +110,13 @@ runs:
     # its own venv, out of the repository's Python environment. --no-skills:
     # skills are hashed by check.py; inspect only reads MCP servers. timeout
     # bounds the whole run for callers without a job timeout-minutes.
+    # No SNYK_TOKEN here: this step starts the MCP servers.
     - id: inspect
       shell: bash
       env:
         CONFIGS: ${{ steps.configs.outputs.list }}
         TIMEOUT: ${{ inputs.server-timeout }}
         LOCAL_ONLY: ${{ inputs.local-only }}
-        SNYK_TOKEN: ${{ inputs.snyk-token }}
       run: |
         set -euo pipefail
         OUT="${RUNNER_TEMP}/mcp-scan"
@@ -138,11 +140,23 @@ runs:
         if [ "${LOCAL_ONLY}" != "true" ]; then
           SKILL_DIRS=()
           if [ -d .claude/skills ]; then SKILL_DIRS=(.claude/skills); fi
-          # scan sends tool descriptions to api.snyk.io with SNYK_TOKEN; no --ci
-          # so check.py applies fail-on and treats an empty or failed response as an error
-          "${SCAN[@]}" scan --json --dangerously-run-mcp-servers \
-            --server-timeout "${TIMEOUT}" --storage-file "${OUT}/store" "${FILES[@]}" "${SKILL_DIRS[@]}" > "${OUT}/scan.json"
+          # What `scan` would send: servers and skills, collected without the token.
+          "${SCAN[@]}" inspect --json --dangerously-run-mcp-servers \
+            --server-timeout "${TIMEOUT}" --storage-file "${OUT}/store" "${FILES[@]}" "${SKILL_DIRS[@]}" > "${OUT}/analysis-input.json"
+          echo "analyze=true" >> "${GITHUB_OUTPUT}"
         fi
+
+    # Sends the collected descriptions to api.snyk.io with SNYK_TOKEN and starts
+    # no server; check.py applies fail-on and treats an empty or failed response as an error.
+    - id: analyze
+      if: steps.inspect.outputs.analyze == 'true'
+      shell: bash
+      env:
+        OUT: ${{ steps.inspect.outputs.dir }}
+        SNYK_TOKEN: ${{ inputs.snyk-token }}
+      run: |
+        set -euo pipefail
+        timeout 15m "${OUT}/venv/bin/python" -I "${GITHUB_ACTION_PATH}/analyze.py" "${OUT}/analysis-input.json" "${OUT}/scan.json"
 
     - id: check
       shell: bash

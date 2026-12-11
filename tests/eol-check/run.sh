@@ -4,7 +4,7 @@
 #   python 3.8 (.python-version)         end of life 2024-10-07  -> eol
 #   go 1.25 (.tool-versions)             end of life 2026-08-19  -> eol
 #   postgresql 14 (db/Dockerfile)        end of life 2026-11-12  -> warn (28 days)
-#   python 3.12, nodejs 22 (x2), go 1.26                          -> ok
+#   python 3.12, nodejs 22 (x2), go 1.27                          -> ok
 # plus the explicit products input, production false, and a fail-open run
 # where the API is unreachable but the cache holds the last response. The issue
 # step runs twice against a fake gh: the first run opens one issue per
@@ -27,7 +27,7 @@ status_of() { jq -r '[.[] | "\(.product):\(.cycle):\(.status)\(if .severity != "
 
 run --api "${API}" --cache "${WORK}/cache" > "${WORK}/out"
 check "detection and classification" "$(status_of)" \
-  "go:1.25:eol:high go:1.26:ok nodejs:22:ok nodejs:22:ok postgresql:14:warn python:3.12:ok python:3.8:eol:high"
+  "go:1.25:eol:high go:1.27:ok nodejs:22:ok nodejs:22:ok postgresql:14:warn python:3.12:ok python:3.8:eol:high"
 check "counts" "$(tr '\n' ' ' < "${WORK}/out")" "eol-count=2 warn-count=1 unknown-count=0 "
 check "annotation on the Dockerfile" "$(grep -c '::warning file=[^,]*db/Dockerfile,title=eol-check::postgresql 14' "${WORK}/stderr")" "1"
 

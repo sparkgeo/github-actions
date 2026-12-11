@@ -93,6 +93,7 @@ runs:
       shell: bash
       env:
         PATHS: ${{ inputs.paths }}
+        MANIFEST: ${{ inputs.manifest }}
         BIN: ${{ steps.install.outputs.bin }}
       run: |
         set -euo pipefail
@@ -105,6 +106,25 @@ runs:
         ROOT="$(pwd)"
         mkdir -p "${OUT}/cwd"
         IFS=',' read -r -a TARGETS <<< "${PATHS:-.}"
+        # A model the code loads at runtime is scanned even outside paths; report.py fails one left unscanned.
+        if [ -n "${PATHS}" ] && [ -f "${MANIFEST}" ]; then
+          while IFS= read -r p; do TARGETS+=("${p}"); done < <(python3 -I - "${MANIFEST}" "${PATHS}" <<'PY'
+        import json, os, posixpath, sys
+        covered = [posixpath.normpath(t.strip()) for t in sys.argv[2].split(",") if t.strip()]
+        try:
+            models = json.load(open(sys.argv[1])).get("models", [])
+        except (OSError, ValueError, AttributeError):
+            models = []  # report.py reports an unreadable manifest
+        for m in models:
+            p = m.get("path") if isinstance(m, dict) else None
+            if not isinstance(p, str) or not p or any(c in p for c in ",\r\n") or not os.path.exists(p):
+                continue
+            n = posixpath.normpath(p)
+            if not any(c == "." or n == c or n.startswith(c + "/") for c in covered):
+                print(n)
+        PY
+          )
+        fi
         REPORTS=()
         for i in "${!TARGETS[@]}"; do
           T="$(echo "${TARGETS[$i]}" | xargs)"

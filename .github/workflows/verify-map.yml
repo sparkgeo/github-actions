@@ -86,6 +86,13 @@ jobs:
           # history unreadable ("Could not read <sha>") once it finishes.
           dissociate: true
 
+      - name: actions-ref is a commit SHA
+        shell: bash
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error title=actions-ref::actions-ref must be the 40-character commit SHA this workflow is pinned to, not a branch or tag"; exit 1; }
+
       # Load the composite action at the caller-pinned ref into a fixed path,
       # then invoke it locally. Immutable only when the caller pins
       # actions-ref to a SHA. Sparse: the composite and its schema only.

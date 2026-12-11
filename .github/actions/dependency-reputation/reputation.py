@@ -31,11 +31,14 @@ Standard library only (needs 3.11 for tomllib); run with python3 -I.
 
 import argparse
 import fnmatch
+import ipaddress
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import tomllib
@@ -312,7 +315,37 @@ def added_packages(base_sha, ecosystems, exclude):
     return out
 
 
+def _contained(path, *roots):
+    """Resolve path and refuse it unless it sits under one of roots (default: workspace, runner temp, system temp)."""
+    roots = roots or (os.environ.get("GITHUB_WORKSPACE") or os.getcwd(), os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), tempfile.gettempdir())
+    p = os.path.realpath(path)
+    for r in roots:
+        r = os.path.realpath(r)
+        if p == r or p.startswith(r + os.sep):
+            return p
+    raise SystemExit(f"::error::path {path!r} is outside the workspace and runner temp")
+
+
 # --- deps.dev client with a file cache --------------------------------------
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # deps.dev answers directly: a redirect is an error, never followed
+
+
+OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def public_host(url):
+    """Refuse a non-http(s) URL or a host that resolves to a private, loopback or link-local address."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("https", "http") or not parts.hostname:
+        raise urllib.error.URLError(f"refused {parts.scheme or 'no'} scheme; deps.dev is reached over https")
+    # shortcut: resolved here and again by urlopen, so DNS rebinding between the two is not caught; pin the address if the API URL ever becomes an input
+    for info in socket.getaddrinfo(parts.hostname, parts.port or 443, proto=socket.IPPROTO_TCP):
+        ip = ipaddress.ip_address(info[4][0].split("%")[0])
+        if not ip.is_global:
+            raise urllib.error.URLError(f"refused {parts.hostname}: resolves to non-public address {ip}")
 
 class DepsDev:
     def __init__(self, cache_dir, offline, api=API):
@@ -323,9 +356,10 @@ class DepsDev:
 
     def _get(self, url):
         req = urllib.request.Request(url, headers={"User-Agent": "sparkgeo-github-actions dependency-reputation"})
+        public_host(url)
         for attempt in range(RETRIES):
             try:
-                with urllib.request.urlopen(req, timeout=30) as r:
+                with OPENER.open(req, timeout=30) as r:
                     return json.load(r)
             except urllib.error.HTTPError as exc:
                 if exc.code == 404:
@@ -448,7 +482,7 @@ def write_report(path, packages, args):
                  "A stale or unmaintained direct dependency is a Medium finding (Step 25): name a replacement or an owned fork. "
                  "Data: deps.dev (OSV advisories, OpenSSF Scorecard).")
     text = "\n".join(lines) + "\n"
-    with open(path, "w") as f:
+    with open(_contained(path), "w") as f:
         f.write(text)
     return text
 

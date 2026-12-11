@@ -132,6 +132,31 @@ for name in example-crm.com Sinks.ThirdParties.API.api.example-crm.com; do
   [ "${rc}" -eq 0 ] || fail "${name} must match: $(cat "${TMP}/dom.log")"
 done
 
+echo "== public suffixes cover nothing; the registrable label under a two-part suffix does"
+jq '.sinks.third_parties["Sinks.ThirdParties.API.api.vendor.com.au"] = {"name": "vendor", "destinations": ["https://api.vendor.com.au/v1/send"], "sources": [], "files": []}' \
+  "${FIX}/privado-report.json" > "${TMP}/privado-au.json"
+for name in com co.uk com.au au; do
+  sed "s/sinks: \[sendgrid, example-crm\]/sinks: [sendgrid, example-crm, ${name}]/" "${TMP}/complete.yml" > "${TMP}/psl.yml"
+  run psl "${TMP}/psl.yml" --inventory "${FIX}/inventory.json" --privado "${TMP}/privado-au.json"
+  { [ "${rc}" -eq 1 ] && grep -q 'third-party sink Sinks.ThirdParties.API.api.vendor.com.au' "${TMP}/psl.log"; } || fail "public suffix ${name} must not cover api.vendor.com.au"
+done
+for name in vendor vendor.com.au; do
+  sed "s/sinks: \[sendgrid, example-crm\]/sinks: [sendgrid, example-crm, ${name}]/" "${TMP}/complete.yml" > "${TMP}/psl.yml"
+  run psl "${TMP}/psl.yml" --inventory "${FIX}/inventory.json" --privado "${TMP}/privado-au.json" --fail-on all
+  [ "${rc}" -eq 0 ] || fail "${name} must cover api.vendor.com.au: $(cat "${TMP}/psl.log")"
+done
+
+echo "== an inventory or privado report of the wrong shape is an input error at every fail-on level"
+printf '{}' > "${TMP}/empty.json"
+printf '{"resources": "nope"}' > "${TMP}/inv-str.json"
+printf '{"sinks": {}, "dataFlow": {"storages": []}}' > "${TMP}/rep-nothird.json"
+for args in "--inventory ${TMP}/empty.json" "--inventory ${TMP}/inv-str.json" "--privado ${TMP}/empty.json" "--privado ${TMP}/rep-nothird.json"; do
+  # shellcheck disable=SC2086  # args holds one flag and one path without spaces
+  run shape "${TMP}/complete.yml" ${args} --fail-on none
+  # shellcheck disable=SC2016  # the backticks are literal
+  { [ "${rc}" -eq 1 ] && grep -q '^::error title=ropa::.*\(has no `resources` list\|has neither `sinks.third_parties`\)' "${TMP}/shape.log"; } || fail "wrong shape ${args}: $(cat "${TMP}/shape.log")"
+done
+
 echo "== raw privado.json works like report.json (quoted apiUrl, domains fallback)"
 cat > "${TMP}/privado-raw.json" <<'EOT'
 {"dataFlow": {"third_parties": [

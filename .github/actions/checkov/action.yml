@@ -10,7 +10,8 @@ description: |
   failed check. Gate semantics follow docs/gate-policy.md: without a Prisma
   Cloud API key checkov reports no severities, so every finding counts as
   `high`; `fail-on-severity: high` (default) blocks on any finding, `none`
-  reports only. A Prisma Cloud key in the environment is ignored. The
+  reports only. Files checkov cannot parse fail the step at every
+  threshold, `none` included. A Prisma Cloud key in the environment is ignored. The
   `helm` and `kustomize` frameworks need their binary on PATH; the step
   fails when a chart or overlay would otherwise be skipped silently.
 

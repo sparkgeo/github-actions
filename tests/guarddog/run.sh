@@ -80,6 +80,10 @@ check "suspicious only reports at fail-on-severity high" "$(count blocking)/$(co
 printf '{"pypi:Odd@1.0.0": "requirements.txt", "npm:gone@3.0.0": "package-lock.json"}' > "${WORK}/sources.json"
 status=0; gate --fail-on-severity high > "${WORK}/out" || status=$?
 check "a listed pin with no result blocks; PyPI names compare normalised" "$(count blocking)/$(count error)/${status}" "1/1/1"
+printf '{"npm:gone@3.0.0": "https://npm.internal.example/gone-3.0.0.tgz"}' > "${WORK}/private.json"
+status=0; gate --fail-on-severity high > "${WORK}/out" || status=$?
+check "a private-registry pin blocks as unanalysed and names its origin" "$(count blocking)/${status}/$(grep -c 'gone@3.0.0: from https://npm.internal.example' "${WORK}/stderr")" "1/1/1"
+rm "${WORK}/private.json"
 
 # An exception scoped to another ecosystem clears nothing; one the PR adds is called out.
 echo '{}' > "${WORK}/sources.json"

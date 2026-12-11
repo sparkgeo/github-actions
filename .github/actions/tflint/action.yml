@@ -64,13 +64,18 @@ runs:
         # Installed to RUNNER_TEMP and invoked by absolute path; avoids GITHUB_PATH.
         install "${TMP}/tflint" "${RUNNER_TEMP}/tflint"
 
-    - name: Run tflint
+    # Every plugin download happens here, before any plugin runs. Plugins come
+    # from the repo's .tflint.hcl (pull-request controlled), so the lint steps
+    # below run without the token: a plugin, or a process it leaves behind,
+    # must find no token in this or any later step of the composite.
+    - name: Initialise tflint plugins
+      id: init
       shell: bash
       env:
         DIRECTORY: ${{ inputs.directory }}
-        FAIL_ON: ${{ inputs.fail-on-severity }}
-        MIN_SEVERITY: ${{ inputs.minimum-failure-severity }}
-        MATCHER: ${{ github.action_path }}/tflint-matcher.json
+        REQUIRE_TAGS: ${{ inputs.require-tags }}
+        PROVIDER: ${{ inputs.tags-provider }}
+        TAGS_DIR: ${{ github.action_path }}/../../../policies/tags/tflint
         # tflint --init pulls plugins from .tflint.hcl; the token lifts the
         # anonymous GitHub API rate limit on those downloads.
         GITHUB_TOKEN: ${{ github.token }}
@@ -78,6 +83,25 @@ runs:
         set -euo pipefail
         cd "${DIRECTORY}"
         "${RUNNER_TEMP}/tflint" --init
+        # An unknown provider is reported by the tagging step; there is nothing to init for it.
+        case "${PROVIDER}" in aws|azurerm) ;; *) exit 0 ;; esac
+        CONFIG="${TAGS_DIR}/${PROVIDER}.tflint.hcl"
+        if [ "${REQUIRE_TAGS}" = "true" ] && [ -f "${CONFIG}" ]; then
+          "${RUNNER_TEMP}/tflint" --init --config "$(cd "${TAGS_DIR}" && pwd)/${PROVIDER}.tflint.hcl"
+        fi
+
+    - name: Run tflint
+      shell: bash
+      env:
+        DIRECTORY: ${{ inputs.directory }}
+        FAIL_ON: ${{ inputs.fail-on-severity }}
+        MIN_SEVERITY: ${{ inputs.minimum-failure-severity }}
+        MATCHER: ${{ github.action_path }}/tflint-matcher.json
+      run: |
+        set -euo pipefail
+        # A caller's job-level env could still carry one.
+        unset GITHUB_TOKEN GH_TOKEN
+        cd "${DIRECTORY}"
         echo "::add-matcher::${MATCHER}"
         # compact format = "file:line:col: Severity - message (rule)", which the
         # problem matcher turns into inline PR annotations.
@@ -99,7 +123,7 @@ runs:
     # fail-on-severity high, medium and low and only reports at critical and
     # none. Runs even when the first pass found issues, so both are reported.
     - name: Enforce tagging standard
-      if: ${{ !cancelled() && inputs.require-tags == 'true' && steps.install.outcome == 'success' }}
+      if: ${{ !cancelled() && inputs.require-tags == 'true' && steps.init.outcome == 'success' }}
       shell: bash
       env:
         DIRECTORY: ${{ inputs.directory }}
@@ -108,9 +132,9 @@ runs:
         TAGS_DIR: ${{ github.action_path }}/../../../policies/tags/tflint
         MATCHER: ${{ github.action_path }}/tflint-matcher.json
         ROOTS_SCRIPT: ${{ github.action_path }}/tag-roots.py
-        GITHUB_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
+        unset GITHUB_TOKEN GH_TOKEN
         case "${PROVIDER}" in
           aws|azurerm) ;;
           *) echo "::error title=tflint::tags-provider must be aws or azurerm, got '${PROVIDER}'"; exit 2 ;;
@@ -127,7 +151,6 @@ runs:
         # root's provider default_tags, so every resource in it looks untagged.
         python3 -I "${ROOTS_SCRIPT}" . > "${RUNNER_TEMP}/tflint-tag-roots"
         mapfile -t ROOTS < "${RUNNER_TEMP}/tflint-tag-roots"
-        "${RUNNER_TEMP}/tflint" --init --config "${CONFIG}"
         echo "::add-matcher::${MATCHER}"
         rc=0
         for root in "${ROOTS[@]}"; do

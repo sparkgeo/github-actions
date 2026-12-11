@@ -36,8 +36,21 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+
+
+def _contained(path, *roots):
+    """Resolve path and refuse it unless it sits under one of roots (default: workspace, runner temp, system temp)."""
+    roots = roots or (os.environ.get("GITHUB_WORKSPACE") or os.getcwd(), os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), tempfile.gettempdir())
+    p = os.path.realpath(path)
+    for r in roots:
+        r = os.path.realpath(r)
+        if p == r or p.startswith(r + os.sep):
+            return p
+    raise SystemExit(f"::error::path {path!r} is outside the workspace and runner temp")
+
 
 TITLE = "asset-inventory"
 MARKER = "<!-- asset-inventory -->"
@@ -105,7 +118,7 @@ def usage_error(msg):
 
 def read_json(path):
     try:
-        with open(path) as f:
+        with open(_contained(path)) as f:
             return json.load(f)
     except (OSError, ValueError) as e:
         warn(f"{path} skipped: {e}")

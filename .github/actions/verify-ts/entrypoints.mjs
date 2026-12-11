@@ -5,67 +5,130 @@
 // Parses each listed file with the project's own `typescript` and reports its
 // exported functions (declarations and exported const arrow/function
 // expressions). A parameter is untrusted when it has no type annotation or is
-// typed `unknown` or `any`. A function is validated when its body calls a
-// schema parser: `.parse`, `.safeParse`, `.parseAsync`, `.safeParseAsync`
-// (zod, valibot's `v.parse`) on anything but a built-in or Node parser
-// (`JSON.parse`, `Date.parse`, `url.parse`, `qs.parse` do not validate), or a
-// bare `parse`/`safeParse` imported from valibot. An exported function with an untrusted parameter and no parse is
-// an unvalidated entry point. Branded types (`.brand<`, `__brand`) are counted.
+// typed `unknown` or `any`. A function is validated when its own body (not a
+// nested callback) passes every untrusted parameter, or a value derived from
+// it, to a schema parser: a `parse`, `safeParse`, `parseAsync` or
+// `safeParseAsync` the type checker resolves to zod's or valibot's own
+// declarations, so a project method that merely shares the name (an identity
+// `parse`, `JSON.parse`, `qs.parse`) does not count. A `safeParse*` whose
+// result is dropped, or a `parseAsync` neither awaited nor used, does not
+// count either. An exported function with an untrusted parameter and no such
+// parse is an unvalidated entry point. Branded types (`.brand<`, `__brand`)
+// are counted.
 import { createRequire } from "node:module";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const [projectDir, listFile, outFile] = process.argv.slice(2);
 const require = createRequire(path.join(path.resolve(projectDir), "package.json"));
 const ts = require("typescript");
 const PARSERS = new Set(["parse", "safeParse", "parseAsync", "safeParseAsync"]);
-const NOT_SCHEMAS = new Set(["JSON", "Date", "Number", "url", "URL", "qs", "querystring", "path", "Intl"]);
+const SCHEMA_LIB = /[\\/]node_modules[\\/](zod|valibot)[\\/]/;
 
-// root identifier of a.b.c(...) -> "a"
-function root(e) {
-  while (ts.isPropertyAccessExpression(e) || ts.isCallExpression(e)) e = e.expression;
-  return ts.isIdentifier(e) ? e.text : "";
+const files = readFileSync(listFile, "utf8").split("\n").map((l) => l.trim()).filter(Boolean);
+// One program over the listed files with the project's tsconfig, so a schema
+// imported from another module still resolves to its library declaration.
+let options = { allowJs: true, module: ts.ModuleKind.CommonJS, moduleResolution: ts.ModuleResolutionKind.NodeJs, target: ts.ScriptTarget.Latest, jsx: ts.JsxEmit.Preserve };
+const cfg = ts.findConfigFile(path.resolve(projectDir), ts.sys.fileExists);
+if (cfg) {
+  const r = ts.readConfigFile(cfg, ts.sys.readFile);
+  if (!r.error) options = ts.parseJsonConfigFileContent(r.config, ts.sys, path.dirname(cfg)).options;
+}
+const program = ts.createProgram(files.map((f) => path.resolve(projectDir, f)).filter((f) => existsSync(f)), { ...options, noEmit: true });
+const checker = program.getTypeChecker();
+
+// the declarations a call resolves to (signature first, then the callee's symbol)
+function declarations(call) {
+  const d = checker.getResolvedSignature(call)?.getDeclaration();
+  if (d) return [d];
+  const c = call.expression;
+  let sym = checker.getSymbolAtLocation(ts.isPropertyAccessExpression(c) ? c.name : c);
+  if (sym && sym.flags & ts.SymbolFlags.Alias) sym = checker.getAliasedSymbol(sym);
+  return sym?.declarations ?? [];
 }
 
-// local names bound to valibot's parse functions: import { parse, safeParse as sp } from "valibot"
-function valibotNames(sf) {
-  const names = new Set();
-  for (const st of sf.statements) {
-    if (!ts.isImportDeclaration(st) || st.moduleSpecifier.text !== "valibot") continue;
-    const nb = st.importClause?.namedBindings;
-    if (nb && ts.isNamedImports(nb)) {
-      for (const el of nb.elements) if (PARSERS.has((el.propertyName ?? el.name).text)) names.add(el.name.text);
-    }
+// the parser's name when the call is zod's or valibot's own parse, else ""
+function schemaParser(call) {
+  for (const d of declarations(call)) {
+    const name = ts.getNameOfDeclaration(d)?.getText() ?? "";
+    if (PARSERS.has(name) && SCHEMA_LIB.test(d.getSourceFile().fileName)) return name;
   }
-  return names;
+  return "";
 }
 
-function validated(node, bare) {
-  let found = false;
+// false when the call's result is thrown away: a dropped safeParse proves
+// nothing, and an unawaited parseAsync rejects after the function returned
+function counts(call, name) {
+  let n = call, awaited = false;
+  for (;;) {
+    const p = n.parent;
+    if (ts.isParenthesizedExpression(p)) n = p;
+    else if (ts.isAwaitExpression(p)) { n = p; awaited = true; }
+    else break;
+  }
+  const dropped = ts.isExpressionStatement(n.parent) || ts.isVoidExpression(n.parent);
+  if (!dropped) return true;
+  return name === "parse" || (name === "parseAsync" && awaited);
+}
+
+// visits a function's own body, not the callbacks nested in it
+function walk(node, fn) {
   const visit = (n) => {
-    if (found) return;
-    if (ts.isCallExpression(n)) {
-      const c = n.expression;
-      if ((ts.isPropertyAccessExpression(c) && PARSERS.has(c.name.text) && !NOT_SCHEMAS.has(root(c.expression)))
-          || (ts.isIdentifier(c) && bare.has(c.text))) {
-        found = true;
-        return;
-      }
-    }
+    if (ts.isFunctionLike(n) || ts.isClassLike(n)) return;
+    fn(n);
+    ts.forEachChild(n, visit);
+  };
+  ts.forEachChild(node, visit);
+}
+
+function bound(name, out = new Set()) {
+  if (ts.isIdentifier(name)) out.add(name.text);
+  else if (ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name)) {
+    for (const el of name.elements) if (!ts.isOmittedExpression(el)) bound(el.name, out);
+  }
+  return out;
+}
+
+function mentions(node, names) {
+  let hit = false;
+  const visit = (n) => {
+    if (hit) return;
+    if (ts.isIdentifier(n) && names.has(n.text)) { hit = true; return; }
     ts.forEachChild(n, visit);
   };
   visit(node);
-  return found;
+  return hit;
+}
+
+// every untrusted parameter (or a local derived from it) reaches a counted parse
+function validated(fn, untrustedParams) {
+  const calls = [], decls = [];
+  if (!fn.body) return false;
+  walk(fn.body, (n) => {
+    if (ts.isCallExpression(n)) {
+      const name = schemaParser(n);
+      if (name && counts(n, name)) calls.push(n);
+    }
+    if (ts.isVariableDeclaration(n) && n.initializer) decls.push(n);
+  });
+  if (!calls.length) return false;
+  return untrustedParams.every((p) => {
+    const names = bound(p.name);
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const d of decls) {
+        if (mentions(d.initializer, names)) for (const b of bound(d.name)) if (!names.has(b)) { names.add(b); grew = true; }
+      }
+    }
+    return calls.some((c) => c.arguments.some((a) => mentions(a, names)));
+  });
 }
 
 function untrusted(params) {
-  return params
-    .filter((p) => !p.type || p.type.kind === ts.SyntaxKind.UnknownKeyword || p.type.kind === ts.SyntaxKind.AnyKeyword)
-    .map((p) => p.name.getText());
+  return params.filter((p) => !p.type || p.type.kind === ts.SyntaxKind.UnknownKeyword || p.type.kind === ts.SyntaxKind.AnyKeyword);
 }
 
 const isExported = (n) => (ts.getCombinedModifierFlags(n) & ts.ModifierFlags.Export) !== 0;
-const files = readFileSync(listFile, "utf8").split("\n").map((l) => l.trim()).filter(Boolean);
 const out = [];
 for (const f of files) {
   let text;
@@ -74,13 +137,13 @@ for (const f of files) {
   } catch {
     continue;
   }
-  const sf = ts.createSourceFile(f, text, ts.ScriptTarget.Latest, true, f.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  const sf = program.getSourceFile(path.resolve(projectDir, f));
+  if (!sf) continue;
   const fns = [];
-  const bare = valibotNames(sf);
   const add = (name, node, fn) => {
     const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
     const bad = untrusted(fn.parameters);
-    fns.push({ name, line, untrusted_params: bad, validated: validated(fn, bare) });
+    fns.push({ name, line, untrusted_params: bad.map((p) => p.name.getText(sf)), validated: validated(fn, bad) });
   };
   for (const st of sf.statements) {
     if (ts.isFunctionDeclaration(st) && st.name && isExported(st)) add(st.name.text, st, st);

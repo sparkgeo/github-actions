@@ -27,7 +27,20 @@ import json
 import os
 import re
 import sys
+import tempfile
 from pathlib import Path
+
+
+def _contained(path, *roots):
+    """Resolve path and refuse it unless it sits under one of roots (default: workspace, runner temp, system temp)."""
+    roots = roots or (os.environ.get("GITHUB_WORKSPACE") or os.getcwd(), os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), tempfile.gettempdir())
+    p = os.path.realpath(path)
+    for r in roots:
+        r = os.path.realpath(r)
+        if p == r or p.startswith(r + os.sep):
+            return p
+    raise SystemExit(f"::error::path {path!r} is outside the workspace and runner temp")
+
 
 TITLE = "asset-drift"
 # Mirrors policies/tags/standard.yml; tests/tagging/run.sh fails when it drifts.
@@ -118,7 +131,7 @@ def load_rows(path):
 
 
 def load_register(path):
-    with open(path) as f:
+    with open(_contained(path)) as f:
         data = json.load(f)
     records = data.get("assets") if isinstance(data, dict) else None
     if not isinstance(records, list) or not all(isinstance(a, dict) and isinstance(a.get("id"), str) for a in records):
