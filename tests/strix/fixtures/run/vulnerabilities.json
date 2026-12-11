@@ -1,0 +1,45 @@
+[
+  {
+    "id": "vuln-0001",
+    "title": "SQL injection in the items search",
+    "severity": "critical",
+    "cvss": 9.8,
+    "confidence": "high",
+    "description": "The q parameter of GET /api/items is concatenated into SQL.",
+    "poc_description": "A UNION SELECT returns the users table.",
+    "poc_script_code": "curl 'http://localhost:8095/api/items?q=1%27%20UNION%20SELECT%20name%20FROM%20users--'",
+    "http_exchange_ids": ["ex-17", "ex-18"],
+    "endpoint": "/api/items",
+    "method": "GET",
+    "cwe": "CWE-89",
+    "code_locations": []
+  },
+  {
+    "id": "vuln-0002",
+    "title": "Reflected XSS in `q` | search <img src=x onerror=alert(1)>",
+    "severity": "medium",
+    "cvss": 6.1,
+    "confidence": "medium",
+    "confidence_rationale": "The payload reflected, but the browser run did not execute it.",
+    "poc_description": "The q parameter is reflected unescaped.",
+    "poc_script_code": "curl 'http://localhost:8095/search?q=<script>'",
+    "http_exchange_ids": ["ex-21"],
+    "endpoint": "/search",
+    "method": "GET",
+    "cwe": "CWE-79"
+  },
+  {
+    "id": "vuln-0003",
+    "title": "No rate limit on login",
+    "severity": "low",
+    "cvss": 3.7,
+    "confidence": "high",
+    "description": "Logged in as the test account (password fixture-password-not-a-secret); no lockout after 20 attempts.",
+    "poc_description": "Twenty failed logins in a row all answer 401.",
+    "poc_script_code": "for i in $(seq 20); do curl -d u=x -d p=y http://localhost:8095/login; done",
+    "http_exchange_ids": [],
+    "endpoint": "/login",
+    "method": "POST",
+    "cwe": ""
+  }
+]

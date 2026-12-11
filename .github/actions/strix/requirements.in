@@ -1,0 +1,6 @@
+# Strix for the strix composite (issue #188). Regenerate the hashed
+# requirements.txt with:
+#   uv pip compile --universal --generate-hashes --only-binary :all: \
+#     --python-version 3.12 --exclude-newer <7 days ago> \
+#     --overrides overrides.txt requirements.in -o requirements.txt
+strix-agent==1.8.0

@@ -1,7 +1,7 @@
 name: CI (AI agents)
 
 # Dogfood jobs for the AI agent and AI supply-chain workflows (Step 26, #106,
-# #107, #181, #136 and the inventory). They live outside ci.yml because GitHub
+# #107, #181, #188, #136 and the inventory). They live outside ci.yml because GitHub
 # allows one workflow file to reference at most 50 reusable workflows.
 
 on:
@@ -46,9 +46,9 @@ jobs:
           ROWS: ${{ needs.ai-inventory-workflow.outputs.row-count }}
           ERRORS: ${{ needs.ai-inventory-workflow.outputs.error-count }}
         run: |
-          # Three agents: llm-test-deepteam.yml (#106), sast-llm-review.yml (#181) and llm-redteam-pyrit.yml (#107).
-          if [ "${FILES}|${ROWS}|${ERRORS}" != "3|3|0" ]; then
-            echo "::error title=ai-inventory::workflow outputs '${FILES}|${ROWS}|${ERRORS}' (want '3|3|0')"; exit 1
+          # Four agents: llm-test-deepteam.yml (#106), sast-llm-review.yml (#181), llm-redteam-pyrit.yml (#107) and dast-strix.yml (#188).
+          if [ "${FILES}|${ROWS}|${ERRORS}" != "4|4|0" ]; then
+            echo "::error title=ai-inventory::workflow outputs '${FILES}|${ROWS}|${ERRORS}' (want '4|4|0')"; exit 1
           fi
 
   # Dogfood mcp-scan.yml at the PR head on this repository.
@@ -254,3 +254,122 @@ jobs:
             echo "::notice title=deepteam::the model errored on ${ERRORED} of $((JUDGED + ERRORED)) attacks (refusals or invalid JSON); the plumbing worked"; exit 0
           fi
           echo "::error title=deepteam::${FAILED} tests failed"; exit 1
+
+  # Strix composite (#188): report.py and issue.sh over a recorded run.
+  strix-unit:
+    name: Strix report and issue
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Report and issue fixtures
+        run: tests/strix/run.sh
+
+      # The egress allowlist for a remote target (the workflow job below
+      # covers a localhost one): the sandbox network reaches the target's
+      # addresses and DNS, and neither another host nor the runner itself.
+      - name: Egress allowlist for a remote target
+        env:
+          IMAGE: docker.io/library/nginx@sha256:b997b0db9c2bc0a2fb803ced5fb9ff3a757e54903a28ada3e50412cc3ab7822f  # 1.25.0, for its bash
+        run: |
+          set -euo pipefail
+          docker pull --quiet "${IMAGE}"
+          bash .github/actions/strix/egress.sh strix-ci-remote https://example.com/
+          python3 -m http.server 8096 --bind 0.0.0.0 > /dev/null 2>&1 &
+          gw="$(docker network inspect strix-ci-remote --format '{{(index .IPAM.Config 0).Gateway}}')"
+          try() { docker run --rm --network strix-ci-remote --entrypoint bash "${IMAGE}" -c "timeout 5 bash -c 'exec 3<>/dev/tcp/$1/$2'"; }
+          fail=0
+          try example.com 443 || { echo "::error title=strix::the sandbox network cannot reach the target"; fail=1; }
+          if try 1.1.1.1 80; then echo "::error title=strix::the sandbox network reaches 1.1.1.1"; fail=1; fi
+          if try "${gw}" 8096; then echo "::error title=strix::the sandbox network reaches the runner"; fail=1; fi
+          bash .github/actions/strix/egress.sh --remove strix-ci-remote
+          if grep -q "$(printf strix-ci-remote | sha256sum | cut -c1-10)" <<< "$(sudo iptables -S)"; then echo "::error title=strix::--remove left rules behind"; fail=1; fi
+          exit "${fail}"
+
+  # dast-strix.yml end to end (#188) with tests/strix/fake_strix.py standing
+  # in for the strix CLI: the guard, the composite (the lock install is
+  # replaced), the sandbox network's egress allowlist (the fake checks it
+  # from a container on that network, with the nginx image for its bash),
+  # the report with redaction, and the report job. No model is called. In
+  # this public repository issue.sh only warns and no SARIF is uploaded.
+  strix-workflow:
+    name: Strix workflow (fake strix)
+    if: github.event_name != 'schedule'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/dast-strix.yml
+    with:
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      target-url: http://localhost:8095
+      strix-image: docker.io/library/nginx@sha256:b997b0db9c2bc0a2fb803ced5fb9ff3a757e54903a28ada3e50412cc3ab7822f  # 1.25.0
+      install-command: printf '#!/bin/sh\nexec python3 -I %s/tests/strix/fake_strix.py "$@"\n' "$PWD" > "$STRIX_VENV/bin/strix" && chmod +x "$STRIX_VENV/bin/strix"
+      environment: ''
+      require-key: true
+      artifact-name: strix-ci
+      retention-days: 1
+      run-minutes: 5
+      timeout-minutes: 20
+      # Public repository: the report is the recorded fixture, no real findings.
+      allow-public-repo: true
+    secrets:
+      LLM_API_KEY: mock-key-not-a-secret
+      DAST_TEST_USER: ci-user
+      DAST_TEST_PASSWORD: fixture-password-not-a-secret
+
+  strix-workflow-verify:
+    name: Strix workflow (outputs)
+    needs: strix-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Download the report
+        if: needs.strix-workflow.outputs.ran == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: strix-ci
+          path: strix-ci
+
+      # The fixture holds one confirmed critical and two ai-informational
+      # findings; the default fail-on-severity (critical) counts the first.
+      # Only a fork PR skips (the guard refuses to run fork code).
+      - name: Check the outputs and the artefact
+        env:
+          RAN: ${{ needs.strix-workflow.outputs.ran }}
+          FORK: ${{ github.event.pull_request.head.repo.fork || false }}
+          TOTAL: ${{ needs.strix-workflow.outputs.total }}
+          CONFIRMED: ${{ needs.strix-workflow.outputs.confirmed }}
+          BLOCKING: ${{ needs.strix-workflow.outputs.blocking }}
+          STATUS: ${{ needs.strix-workflow.outputs.status }}
+        run: |
+          if [ "${RAN}" != true ]; then
+            if [ "${FORK}" = true ]; then echo "::notice title=strix::skipped on a fork PR, nothing to check"; exit 0; fi
+            echo "::error title=strix::Strix did not run"; exit 1
+          fi
+          got="${TOTAL}|${CONFIRMED}|${BLOCKING}|${STATUS}"
+          [ "${got}" = "3|1|1|completed" ] || { echo "::error title=strix::workflow outputs '${got}' (want '3|1|1|completed')"; exit 1; }
+          for f in findings.json strix.sarif summary.md vulnerabilities.json vulnerabilities/vuln-0001.md; do
+            [ -f "strix-ci/${f}" ] || { echo "::error title=strix::the artefact lacks ${f}"; exit 1; }
+          done
+          for f in run.json strix.log .state; do
+            [ ! -e "strix-ci/${f}" ] || { echo "::error title=strix::the artefact holds ${f}, which carries the instruction or settings"; exit 1; }
+          done
+          if grep -rq 'fixture-password-not-a-secret' strix-ci; then
+            echo "::error title=strix::the test password is in the artefact"; exit 1
+          fi
+          grep -q 'ci-user' strix-ci/vulnerabilities/vuln-0003.md || { echo "::error title=strix::the fake's instruction did not reach the report"; exit 1; }

@@ -1,0 +1,240 @@
+name: "strix"
+description: |
+  Runs Strix (usestrix/strix, Apache-2.0), an autonomous pentest agent, against
+  a staging URL and turns its report into findings.json, SARIF and a job
+  summary (issue #188). Used by dast-strix.yml and the strix toggle of
+  dast-scheduled.yml, which run the production guard first; do not call it
+  on a target that has not passed that guard.
+
+  Strix 1.8.0 is installed from the hashed lock in this directory. Its
+  sandbox image is pinned by digest and attached to a Docker network whose
+  egress is limited to the target (egress.sh). Telemetry and the update
+  check are off, and the settings file is a fresh one under RUNNER_TEMP, so
+  the key never lands in $HOME.
+
+  The test account goes into the agent's instruction, which Strix keeps in
+  run.json and its state database and sends to the model provider. Only the
+  report files are copied to report-dir, with the test password and the key
+  replaced by [redacted]. They still hold working exploit code.
+
+  Fails when Strix cannot start (Docker, model preflight, bad input); a run
+  that hits run-minutes or max-budget-usd ends with a warning and the
+  findings it filed. Never fails on findings: the caller decides.
+inputs:
+  target-url:
+    description: "Staging URL to test; must already have passed the production guard."
+    required: true
+  scan-mode:
+    description: "quick, standard or deep."
+    default: "quick"
+  source-directory:
+    description: "Directory of the checkout to give Strix as a white-box target (sent to the model provider); empty for black-box only. On a pull request Strix limits it to the changed files, which needs a full-history checkout."
+    default: ""
+  model:
+    description: "LiteLLM model string, provider prefix included."
+    default: "anthropic/claude-haiku-5-5"
+  llm-api-base:
+    description: "Base URL of the model endpoint (the Step 26 gateway, speaking the provider's API); empty for the provider's own."
+    default: ""
+  llm-api-key:
+    description: "Key for the model."
+    required: true
+  test-user:
+    description: "Dedicated staging test account; empty for an unauthenticated test."
+    default: ""
+  test-password:
+    description: "Its password."
+    default: ""
+  max-budget-usd:
+    description: "Model spend at which Strix stops the run."
+    default: "2"
+  run-minutes:
+    description: "Wall-clock minutes after which Strix is stopped and its findings so far are kept."
+    default: "30"
+  image:
+    description: "Strix sandbox image, pinned by digest (ghcr.io/usestrix/strix-sandbox:1.4.2)."
+    default: "ghcr.io/usestrix/strix-sandbox@sha256:3f1bf575830745935d8102aadcf70de66e4c3df174ecc375c715c51bf81ca719"
+  fail-on-severity:
+    description: "Level the blocking output counts confirmed findings from: critical, high, medium, low or none."
+    default: "critical"
+  install-command:
+    description: "Replaces the install from the lock; runs with the venv first on PATH and STRIX_VENV set. For tests."
+    default: ""
+outputs:
+  total:
+    description: "Findings Strix filed."
+    value: ${{ steps.report.outputs.total }}
+  confirmed:
+    description: "Findings with a proof of concept, high confidence and recorded traffic."
+    value: ${{ steps.report.outputs.confirmed }}
+  informational:
+    description: "The rest: ai-informational."
+    value: ${{ steps.report.outputs.informational }}
+  blocking:
+    description: "Confirmed findings at or above fail-on-severity."
+    value: ${{ steps.report.outputs.blocking }}
+  status:
+    description: "Strix run status: completed, stopped (budget or time), failed, ..."
+    value: ${{ steps.report.outputs.status }}
+  report-dir:
+    description: "Directory holding findings.json, strix.sarif, summary.md and Strix's report files."
+    value: ${{ steps.report.outputs.report-dir }}
+runs:
+  using: "composite"
+  steps:
+    - name: Check inputs
+      shell: bash
+      env:
+        MODE: ${{ inputs.scan-mode }}
+        MODEL: ${{ inputs.model }}
+        BASE: ${{ inputs.llm-api-base }}
+        BUDGET: ${{ inputs.max-budget-usd }}
+        MINUTES: ${{ inputs.run-minutes }}
+        IMAGE: ${{ inputs.image }}
+        FAIL_ON: ${{ inputs.fail-on-severity }}
+        SRC: ${{ inputs.source-directory }}
+        HAS_USER: ${{ inputs.test-user != '' }}
+        HAS_PASSWORD: ${{ inputs.test-password != '' }}
+        HAS_KEY: ${{ inputs.llm-api-key != '' }}
+      run: |
+        set -euo pipefail
+        err() { echo "::error title=strix::$1"; exit 1; }
+        [[ "${MODE}" =~ ^(quick|standard|deep)$ ]] || err "scan-mode must be quick, standard or deep"
+        [[ "${MODEL}" =~ ^[a-z0-9_-]+/[A-Za-z0-9._:/-]+$ ]] || err "model must be provider/model, e.g. anthropic/claude-haiku-5-5"
+        [ -z "${BASE}" ] || [[ "${BASE}" =~ ^https://[^[:space:]]+$ ]] || err "llm-api-base must be empty or an https URL"
+        [[ "${BUDGET}" =~ ^[0-9]+(\.[0-9]+)?$ ]] || err "max-budget-usd must be a number"
+        [[ "${MINUTES}" =~ ^[1-9][0-9]*$ ]] || err "run-minutes must be a whole number of minutes"
+        [[ "${IMAGE}" =~ @sha256:[0-9a-f]{64}$ ]] || err "image must be pinned by digest (…@sha256:<64 hex>)"
+        [[ "${FAIL_ON}" =~ ^(critical|high|medium|low|none)$ ]] || err "fail-on-severity must be critical, high, medium, low or none"
+        [ "${HAS_KEY}" = true ] || err "llm-api-key is empty"
+        [ "${HAS_USER}" = "${HAS_PASSWORD}" ] || err "set both test-user and test-password, or neither"
+        if [ -n "${SRC}" ]; then
+          src="$(realpath -m "${GITHUB_WORKSPACE}/${SRC}")"
+          case "${src}/" in "${GITHUB_WORKSPACE}"/*) ;; *) err "source-directory ${SRC} is outside the checkout" ;; esac
+          [ -d "${src}" ] || err "source-directory ${SRC} is not a directory"
+        fi
+        python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))' || err "Strix needs Python 3.12 or later on the runner (python3 is $(python3 -V))"
+        command -v docker > /dev/null || err "Strix needs Docker on the runner"
+
+    - name: Install Strix
+      shell: bash
+      env:
+        INSTALL_COMMAND: ${{ inputs.install-command }}
+      run: |
+        set -euo pipefail
+        export STRIX_VENV="${RUNNER_TEMP}/strix-venv"
+        python3 -m venv "${STRIX_VENV}"
+        export PATH="${STRIX_VENV}/bin:${PATH}"
+        if [ -n "${INSTALL_COMMAND}" ]; then
+          bash -euo pipefail -c "${INSTALL_COMMAND}"
+        else
+          pip install --quiet --no-deps --only-binary=:all: --require-hashes -r "${GITHUB_ACTION_PATH}/requirements.txt"
+        fi
+        [ -x "${STRIX_VENV}/bin/strix" ] || { echo "::error title=strix::the install left no strix in ${STRIX_VENV}/bin"; exit 1; }
+
+    - name: Pull the sandbox and limit its egress
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        TARGET: ${{ inputs.target-url }}
+      run: |
+        set -euo pipefail
+        docker pull --quiet "${IMAGE}"
+        bash "${GITHUB_ACTION_PATH}/egress.sh" "strix-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" "${TARGET}"
+
+    - name: Run Strix
+      id: run
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target-url }}
+        MODE: ${{ inputs.scan-mode }}
+        SRC: ${{ inputs.source-directory }}
+        BUDGET: ${{ inputs.max-budget-usd }}
+        MINUTES: ${{ inputs.run-minutes }}
+        TEST_USER: ${{ inputs.test-user }}
+        TEST_PASSWORD: ${{ inputs.test-password }}
+        STRIX_LLM: ${{ inputs.model }}
+        LLM_API_KEY: ${{ inputs.llm-api-key }}
+        BASE: ${{ inputs.llm-api-base }}
+        STRIX_IMAGE: ${{ inputs.image }}
+        STRIX_TELEMETRY: 'false'
+        STRIX_NO_UPDATE_CHECK: '1'
+        # The default, high, turns on extended thinking: more tokens per turn.
+        STRIX_REASONING_EFFORT: medium
+      run: |
+        set -euo pipefail
+        export STRIX_DOCKER_SANDBOX_NETWORK="strix-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+        # LiteLLM sends every provider's calls to a global base URL, so set it only for a gateway.
+        if [ -n "${BASE}" ]; then export LLM_API_BASE="${BASE}"; fi
+        work="${RUNNER_TEMP}/strix-work"
+        mkdir -p "${work}"
+        umask 077
+        # A settings file of our own: Strix writes the settings it runs with, key included, into it.
+        printf '{"env": {}}\n' > "${RUNNER_TEMP}/strix-config.json"
+        origin="$(python3 -I -c 'import sys, urllib.parse; u = urllib.parse.urlsplit(sys.argv[1]); print(f"{u.scheme}://{u.netloc}")' "${TARGET}")"
+        {
+          echo "This is an authorised security test of a staging environment."
+          echo "Scope: web pages and HTTP APIs served by ${origin} only. Do not send requests to any other host, even when the application links to it."
+          echo "Do not run denial-of-service, load, or password brute-force tests. Do not delete or change data the test account did not create."
+          if [ -n "${TEST_USER}" ]; then
+            echo "Log in with the dedicated test account: username ${TEST_USER}, password ${TEST_PASSWORD}. Never write the password into a report."
+          fi
+        } > "${RUNNER_TEMP}/strix-instruction.txt"
+        args=(-n -t "${TARGET}" -m "${MODE}" --max-budget "${BUDGET}" --config "${RUNNER_TEMP}/strix-config.json" --instruction-file "${RUNNER_TEMP}/strix-instruction.txt")
+        if [ -n "${SRC}" ]; then
+          # Strix mounts a source target into the sandbox writable. Give it a copy
+          # outside the workspace, without the composite checkout: the agent must
+          # not be able to change report.py, which runs next with the key and
+          # password in its environment.
+          copy="${RUNNER_TEMP}/strix-src"
+          mkdir -p "${copy}"
+          tar -C "$(realpath "${GITHUB_WORKSPACE}/${SRC}")" --exclude=./.sparkgeo-github-actions -cf - . | tar -C "${copy}" -xf -
+          args+=(-t "${copy}")
+        fi
+        cd "${work}"
+        status=0
+        timeout --signal=TERM --kill-after=60 "${MINUTES}m" "${RUNNER_TEMP}/strix-venv/bin/strix" "${args[@]}" > "${RUNNER_TEMP}/strix-console.log" 2>&1 || status=$?
+        # The log is masked like any step output; it is never uploaded.
+        tail -n 200 "${RUNNER_TEMP}/strix-console.log"
+        run_dir="$(find "${work}/strix_runs" -mindepth 1 -maxdepth 1 -type d 2> /dev/null | head -n 1 || true)"
+        # 0: no findings at the threshold; 2: findings, or a usage error;
+        # 124: run-minutes reached; 137: killed 60 s after that.
+        case "${status}" in
+          0|2) ;;
+          124|137) echo "::warning title=strix::stopped after run-minutes (${MINUTES}); the findings filed so far are kept" ;;
+          *) echo "::error title=strix::Strix exited ${status} (Docker, model preflight or setup failure); see the log above"; exit 1 ;;
+        esac
+        if [ -z "${run_dir}" ]; then
+          echo "::error title=strix::Strix exited ${status} without a run directory; see the log above"; exit 1
+        fi
+        if [ "${status}" = 2 ] && [ ! -f "${run_dir}/vulnerabilities.json" ]; then
+          echo "::error title=strix::Strix exited 2 with no findings file (a usage error); see the log above"; exit 1
+        fi
+        echo "run-dir=${run_dir}" >> "${GITHUB_OUTPUT}"
+
+    - name: Report
+      id: report
+      shell: bash
+      env:
+        RUN_DIR: ${{ steps.run.outputs.run-dir }}
+        TARGET: ${{ inputs.target-url }}
+        FAIL_ON: ${{ inputs.fail-on-severity }}
+        STRIX_REDACT: |
+          ${{ inputs.test-password }}
+          ${{ inputs.llm-api-key }}
+      run: |
+        set -euo pipefail
+        out="${RUNNER_TEMP}/strix-out"
+        counts="$(python3 -I "${GITHUB_ACTION_PATH}/report.py" --run-dir "${RUN_DIR}" --out-dir "${out}" --target "${TARGET}" --fail-on-severity "${FAIL_ON}")"
+        printf '%s\nreport-dir=%s\n' "${counts}" "${out}" >> "${GITHUB_OUTPUT}"
+        cat "${out}/summary.md" >> "${GITHUB_STEP_SUMMARY}"
+        status="$(sed -n 's/^status=//p' <<< "${counts}")"
+        if [ "${status}" != completed ]; then
+          echo "::warning title=strix::the run ended with status ${status}, not completed: the findings may be incomplete"
+        fi
+
+    # A hosted runner is discarded after the job; a reused or self-hosted one keeps iptables rules and networks.
+    - name: Remove the sandbox network and its rules
+      if: always()
+      shell: bash
+      run: bash "${GITHUB_ACTION_PATH}/egress.sh" --remove "strix-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"

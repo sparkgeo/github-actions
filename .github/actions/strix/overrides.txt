@@ -1,0 +1,5 @@
+# strix-agent 1.8.0 requires cryptography>=48.0.1,<49, which has HIGH
+# advisories (GHSA-g6cj-pr64-35w5, GHSA-jwv3-5hgf-82ww) fixed in 49 and 50.
+# Strix's own code does not import it (only google-auth and pyjwt do), so the
+# lock overrides the cap. Drop this when Strix lifts it.
+cryptography>=50.0.2

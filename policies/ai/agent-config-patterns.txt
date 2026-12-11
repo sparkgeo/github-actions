@@ -35,6 +35,8 @@ GEMINI.md                          # Gemini CLI project instructions
 .github/workflows/*ai-review*.yaml
 .github/workflows/*llm*.yml
 .github/workflows/*llm*.yaml
+.github/workflows/*strix*.yml    # Strix pentest agent
+.github/workflows/*strix*.yaml
 .coderabbit.yaml                   # CodeRabbit
 AGENTS.md                          # Codex, OpenCode and others
 **/AGENTS.md

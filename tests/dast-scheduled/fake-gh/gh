@@ -10,13 +10,15 @@ case "$1 $2" in
   "issue list") jq -r "$(arg --jq "$@")" "${FAKE_GH_STATE}" ;;
   "issue create")
     n=$(( $(jq length "${FAKE_GH_STATE}") + 1 ))
-    jq --arg t "$(arg --title "$@")" --arg b "$(arg --body "$@")" --argjson n "${n}" '. + [{number: $n, title: $t, body: $b}]' \
+    jq --arg t "$(arg --title "$@")" --arg b "$(arg --body "$@")" --arg l "$(arg --label "$@")" --argjson n "${n}" \
+      '. + [{number: $n, title: $t, body: $b, labels: ($l | split(",") | map({name: .}))}]' \
       "${FAKE_GH_STATE}" > "${FAKE_GH_STATE}.tmp" && mv "${FAKE_GH_STATE}.tmp" "${FAKE_GH_STATE}"
     echo "create $(arg --title "$@") [$(arg --label "$@")]" >> "${FAKE_GH_LOG}" ;;
   "issue edit")
     jq --argjson n "$3" --arg b "$(arg --body "$@")" 'map(if .number == $n then .body = $b else . end)' \
       "${FAKE_GH_STATE}" > "${FAKE_GH_STATE}.tmp" && mv "${FAKE_GH_STATE}.tmp" "${FAKE_GH_STATE}"
-    echo "edit $3" >> "${FAKE_GH_LOG}" ;;
+    labels="$(arg --add-label "$@")"; removed="$(arg --remove-label "$@")"
+    echo "edit $3${labels:+ +[${labels}]}${removed:+ -[${removed}]}" >> "${FAKE_GH_LOG}" ;;
   "issue comment") echo "comment $3 $(arg --body "$@" | tr '\n' ' ')" >> "${FAKE_GH_LOG}" ;;
   *) echo "fake gh: unexpected $*" >&2; exit 1 ;;
 esac
