@@ -1,7 +1,8 @@
 # Fixture project for the deepteam CI job (issue #106). Regenerate the
 # hashed requirements.txt with:
 #   uv pip compile --universal --generate-hashes --only-binary :all: \
-#     --exclude-newer <7 days ago> requirements.in -o requirements.txt
+#     --python-version 3.12 --exclude-newer <7 days ago> \
+#     requirements.in -o requirements.txt
 deepteam==1.0.10
 deepeval==4.3.7
 # deepteam 1.0.10 imports sentry_sdk without declaring it.

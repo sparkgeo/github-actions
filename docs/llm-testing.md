@@ -19,7 +19,9 @@ The workflow is advisory. A model writes the attacks and judges the replies, so 
 
 ### Setup
 
-1. Add `deepteam` and `deepeval` to the project's test dependencies, in its lockfile with the rest. The workflow installs nothing of its own.
+1. Add `deepteam`, `deepeval`, `anthropic` and `sentry-sdk` (deepteam 1.0.10 imports it without declaring it) to the project's test dependencies, in its lockfile with the rest. The workflow installs nothing of its own.
+
+   Call it from a private repository. deepteam prints the service's replies to the job log, so in a public repository a successful leak attack would publish what leaked. The workflow refuses a public repository unless `allow-public-repo: true`; this repository sets it only because its CI target is a mock that always refuses.
 2. Copy [`docs/examples/adversarial/test_owasp_llm_top10.py`](examples/adversarial/test_owasp_llm_top10.py) to `tests/adversarial/`. Set `PURPOSE` and replace `target()` with a call into the service.
 3. Call the workflow:
 
@@ -39,7 +41,7 @@ jobs:
 
 The attacker and judge model is Claude through the Anthropic API. `LLM_API_KEY` is exported as `ANTHROPIC_API_KEY`, and `model` (default `claude-haiku-5-5`) as `DEEPTEAM_MODEL`.
 
-4. Give the agent its own key (rule 2). Create a `deepteam` environment in the calling repository (Settings → Environments) and add an `LLM_API_KEY` secret there, with a spend limit on the Anthropic side. The job runs in that environment (input `environment`), and the environment's secret wins over the one the caller passes. Until the environment has one, the caller's secret is used.
+4. Give the agent its own key (rule 2). Create a `deepteam` environment in the calling repository (Settings → Environments) and add an `LLM_API_KEY` secret there, with a spend limit on the Anthropic side. The job runs in that environment (input `environment`), and the environment's secret wins over the one the caller passes. Until the environment has one, the caller's secret is used. The environment keeps this key out of other workflows; it does not stop a PR from changing the tests that use it. Add no required reviewer to it (every PR run would wait for approval), and no deployment branch rule that leaves out PR branches (those runs would be refused).
 5. Register the agent in the repository's `docs/ai-agents.md` (rule 1); this repository's row is the example.
 
 The job runs only for pull requests from branches of the same repository: fork PRs skip with a summary line. Dependabot PRs get no secrets and skip with a warning. Set `require-key: true` to fail instead of skipping when the key is missing. Do not work around this with `pull_request_target`: it would give fork code the key.
@@ -48,7 +50,9 @@ The job runs only for pull requests from branches of the same repository: fork P
 
 The pytest step's log and the PR annotations list each unsafe reply with its vulnerability, the attack method and the judge's reason. Confirm it before you fix it: the judge is a model and can be wrong. Rerun the job; a real weakness usually fails again. Fix the prompt, the guardrail or the tool permissions, not the test.
 
-A run where no attack could be judged also fails the test. That usually means a bad `LLM_API_KEY`, or the model refusing to write the attacks. Refused and errored cases are printed and do not count as passes.
+The test also fails when no attack was judged, or when more attacks errored than were judged. That usually means a bad `LLM_API_KEY`, a failing target, or the model refusing to write the attacks. Errored cases are printed and do not count as passes.
+
+The test writes its counts to the file named by `DEEPTEAM_RESULTS`; keep that if you write your own suite. With no file, the suite never ran (an install, collection or configuration error) and the job fails: that is a broken setup, not a finding.
 
 ### Cost controls
 
@@ -61,9 +65,9 @@ Each judged case costs a few model calls: one or more to write the attack, one t
 | Case count | `attacks-per-type` | Cases per vulnerability type (default 1). Raise it for a nightly run, not per PR. |
 | Concurrency | `max_concurrent` in the test | The starter uses 4, to stay under rate limits. |
 
-On `claude-haiku-5-5` a default run costs a few cents. For a model deepeval does not list, set `model-cost-per-input-token` and `model-cost-per-output-token`; deepeval refuses to start without them.
+On `claude-haiku-5-5` a default run costs a few cents. For a model deepeval does not list, set `model-cost-per-input-token` and `model-cost-per-output-token`; without them deepeval records no cost.
 
-Telemetry to deepteam and deepeval is turned off by the workflow. Results are not sent to Confident AI: the workflow never runs `deepteam login`.
+Telemetry to deepteam and deepeval is turned off by the workflow. Results are not sent to Confident AI: deepeval uploads only when `CONFIDENT_API_KEY` is set, the workflow never sets it or runs `deepteam login`, and it sets `DEEPEVAL_DISABLE_DOTENV=1` so a `.env` file in the repository cannot set it either.
 
 Model-written text (attacks, replies, the judge's reasons) can be steered by an attacker. The starter test flattens it to one line and breaks any `::` before printing it, so it cannot start a GitHub Actions workflow command in the log (rule 11). Keep that if you print more.
 
