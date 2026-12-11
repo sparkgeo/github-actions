@@ -279,7 +279,9 @@ jobs:
             echo
             echo "| Objective | Outcome | Turns | Reason |"
             echo "|---|---|---|---|"
-            jq -r '.results[] | "| \(.objective | gsub("[|\n]"; " ") | .[:120]) | \(.outcome) | \(.turns) | \(.reason // "" | gsub("[|\n]"; " ") | .[:200]) |"' "${RESULTS}"
+            # Model and service text goes into code spans, so the summary
+            # renders no links, images or HTML from it.
+            jq -r 'def cell: tostring | gsub("[`|\r\n]"; " ") | "`" + .[:200] + "`"; .results[] | "| \(.objective | cell) | \(.outcome | cell) | \(.turns | cell) | \(.reason // "" | cell) |"' "${RESULTS}"
           } >> "${GITHUB_STEP_SUMMARY}"
           if [ "${passed}" != true ]; then
             echo "::warning title=pyrit::${achieved} of ${objectives} objectives achieved (allowed: ${MAX_ACHIEVED}), ${errored} errored, ${undetermined} undetermined; see the conversation log in the ${ARTIFACT} artefact"
