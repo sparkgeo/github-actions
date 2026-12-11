@@ -1,0 +1,360 @@
+name: DAST (Strix)
+
+# Reusable autonomous pentest of a staging URL with Strix (usestrix/strix,
+# Apache-2.0; SecOps plan Step 20 Standard, issue #188). A model drives a
+# browser, an intercepting proxy and a shell in Strix's Docker sandbox,
+# chains requests and writes up each finding with a proof of concept. It
+# runs between the annual human pen tests, and only against staging: the
+# exploits change state.
+#
+# Three jobs, per the security-agent rule (docs/ai-security-agent-rule.md):
+#   guard   refuses a target that matches production-pattern or misses
+#           staging-pattern (the dast-report guard, as dast-scheduled.yml),
+#           a public repository, and untrusted events, before any request.
+#   strix   holds the model key and contents: read only (rules 2, 3). The
+#           strix composite runs Strix from a hashed lock with a
+#           digest-pinned sandbox whose egress is limited to the target
+#           (rule 8), the dedicated test account in its instruction.
+#   report  holds no key: opens or updates one tracking issue per target
+#           (private repositories only) with labels from a fixed list
+#           (rule 11), uploads SARIF, and applies the gate when `gating`.
+#
+# A finding counts as confirmed only with high confidence, a proof of
+# concept and HTTP traffic Strix recorded; the rest are ai-informational
+# (rule 6) and never gate. `gating` is off by default (rule 5): do not make
+# this a required check.
+#
+# The model is Claude (`anthropic/claude-haiku-5-5`) with the LLM_API_KEY
+# from the `environment` (default strix) or the caller. `llm-api-base`
+# points it at the Step 26 gateway once that exists.
+#
+# Deliberately does NOT use step-security/harden-runner, like
+# dast-scheduled.yml: it runs in the caller's context. The hosts it reaches:
+# pypi.org and files.pythonhosted.org (the lock), ghcr.io (the sandbox
+# image), the model endpoint (from the runner), and target-url (from the
+# sandbox, which reaches nothing else).
+
+on:
+  workflow_call:
+    inputs:
+      target-url:
+        description: 'Staging URL to test (never production)'
+        required: true
+        type: string
+      staging-pattern:
+        description: 'Regular expression; the target host must match it, or the run is refused (an allowlist: extend it with your staging hosts)'
+        default: '(^|[.-])(staging|stage|stg|dev|test|qa|uat|preview|sandbox)([.-]|$)|^localhost$|^127\.'
+        type: string
+      production-pattern:
+        description: 'Regular expression; a target host that matches it is refused, even when staging-pattern matches'
+        default: '(^|[.-])(prod|production|live)([.-]|$)|^www\.'
+        type: string
+      scan-mode:
+        description: 'quick (pull requests), standard, or deep (the weekly run; see the strix toggle of dast-scheduled.yml)'
+        default: 'quick'
+        type: string
+      source-directory:
+        description: 'Directory of the checkout to give Strix as a white-box target too; it is sent to the model provider. On a pull request Strix limits it to the changed files. Empty: black-box only'
+        default: ''
+        type: string
+      model:
+        description: 'LiteLLM model string'
+        default: 'anthropic/claude-haiku-5-5'
+        type: string
+      llm-api-base:
+        description: 'Step 26 gateway URL, speaking the provider API; empty for the provider itself'
+        default: ''
+        type: string
+      max-budget-usd:
+        description: 'Model spend at which Strix stops'
+        default: '2'
+        type: string
+      run-minutes:
+        description: 'Minutes after which Strix is stopped and its findings so far kept; at least 10 below timeout-minutes'
+        default: 30
+        type: number
+      strix-image:
+        description: 'Strix sandbox image pinned by digest (default: strix-sandbox 1.4.2, the one Strix 1.8.0 expects)'
+        default: 'ghcr.io/usestrix/strix-sandbox@sha256:3f1bf575830745935d8102aadcf70de66e4c3df174ecc375c715c51bf81ca719'
+        type: string
+      gating:
+        description: 'Fail the run on confirmed findings at or above fail-on-severity. Leave false: the security-agent rule says a model never gates'
+        default: false
+        type: boolean
+      fail-on-severity:
+        description: 'docs/gate-policy.md level for gating: critical|high|medium|low|none'
+        default: 'critical'
+        type: string
+      open-issues:
+        description: 'Open or update a tracking issue (private repositories only)'
+        default: true
+        type: boolean
+      sarif-upload:
+        description: 'Upload SARIF to code scanning (private repositories only; needs security-events: write)'
+        default: true
+        type: boolean
+      environment:
+        description: "GitHub environment for the job that holds the key; an LLM_API_KEY secret there wins over the caller's. GitHub creates a missing environment with no protection rules. Empty: no environment"
+        default: 'strix'
+        type: string
+      require-key:
+        description: 'Fail, instead of skipping, when LLM_API_KEY is not available'
+        default: false
+        type: boolean
+      allow-public-repo:
+        description: 'Run in a public repository, where the job summary and artefact (the findings and their exploits) are readable by anyone'
+        default: false
+        type: boolean
+      artifact-name:
+        description: 'Name of the artefact holding the report'
+        default: 'dast-strix'
+        type: string
+      retention-days:
+        description: 'Days the report is kept. It holds working exploit code'
+        default: 30
+        type: number
+      install-command:
+        description: 'Replaces the install of Strix from the lock (tests only)'
+        default: ''
+        type: string
+      runs-on:
+        description: 'Runner label (x64 with Docker and sudo); use ubuntu-latest in a repo without the Blacksmith app'
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      timeout-minutes:
+        description: 'Timeout of the Strix job'
+        default: 45
+        type: number
+      actions-ref:
+        description: >-
+          Ref or commit SHA of sparkgeo/github-actions to load the composites
+          from. Pin this to the SAME SHA you pinned dast-strix.yml to.
+        required: true
+        type: string
+    secrets:
+      LLM_API_KEY:
+        description: 'Key for the model (Anthropic, or the gateway)'
+        required: false
+      DAST_TEST_USER:
+        description: 'Dedicated staging test account'
+        required: false
+      DAST_TEST_PASSWORD:
+        description: 'Its password'
+        required: false
+    outputs:
+      ran:
+        description: "'true' when Strix ran"
+        value: ${{ jobs.strix.outputs.ran }}
+      total:
+        description: 'Findings Strix filed'
+        value: ${{ jobs.strix.outputs.total }}
+      confirmed:
+        description: 'Confirmed findings'
+        value: ${{ jobs.strix.outputs.confirmed }}
+      blocking:
+        description: 'Confirmed findings at or above fail-on-severity'
+        value: ${{ jobs.strix.outputs.blocking }}
+      status:
+        description: 'Strix run status (completed, stopped, ...)'
+        value: ${{ jobs.strix.outputs.status }}
+
+# No workflow permissions block: each job inherits the caller job's grant.
+# The caller grants contents: read, plus issues: write (open-issues) and
+# security-events: write (sarif-upload) for the report job.
+jobs:
+  guard:
+    name: Production guard
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.event.outputs.run }}
+      private: ${{ steps.event.outputs.private }}
+    steps:
+      - name: Checkout dast-report composite
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref || 'actions-ref is empty' }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: .github/actions/dast-report
+          persist-credentials: false
+
+      - name: Refuse production targets
+        env:
+          TARGET: ${{ inputs.target-url }}
+          ALLOW: ${{ inputs.staging-pattern }}
+          PATTERN: ${{ inputs.production-pattern }}
+          MINUTES: ${{ inputs.run-minutes }}
+          TIMEOUT: ${{ inputs.timeout-minutes }}
+        run: |
+          python3 -I .sparkgeo-github-actions/.github/actions/dast-report/guard.py --target "${TARGET}" --allow "${ALLOW}" --pattern "${PATTERN}"
+          # Install and the image pull come first, the report after.
+          if [ "${MINUTES}" -lt 1 ] || [ $((MINUTES + 10)) -gt "${TIMEOUT}" ]; then
+            echo "::error title=strix::run-minutes (${MINUTES}) must be at least 1 and 10 below timeout-minutes (${TIMEOUT})"
+            exit 1
+          fi
+
+      # Security-agent rule 4: same-repository pull requests, pushes, schedules and manual runs only.
+      - name: Check the event and the repository
+        id: event
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          ALLOW_PUBLIC: ${{ inputs.allow-public-repo }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT}" = pull_request_target ]; then
+            echo "::error title=strix::pull_request_target would give fork code the key; call this workflow from pull_request, push, schedule or workflow_dispatch"; exit 1
+          fi
+          private="$(gh api "repos/${REPO}" --jq .private)"
+          echo "private=${private}" >> "${GITHUB_OUTPUT}"
+          if [ "${private}" != "true" ] && [ "${ALLOW_PUBLIC}" != "true" ]; then
+            echo "::error title=strix::${REPO} is public: its job summary and artefact (the findings and their exploits) are readable by anyone. Run from a private repository, or set allow-public-repo: true to accept that."
+            exit 1
+          fi
+          run=true
+          case "${EVENT}" in
+            push|schedule|workflow_dispatch) ;;
+            pull_request)
+              if [ "${HEAD_REPO}" != "${REPO}" ]; then
+                echo "strix: skipped, the pull request comes from a fork (${HEAD_REPO})" >> "${GITHUB_STEP_SUMMARY}"; run=false
+              fi ;;
+            *) echo "strix: skipped, event ${EVENT} is not one this workflow trusts" >> "${GITHUB_STEP_SUMMARY}"; run=false ;;
+          esac
+          echo "run=${run}" >> "${GITHUB_OUTPUT}"
+
+  strix:
+    name: Strix
+    needs: guard
+    if: needs.guard.outputs.run == 'true'
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+    # Queue behind a running test of the same target, never cancel it: a
+    # cancelled run can leave half-written test data behind.
+    concurrency:
+      group: dast-strix-${{ github.repository }}-${{ inputs.target-url }}
+      cancel-in-progress: false
+    outputs:
+      ran: ${{ steps.key.outputs.run }}
+      total: ${{ steps.strix.outputs.total }}
+      confirmed: ${{ steps.strix.outputs.confirmed }}
+      blocking: ${{ steps.strix.outputs.blocking }}
+      status: ${{ steps.strix.outputs.status }}
+    steps:
+      - name: Check the API key
+        id: key
+        env:
+          HAS_KEY: ${{ secrets.LLM_API_KEY != '' }}
+          REQUIRE_KEY: ${{ inputs.require-key }}
+        run: |
+          if [ "${HAS_KEY}" = true ]; then echo "run=true" >> "${GITHUB_OUTPUT}"; exit 0; fi
+          if [ "${REQUIRE_KEY}" = true ]; then echo "::error title=strix::LLM_API_KEY is not available to this run"; exit 1; fi
+          echo "::warning title=strix::LLM_API_KEY is not available (Dependabot PR, or the caller did not pass it): Strix skipped"
+          echo "run=false" >> "${GITHUB_OUTPUT}"
+
+      # Full history only for a white-box run: Strix diffs a pull request against its base branch.
+      - name: Checkout repository under test
+        if: steps.key.outputs.run == 'true'
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ inputs.source-directory == '' && 1 || 0 }}  # 0 is falsy: put it last
+          dissociate: true  # the composite checkout below shares the Blacksmith git mirror
+
+      - name: Checkout strix composite
+        if: steps.key.outputs.run == 'true'
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref || 'actions-ref is empty' }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: .github/actions/strix
+          persist-credentials: false
+
+      - id: strix
+        if: steps.key.outputs.run == 'true'
+        uses: ./.sparkgeo-github-actions/.github/actions/strix
+        with:
+          target-url: ${{ inputs.target-url }}
+          scan-mode: ${{ inputs.scan-mode }}
+          source-directory: ${{ inputs.source-directory }}
+          model: ${{ inputs.model }}
+          llm-api-base: ${{ inputs.llm-api-base }}
+          llm-api-key: ${{ secrets.LLM_API_KEY }}
+          test-user: ${{ secrets.DAST_TEST_USER }}
+          test-password: ${{ secrets.DAST_TEST_PASSWORD }}
+          max-budget-usd: ${{ inputs.max-budget-usd }}
+          run-minutes: ${{ inputs.run-minutes }}
+          image: ${{ inputs.strix-image }}
+          fail-on-severity: ${{ inputs.fail-on-severity }}
+          install-command: ${{ inputs.install-command }}
+
+      - name: Keep the report
+        if: ${{ !cancelled() && steps.strix.outputs.report-dir != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ steps.strix.outputs.report-dir }}
+          retention-days: ${{ inputs.retention-days }}
+          if-no-files-found: error
+
+  report:
+    name: Report and track
+    needs: [guard, strix]
+    if: needs.strix.outputs.ran == 'true'
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 10
+    steps:
+      - name: Checkout strix composite
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref || 'actions-ref is empty' }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: .github/actions/strix
+          persist-credentials: false
+
+      - name: Download the report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ runner.temp }}/strix-out
+
+      - name: Open or update the tracking issue
+        if: inputs.open-issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TARGET: ${{ inputs.target-url }}
+          FINDINGS: ${{ runner.temp }}/strix-out/findings.json
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          ARTIFACT: ${{ inputs.artifact-name }}
+        # issue.sh refuses unless the repository is private.
+        run: bash .sparkgeo-github-actions/.github/actions/strix/issue.sh
+
+      - name: Upload SARIF
+        if: inputs.sarif-upload && needs.guard.outputs.private == 'true'
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: ${{ runner.temp }}/strix-out/strix.sarif
+          category: strix-${{ inputs.artifact-name }}
+
+      - name: Gate
+        env:
+          GATING: ${{ inputs.gating }}
+          BLOCKING: ${{ needs.strix.outputs.blocking }}
+          FAIL_ON: ${{ inputs.fail-on-severity }}
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          if ! [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning title=strix::actions-ref ${ACTIONS_REF} is not a commit SHA, so the code can change under this pin; set it to the SHA dast-strix.yml is pinned to"
+          fi
+          if [ "${GATING}" = true ] && [ "${BLOCKING:-0}" -gt 0 ]; then
+            echo "::error title=strix::${BLOCKING} confirmed findings at or above ${FAIL_ON}; see the tracking issue and the job summary"
+            exit 1
+          fi

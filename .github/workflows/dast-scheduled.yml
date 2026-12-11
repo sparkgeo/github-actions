@@ -2,7 +2,8 @@ name: DAST Scheduled
 
 # Reusable weekly active DAST of a staging environment (SecOps plan Step 5
 # Advanced; issue #68): ZAP full scan (spider plus active rules), ZAP API scan
-# when spec-url is set, and nuclei, so new ZAP rules and nuclei templates and
+# when spec-url is set, nuclei, and with `strix: true` the Strix pentest agent
+# (issue #188, deep mode; see dast-strix.yml), so new ZAP rules and nuclei templates and
 # drift in a deployed service are caught without a new commit. A guard job
 # refuses any target whose host matches production-pattern before a single
 # request is sent. The report job combines the results on the
@@ -15,7 +16,8 @@ name: DAST Scheduled
 # Deliberately does NOT use step-security/harden-runner: this workflow runs in
 # the caller's context and may be consumed by private repos where third-party
 # CI telemetry is not acceptable. The hosts it reaches: ghcr.io (ZAP image),
-# github.com (nuclei and templates), target-url and spec-url.
+# github.com (nuclei and templates), target-url and spec-url; with strix,
+# PyPI, the model endpoint and the Strix sandbox image (ghcr.io).
 
 on:
   workflow_call:
@@ -60,6 +62,18 @@ on:
         description: 'Prefix of the artefact names; set a distinct one per call when a run scans more than one target'
         default: 'dast'
         type: string
+      strix:
+        description: 'Also run Strix (an autonomous pentest agent) in deep mode; needs LLM_API_KEY. Its confirmed findings join the tracking issues of dast-strix.yml and never fail the run (security-agent rule 5)'
+        default: false
+        type: boolean
+      strix-max-budget-usd:
+        description: 'Model spend at which Strix stops'
+        default: '10'
+        type: string
+      strix-environment:
+        description: "GitHub environment for the Strix job; an LLM_API_KEY secret there wins over the caller's. Empty: no environment"
+        default: 'strix'
+        type: string
       allow-public-repo:
         description: 'Run in a public repository, where the job summary, annotations and artefacts (the findings) are readable by anyone; leave false and scan from a private repository instead'
         default: false
@@ -86,6 +100,15 @@ on:
     secrets:
       AUTH_HEADER:
         description: 'Optional "Header-Name: value" for the ZAP API scan and nuclei'
+        required: false
+      LLM_API_KEY:
+        description: 'Model key for Strix (strix: true)'
+        required: false
+      DAST_TEST_USER:
+        description: 'Dedicated staging test account for Strix'
+        required: false
+      DAST_TEST_PASSWORD:
+        description: 'Its password'
         required: false
     outputs:
       blocking-count:
@@ -279,9 +302,53 @@ jobs:
           retention-days: ${{ inputs.retention-days }}
           if-no-files-found: ignore
 
+  # The model job: contents: read and the key only (security-agent rules 2,
+  # 3); the report job files its issue.
+  strix:
+    name: Strix
+    needs: guard
+    if: inputs.strix
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    environment: ${{ inputs.strix-environment }}
+    permissions:
+      contents: read
+    concurrency:
+      group: dast-strix-${{ github.repository }}-${{ inputs.target-url }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout strix composite
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref || 'actions-ref is empty' }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: .github/actions/strix
+          persist-credentials: false
+
+      - id: strix
+        uses: ./.sparkgeo-github-actions/.github/actions/strix
+        with:
+          target-url: ${{ inputs.target-url }}
+          scan-mode: deep
+          llm-api-key: ${{ secrets.LLM_API_KEY }}
+          test-user: ${{ secrets.DAST_TEST_USER }}
+          test-password: ${{ secrets.DAST_TEST_PASSWORD }}
+          max-budget-usd: ${{ inputs.strix-max-budget-usd }}
+          run-minutes: ${{ inputs.max-scan-minutes }}
+
+      - name: Keep the report
+        if: ${{ !cancelled() && steps.strix.outputs.report-dir != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ${{ inputs.report-name }}-strix
+          path: ${{ steps.strix.outputs.report-dir }}
+          retention-days: ${{ inputs.retention-days }}
+          if-no-files-found: error
+
   report:
     name: Report and track
-    needs: [guard, zap-full, zap-api, nuclei]
+    needs: [guard, zap-full, zap-api, nuclei, strix]
     if: ${{ !cancelled() && needs.guard.result == 'success' }}
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 10
@@ -303,6 +370,7 @@ jobs:
           sparse-checkout: |
             .github/actions/dast-report
             .github/actions/zap-baseline
+            .github/actions/strix
           persist-credentials: false
 
       # Each by name into its own folder; a scan that uploaded nothing leaves its folder empty, and the report
@@ -328,6 +396,25 @@ jobs:
         with:
           name: ${{ inputs.report-name }}-nuclei
           path: ${{ runner.temp }}/dast/${{ inputs.report-name }}-nuclei
+
+      - name: Download the Strix report
+        if: needs.strix.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: ${{ inputs.report-name }}-strix
+          path: ${{ runner.temp }}/dast/${{ inputs.report-name }}-strix
+
+      # Advisory: its own tracking issue, never the gate (security-agent rules 5, 6).
+      - name: Open or update the Strix tracking issue
+        if: needs.strix.result == 'success' && inputs.open-issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TARGET: ${{ inputs.target-url }}
+          FINDINGS: ${{ runner.temp }}/dast/${{ inputs.report-name }}-strix/findings.json
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          ARTIFACT: ${{ inputs.report-name }}-strix
+        run: bash .sparkgeo-github-actions/.github/actions/strix/issue.sh
 
       # The API report is expected only when its job ran; any expected file that is missing fails the report.
       - id: report

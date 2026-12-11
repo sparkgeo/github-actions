@@ -126,11 +126,11 @@ printf '# comments only\n' > "${TMP}/empty.txt"
 set +e; python3 -I "${CHECK}" --root "${E}" --patterns "${TMP}/empty.txt" > "${TMP}/emptypat.log" 2>&1; rc=$?; set -e
 [ "${rc}" -eq 2 ] || fail "empty pattern list rc ${rc}"
 
-echo "== this repository: the deepteam (#106), llm-review (#181) and pyrit (#107) workflows and their rows, passes"
+echo "== this repository: the deepteam (#106), llm-review (#181), pyrit (#107) and strix (#188) workflows and their rows, passes"
 run self "${ROOT}" --exclude ".git,node_modules,tests"
 [ "${rc}" -eq 0 ] || fail "self rc ${rc}: $(cat "${TMP}/self.log")"
-[ "$(q self '.files | keys | join(",")')" = ".github/workflows/llm-redteam-pyrit.yml,.github/workflows/llm-test-deepteam.yml,.github/workflows/sast-llm-review.yml" ] || fail "this repo's agent config (tests excluded): $(q self '.files | keys')"
-[ "$(q self '.rows | length')" = "3" ] || fail "inventory rows: $(q self '.rows | length'), want 3"
+[ "$(q self '.files | keys | join(",")')" = ".github/workflows/dast-strix.yml,.github/workflows/llm-redteam-pyrit.yml,.github/workflows/llm-test-deepteam.yml,.github/workflows/sast-llm-review.yml" ] || fail "this repo's agent config (tests excluded): $(q self '.files | keys')"
+[ "$(q self '.rows | length')" = "4" ] || fail "inventory rows: $(q self '.rows | length'), want 4"
 
 echo "== missing inventory or table is an error"
 mkdir -p "${TMP}/none/.claude" && echo '{}' > "${TMP}/none/.claude/settings.json"
