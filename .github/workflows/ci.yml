@@ -1214,6 +1214,8 @@ jobs:
   # Deleted-stack pricing (#287): a two-commit Terramate repo whose head
   # deletes one stack. stacks.sh must list it, removed.sh must give it an
   # empty head plan, and Infracost must price its removal as a decrease.
+  # redact.py must remove the fixture's sensitive password and literal key
+  # without changing any project's price.
   # The offline fixture plans with dummy AWS credentials. Pricing needs
   # INFRACOST_API_KEY, which fork pull requests do not get: they stop after
   # the plans.
@@ -1254,6 +1256,13 @@ jobs:
           comm -23 "${STACKS}" "${REMOVED}" > "${RUNNER_TEMP}/removed-head.txt"
           bash "${A}/plan.sh" "${R}" "${RUNNER_TEMP}/removed-head.txt" "${P}/head"
           bash "${A}/removed.sh" "${REMOVED}" "${P}/base" "${P}/head"
+          # Redaction (#287): the price job only ever sees redacted plans. Keep
+          # an unredacted copy of the base plans to show pricing does not change.
+          grep -rqF SECRET-fixture "${P}" || { echo "::error title=infracost::the fixture plans hold no secret to redact"; exit 1; }
+          cp -R "${P}/base" "${P}/base-raw"
+          python3 -I "${A}/redact.py" "${P}/base"
+          python3 -I "${A}/redact.py" "${P}/head"
+          if grep -rlF SECRET-fixture "${P}/base" "${P}/head"; then echo "::error title=infracost::a secret survived redaction"; exit 1; fi
           [ "$(jq '.resource_changes | length' "${P}/head/gone/plan.json")" = 0 ] || { echo "::error title=infracost::gone has no empty head plan"; exit 1; }
           [ "$(jq -r '.resource_changes[0].change.after.instance_type' "${P}/head/keep/plan.json")" = t3.small ] || { echo "::error title=infracost::keep head plan is not t3.small"; exit 1; }
           [ "$(jq -r '.resource_changes[0].change.after.instance_type' "${P}/base/gone/plan.json")" = m5.large ] || { echo "::error title=infracost::gone base plan is not m5.large"; exit 1; }
@@ -1272,6 +1281,16 @@ jobs:
           plans-dir: ${{ steps.repo.outputs.plans }}/base
           out-file: ${{ runner.temp }}/removed-base.json
 
+      - name: Breakdown of the unredacted base plans
+        if: steps.repo.outputs.priced == 'true'
+        uses: ./.github/actions/infracost
+        with:
+          mode: breakdown
+          api-key: ${{ secrets.INFRACOST_API_KEY }}
+          stacks-file: ${{ steps.repo.outputs.stacks }}
+          plans-dir: ${{ steps.repo.outputs.plans }}/base-raw
+          out-file: ${{ runner.temp }}/removed-base-raw.json
+
       - name: Diff on the head ref
         id: diff
         if: steps.repo.outputs.priced == 'true'
@@ -1289,12 +1308,16 @@ jobs:
         env:
           DIFF: ${{ runner.temp }}/removed-diff.json
           BASE: ${{ runner.temp }}/removed-base.json
+          RAW: ${{ runner.temp }}/removed-base-raw.json
           MONTHLY: ${{ steps.diff.outputs.monthly-diff }}
         run: |
           set -euo pipefail
           d() { jq -r --arg n "$1" '.projects[] | select(.name == $n) | .diff.totalMonthlyCost // "missing"' "${DIFF}"; }
           was="$(jq -r '.projects[] | select(.name == "gone") | .breakdown.totalMonthlyCost // "missing"' "${BASE}")"
           echo "gone $(d gone) (base ${was}), keep $(d keep), total ${MONTHLY}"
+          # Redaction leaves the price alone.
+          t() { jq -r '[.projects[] | {name, cost: .breakdown.totalMonthlyCost}] | sort_by(.name) | tostring' "$1"; }
+          [ "$(t "${BASE}")" = "$(t "${RAW}")" ] || { echo "::error title=infracost::redacted base $(t "${BASE}") differs from unredacted $(t "${RAW}")"; exit 1; }
           # The removal is exactly the stack's base cost, whatever today's prices are.
           awk -v x="$(d gone)" -v b="${was}" 'BEGIN { exit !(b + 0 > 0 && (x + b) * (x + b) < 0.0001) }' \
             || { echo "::error title=infracost::removed stack diff '$(d gone)' is not minus its base cost '${was}'"; exit 1; }

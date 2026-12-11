@@ -283,4 +283,28 @@ TERRAMATE="${T}/terramate" bash "${STACKS_SH}" "${T}/head" "${T}/base" abc123 "$
 [ ! -s "${T}/removed" ] || fail "base list failure: removed should be empty"
 grep -q "^::warning title=infracost::terramate could not list the base ref" "${T}/log" || fail "base list failure warns"
 
+echo "== redact.py: no sensitive value or literal survives; pricing attributes do (#287)"
+REDACT="${HERE}/../../.github/actions/infracost/redact.py"
+X="${TMP}/redact"; mkdir -p "${X}/stacks/db" "${X}/empty"
+cp "${FIX}/redact/plan.json" "${X}/stacks/db/plan.json"
+python3 -I "${REDACT}" "${X}" > "${X}/log"
+! grep -o 'SECRET-[a-z-]*' "${X}/stacks/db/plan.json" || fail "a sensitive value survived redaction"
+grep -qF "stacks/db/plan.json: 17 value(s) redacted" "${X}/log" || fail "redact count: $(cat "${X}/log")"
+r() { jq -c "$1" "${X}/stacks/db/plan.json"; }
+[ "$(r '[.resource_changes[0].change.after.instance_class, .planned_values.root_module.resources[0].values.instance_class, .planned_values.root_module.child_modules[0].resources[0].values.instance_type]')" = '["db.t3.small","db.t3.micro","t3.small"]' ] \
+  || fail "pricing attributes changed"
+[ "$(r '[.configuration.provider_config.aws.expressions.region.constant_value, .variables.env.value, .planned_values.outputs.name.value, .planned_values.root_module.resources[0].values.tags.owner, .resource_changes[0].change.after.list[0]]')" = '["us-east-1","prod","db","team","ok"]' ] \
+  || fail "non-sensitive values changed: $(r '[.configuration.provider_config.aws.expressions.region, .variables.env, .planned_values.outputs.name]')"
+[ "$(r '.configuration.root_module.resources[0].expressions.instance_class.references')" = '["var.env"]' ] || fail "references dropped"
+python3 -I "${REDACT}" "${X}" > "${X}/log2"
+grep -qF "stacks/db/plan.json: 0 value(s) redacted" "${X}/log2" || fail "a second pass is a no-op"
+set +e
+echo '{"not": "a plan"}' > "${X}/empty/plan.json"
+python3 -I "${REDACT}" "${X}" > "${X}/bad.log" 2>&1; rc=$?
+rm "${X}/empty/plan.json"; ln -s "${X}/stacks/db/plan.json" "${X}/empty/plan.json"
+python3 -I "${REDACT}" "${X}" > "${X}/link.log" 2>&1; rc2=$?
+set -e
+{ [ "${rc}" -eq 1 ] && grep -q "not a plan" "${X}/bad.log"; } || fail "redact.py accepted a non-plan (rc ${rc})"
+{ [ "${rc2}" -eq 1 ] && grep -q "is a symlink" "${X}/link.log"; } || fail "redact.py followed a symlink (rc ${rc2})"
+
 echo "all infracost gate checks passed"

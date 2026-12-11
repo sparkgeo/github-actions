@@ -81,32 +81,41 @@ on:
     outputs:
       monthly-diff:
         description: 'diffTotalMonthlyCost'
-        value: ${{ jobs.cost.outputs.monthly-diff }}
+        value: ${{ jobs.price.outputs.monthly-diff }}
       gate:
         description: 'comment-only, passed or failed; empty when nothing was priced or the gate could not decide'
-        value: ${{ jobs.cost.outputs.gate }}
+        value: ${{ jobs.price.outputs.gate }}
 
-# No permissions block: a reusable workflow inherits the caller job's granted
-# permissions. The caller grants `id-token: write` (OIDC), `contents: read`
-# and `pull-requests: write` for the comment. See README.
+# The caller grants `id-token: write` (OIDC), `contents: read` and
+# `pull-requests: write` for the comment (see README); each job below keeps
+# only the part it needs.
 #
-# Trust model: `tofu init` and `tofu plan` run the PR's modules and providers
-# in this job, so code from the PR can reach every later step (it can write
-# $GITHUB_ENV or the composite files). Treat INFRACOST_API_KEY and the comment
-# token as visible to PR authors, and keep the plan role read-only with the
-# data-plane denies in docs/oidc-trust-policies.md.
+# Trust model (#287): `tofu init` and `tofu plan` run the PR's modules and
+# providers in the plan job only. That job holds the plan role and a token
+# that can read contents, nothing else: no INFRACOST_API_KEY, no PR-write
+# token. It redacts the plans (redact.py) and hands them over as a one-day
+# artefact. The price job runs on a fresh runner, reads that artefact as data
+# and runs no code from the PR. PR code still controls its own plans, so a
+# hostile PR can fake its estimate or skip the redaction: the gate is a
+# review aid, and the plan role stays read-only with the data-plane denies in
+# docs/oidc-trust-policies.md.
 jobs:
-  cost:
-    name: Infracost
+  plan:
+    name: Plan
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      id-token: write  # OIDC plan role
+      contents: read
     # A newer push supersedes the running estimate for the same call.
     concurrency:
-      group: ${{ github.workflow }}-${{ inputs.artifact-name }}-${{ github.event.pull_request.number || github.ref }}
+      group: ${{ github.workflow }}-${{ inputs.artifact-name }}-plan-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: true
     outputs:
-      monthly-diff: ${{ steps.diff.outputs.monthly-diff }}
-      gate: ${{ steps.diff.outputs.gate }}
+      run: ${{ steps.event.outputs.run }}
+      any: ${{ steps.stacks.outputs.any }}
+      base-plans: ${{ steps.plan.outputs.base-plans }}
+      head-plans: ${{ steps.plan.outputs.head-plans }}
     steps:
       # Fork and Dependabot PRs get no secrets and no OIDC token, so they skip
       # with a notice instead of failing at the role assumption.
@@ -266,54 +275,144 @@ jobs:
           echo "base-plans=$(find "${PLANS}/base" -name plan.json 2> /dev/null | wc -l)" >> "${GITHUB_OUTPUT}"
           echo "head-plans=$(find "${PLANS}/head" -name plan.json 2> /dev/null | wc -l)" >> "${GITHUB_OUTPUT}"
 
-      # Pricing needs no AWS access: clear the session for the steps below.
-      - name: Drop the plan role credentials
-        if: always() && steps.event.outputs.run == 'true'
+      # Plan JSON carries every planned value, sensitive ones included: null
+      # them, and every literal in the code, before the plans leave this job.
+      # The bundle also carries the stack list and both refs' usage files.
+      - name: Redact and bundle the plans
+        if: steps.plan.outcome == 'success'
+        env:
+          STACKS: ${{ steps.stacks.outputs.stacks }}
+          PLANS: ${{ runner.temp }}/plans
+          BUNDLE: ${{ runner.temp }}/cost-bundle
+          USAGE: ${{ inputs.usage-file }}
+          BASE_DIR: ${{ runner.temp }}/cost-base
         run: |
-          for v in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN; do echo "${v}=" >> "${GITHUB_ENV}"; done
+          set -euo pipefail
+          python3 -I .sparkgeo-github-actions/.github/actions/infracost/redact.py "${PLANS}"
+          mkdir -p "${BUNDLE}/usage"
+          cp "${STACKS}" "${BUNDLE}/stacks.txt"
+          cp -R "${PLANS}" "${BUNDLE}/plans"
+          if [ -n "${USAGE}" ]; then
+            [ ! -f "${BASE_DIR}/${USAGE}" ] || cp "${BASE_DIR}/${USAGE}" "${BUNDLE}/usage/base.yml"
+            [ ! -f "${USAGE}" ] || cp "${USAGE}" "${BUNDLE}/usage/head.yml"
+          fi
+
+      - name: Upload the redacted plans
+        if: steps.plan.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ${{ inputs.artifact-name }}-plans
+          path: ${{ runner.temp }}/cost-bundle
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Remove the plans
+        if: always()
+        env:
+          PLANS: ${{ runner.temp }}/plans
+          BUNDLE: ${{ runner.temp }}/cost-bundle
+        run: |
+          for d in "${PLANS}" "${BUNDLE}"; do [ ! -d "${d}" ] || find "${d:?}" -type f -delete; done
+          echo "plans removed"
+
+  # Prices the redacted plans and keeps the PR comment. Runs no code from the
+  # pull request, so INFRACOST_API_KEY and the PR-write token live only here.
+  # Runs after a failed plan job too, so the comment never keeps stale numbers.
+  price:
+    name: Infracost
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.run == 'true' }}
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write  # the comment
+    concurrency:
+      group: ${{ github.workflow }}-${{ inputs.artifact-name }}-price-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
+    outputs:
+      monthly-diff: ${{ steps.diff.outputs.monthly-diff }}
+      gate: ${{ steps.diff.outputs.gate }}
+    steps:
+      - name: Checkout sparkgeo composite actions
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref || 'actions-ref is empty' }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: .github/actions
+          persist-credentials: false
+
+      - name: Download the redacted plans
+        id: bundle
+        if: needs.plan.result == 'success' && needs.plan.outputs.any == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: ${{ inputs.artifact-name }}-plans
+          path: ${{ runner.temp }}/cost-bundle
+
+      # The bundle comes from a job that ran PR code: accept only regular
+      # files, and stack names plan.sh would accept.
+      - name: Check the bundle
+        id: check
+        if: steps.bundle.outcome == 'success'
+        env:
+          BUNDLE: ${{ runner.temp }}/cost-bundle
+        run: |
+          set -euo pipefail
+          # shellcheck source=/dev/null
+          . .sparkgeo-github-actions/.github/actions/infracost/lib.sh
+          if [ -n "$(find "${BUNDLE}" ! -type f ! -type d)" ]; then
+            echo "::error title=infracost::the plan bundle holds something other than files and directories"; exit 1
+          fi
+          while IFS= read -r stack; do [ -z "${stack}" ] || check_stack "${stack}"; done < "${BUNDLE}/stacks.txt"
+          for u in base head; do
+            if [ -f "${BUNDLE}/usage/${u}.yml" ]; then echo "${u}-usage=${BUNDLE}/usage/${u}.yml" >> "${GITHUB_OUTPUT}"; fi
+          done
 
       - name: Breakdown on the base ref
-        if: steps.plan.outputs.base-plans != '' && steps.plan.outputs.base-plans != '0' && steps.plan.outputs.head-plans != '0'
+        if: steps.check.outcome == 'success' && needs.plan.outputs.base-plans != '0' && needs.plan.outputs.head-plans != '0'
         uses: ./.sparkgeo-github-actions/.github/actions/infracost
         with:
           mode: breakdown
           api-key: ${{ secrets.INFRACOST_API_KEY }}
-          stacks-file: ${{ steps.stacks.outputs.stacks }}
-          plans-dir: ${{ runner.temp }}/plans/base
-          usage-file: ${{ inputs.usage-file != '' && format('{0}/cost-base/{1}', runner.temp, inputs.usage-file) || '' }}
+          stacks-file: ${{ runner.temp }}/cost-bundle/stacks.txt
+          plans-dir: ${{ runner.temp }}/cost-bundle/plans/base
+          usage-file: ${{ steps.check.outputs.base-usage }}
           out-file: ${{ runner.temp }}/infracost-base.json
 
       - name: Diff on the head ref
         id: diff
-        if: steps.plan.outcome == 'success' && steps.plan.outputs.head-plans != '0'
+        if: steps.check.outcome == 'success' && needs.plan.outputs.head-plans != '0'
         uses: ./.sparkgeo-github-actions/.github/actions/infracost
         with:
           mode: diff
           api-key: ${{ secrets.INFRACOST_API_KEY }}
-          stacks-file: ${{ steps.stacks.outputs.stacks }}
-          plans-dir: ${{ runner.temp }}/plans/head
-          usage-file: ${{ inputs.usage-file }}
-          compare-to: ${{ steps.plan.outputs.base-plans != '0' && format('{0}/infracost-base.json', runner.temp) || '' }}
+          stacks-file: ${{ runner.temp }}/cost-bundle/stacks.txt
+          plans-dir: ${{ runner.temp }}/cost-bundle/plans/head
+          usage-file: ${{ steps.check.outputs.head-usage }}
+          compare-to: ${{ needs.plan.outputs.base-plans != '0' && format('{0}/infracost-base.json', runner.temp) || '' }}
           out-file: ${{ runner.temp }}/infracost-${{ inputs.artifact-name }}.json
           max-monthly-increase: ${{ inputs.max-monthly-increase }}
           max-percent-increase: ${{ inputs.max-percent-increase }}
 
-      # Runs after a failed plan or diff too, so the comment never keeps stale
-      # numbers. A failed comment does not fail the cost gate.
+      # A failed plan job or diff writes no estimate: the comment says so
+      # instead of keeping stale numbers. A failed comment does not fail the
+      # cost gate.
       - name: Update the PR comment
-        if: ${{ !cancelled() && steps.stacks.outputs.any == 'true' }}
+        if: ${{ !cancelled() && needs.plan.outputs.any != 'false' }}
         continue-on-error: true
         uses: ./.sparkgeo-github-actions/.github/actions/infracost
         with:
           mode: comment
           marker: ${{ inputs.artifact-name }}
-          note: ${{ steps.plan.outputs.head-plans == '0' && 'No changed stack exists on either ref; nothing to price' || '' }}
+          note: ${{ needs.plan.result == 'success' && needs.plan.outputs.head-plans == '0' && 'No changed stack exists on either ref; nothing to price' || '' }}
           out-file: ${{ runner.temp }}/infracost-${{ inputs.artifact-name }}.json
           pull-request: ${{ github.event.pull_request.number }}
 
       # No stack changed any more: edit an earlier estimate, never post a new one.
       - name: Clear an earlier PR comment
-        if: steps.stacks.outputs.any == 'false'
+        if: needs.plan.outputs.any == 'false'
         continue-on-error: true
         uses: ./.sparkgeo-github-actions/.github/actions/infracost
         with:
@@ -323,18 +422,16 @@ jobs:
           update-only: 'true'
           pull-request: ${{ github.event.pull_request.number }}
 
-      # Plan JSON carries every planned value, sensitive ones included, so it
-      # never leaves the runner. Only the priced output is kept.
       - name: Remove the plans
         if: always()
         env:
-          PLANS: ${{ runner.temp }}/plans
+          BUNDLE: ${{ runner.temp }}/cost-bundle
         run: |
-          [ ! -d "${PLANS}" ] || find "${PLANS:?}" -type f -delete
+          [ ! -d "${BUNDLE}" ] || find "${BUNDLE:?}" -type f -delete
           echo "plans removed"
 
       - name: Upload Infracost JSON
-        if: ${{ !cancelled() && steps.stacks.outputs.any == 'true' }}
+        if: ${{ !cancelled() && needs.plan.outputs.any == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ${{ inputs.artifact-name }}
