@@ -65,7 +65,7 @@ on:
         default: 'blacksmith-2vcpu-ubuntu-2404'
         type: string
       timeout-minutes:
-        description: 'Job timeout. Keep it under the plan role session (1 h by default), or raise the role MaxSessionDuration'
+        description: 'Timeout of each job (plan and price). Keep it under the plan role session (1 h by default), or raise the role MaxSessionDuration'
         default: 45
         type: number
       actions-ref:
@@ -232,7 +232,9 @@ jobs:
         run: |
           set -euo pipefail
           A=.sparkgeo-github-actions/.github/actions/infracost
-          [ -f "${A}/stacks.sh" ] || { echo "::error title=infracost::actions-ref has no infracost/stacks.sh; pin actions-ref to the same SHA as cost-diff-tofu.yml"; exit 1; }
+          for f in stacks.sh redact.py bundle-check.sh; do
+            [ -f "${A}/${f}" ] || { echo "::error title=infracost::actions-ref has no infracost/${f}; pin actions-ref to the same SHA as cost-diff-tofu.yml"; exit 1; }
+          done
           if [ "${USE_TERRAMATE}" = "true" ]; then
             # Changed stacks, plus the stacks the head ref deleted (#287).
             bash "${A}/stacks.sh" "${GITHUB_WORKSPACE}" "${BASE_DIR}" "${BASE_SHA}" "${STACKS}" "${REMOVED}"
@@ -288,8 +290,9 @@ jobs:
           BASE_DIR: ${{ runner.temp }}/cost-base
         run: |
           set -euo pipefail
+          # No stack exists on either ref: plan.sh wrote no plans.
+          mkdir -p "${PLANS}" "${BUNDLE}/usage"
           python3 -I .sparkgeo-github-actions/.github/actions/infracost/redact.py "${PLANS}"
-          mkdir -p "${BUNDLE}/usage"
           cp "${STACKS}" "${BUNDLE}/stacks.txt"
           cp -R "${PLANS}" "${BUNDLE}/plans"
           if [ -n "${USAGE}" ]; then
@@ -305,6 +308,7 @@ jobs:
           path: ${{ runner.temp }}/cost-bundle
           retention-days: 1
           if-no-files-found: error
+          include-hidden-files: true  # stacks under a dot directory
 
       - name: Remove the plans
         if: always()
@@ -321,9 +325,10 @@ jobs:
   price:
     name: Infracost
     needs: plan
-    if: ${{ !cancelled() && needs.plan.outputs.run == 'true' }}
+    # Not after a plan job a newer push cancelled: that push prices again.
+    if: ${{ !cancelled() && needs.plan.result != 'cancelled' && needs.plan.outputs.run == 'true' }}
     runs-on: ${{ inputs.runs-on }}
-    timeout-minutes: 15
+    timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
       contents: read
       pull-requests: write  # the comment
@@ -351,23 +356,21 @@ jobs:
           name: ${{ inputs.artifact-name }}-plans
           path: ${{ runner.temp }}/cost-bundle
 
-      # The bundle comes from a job that ran PR code: accept only regular
-      # files, and stack names plan.sh would accept.
+      # The bundle comes from a job that ran PR code: bundle-check.sh accepts
+      # only regular files, stack names plan.sh would accept, and plans that
+      # parse as JSON objects.
       - name: Check the bundle
         id: check
         if: steps.bundle.outcome == 'success'
         env:
           BUNDLE: ${{ runner.temp }}/cost-bundle
+          USAGE: ${{ inputs.usage-file }}
         run: |
           set -euo pipefail
-          # shellcheck source=/dev/null
-          . .sparkgeo-github-actions/.github/actions/infracost/lib.sh
-          if [ -n "$(find "${BUNDLE}" ! -type f ! -type d)" ]; then
-            echo "::error title=infracost::the plan bundle holds something other than files and directories"; exit 1
-          fi
-          while IFS= read -r stack; do [ -z "${stack}" ] || check_stack "${stack}"; done < "${BUNDLE}/stacks.txt"
+          bash .sparkgeo-github-actions/.github/actions/infracost/bundle-check.sh "${BUNDLE}"
           for u in base head; do
-            if [ -f "${BUNDLE}/usage/${u}.yml" ]; then echo "${u}-usage=${BUNDLE}/usage/${u}.yml" >> "${GITHUB_OUTPUT}"; fi
+            if [ -f "${BUNDLE}/usage/${u}.yml" ]; then echo "${u}-usage=${BUNDLE}/usage/${u}.yml" >> "${GITHUB_OUTPUT}"
+            elif [ -n "${USAGE}" ]; then echo "::warning title=infracost::usage file ${USAGE} not found on the ${u} ref; usage-based resources are priced at zero there"; fi
           done
 
       - name: Breakdown on the base ref
@@ -429,6 +432,15 @@ jobs:
         run: |
           [ ! -d "${BUNDLE}" ] || find "${BUNDLE:?}" -type f -delete
           echo "plans removed"
+
+      # A check that requires only this job must not pass without an estimate.
+      - name: Fail when the plan job failed
+        if: needs.plan.result != 'success'
+        env:
+          RESULT: ${{ needs.plan.result }}
+        run: |
+          echo "::error title=infracost::the Plan job ended with ${RESULT}; no cost estimate"
+          exit 1
 
       - name: Upload Infracost JSON
         if: ${{ !cancelled() && needs.plan.outputs.any == 'true' }}

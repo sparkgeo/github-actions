@@ -13,8 +13,12 @@ artefact between the two jobs never hold a sensitive value:
   or after_sensitive mark becomes null;
 - planned_values and prior_state: every value under a resource's
   sensitive_values mark, and every output marked sensitive, becomes null;
+- resource values (before, after, planned_values, prior_state): attributes
+  that often carry secrets without a sensitive mark and that Infracost does
+  not price by (UNPRICED_SECRET_KEYS: user_data, Lambda environment, ECS
+  container definitions and the like) become null at any depth;
 - variables: the value of a variable the configuration declares sensitive
-  becomes null;
+  becomes null; other variable values stay;
 - configuration: every constant_value (literals written in the code, such as
   a provider access_key or a password argument) and every sensitive variable
   default becomes null, except a provider's region, which Infracost prices
@@ -34,6 +38,35 @@ import sys
 
 REDACTED = None
 KEEP_PROVIDER_LITERALS = {"region"}
+# shortcut: a fixed list of names, not every place a provider can hold a
+# secret; extend it when a resource type turns up with one.
+UNPRICED_SECRET_KEYS = {
+    "user_data", "user_data_base64", "environment", "container_definitions",
+    "secret_string", "secret_binary", "private_key", "certificate_body",
+}
+
+
+def unpriced(value):
+    """value with every UNPRICED_SECRET_KEYS attribute nulled at any depth; returns (value, count)."""
+    n = 0
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            if k in UNPRICED_SECRET_KEYS and v not in (None, [], {}, ""):
+                out[k] = REDACTED
+                n += 1
+            else:
+                out[k], c = unpriced(v)
+                n += c
+        return out, n
+    if isinstance(value, list):
+        out = []
+        for v in value:
+            v, c = unpriced(v)
+            out.append(v)
+            n += c
+        return out, n
+    return value, 0
 
 
 def masked(value, mask):
@@ -66,6 +99,9 @@ def change(ch):
         if f"{side}_sensitive" in ch and side in ch:
             ch[side], c = masked(ch[side], ch[f"{side}_sensitive"])
             n += c
+        if side in ch:
+            ch[side], c = unpriced(ch[side])
+            n += c
     return n
 
 
@@ -77,6 +113,8 @@ def module(mod):
     for r in mod.get("resources") or []:
         if isinstance(r, dict) and "values" in r:
             r["values"], c = masked(r["values"], r.get("sensitive_values", {}))
+            n += c
+            r["values"], c = unpriced(r["values"])
             n += c
     for child in mod.get("child_modules") or []:
         n += module(child)

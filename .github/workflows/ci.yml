@@ -1318,6 +1318,7 @@ jobs:
           # Redaction leaves the price alone.
           t() { jq -r '[.projects[] | {name, cost: .breakdown.totalMonthlyCost}] | sort_by(.name) | tostring' "$1"; }
           [ "$(t "${BASE}")" = "$(t "${RAW}")" ] || { echo "::error title=infracost::redacted base $(t "${BASE}") differs from unredacted $(t "${RAW}")"; exit 1; }
+          ! grep -q null <<< "$(t "${RAW}")" || { echo "::error title=infracost::a project has no price: $(t "${RAW}")"; exit 1; }
           # The removal is exactly the stack's base cost, whatever today's prices are.
           awk -v x="$(d gone)" -v b="${was}" 'BEGIN { exit !(b + 0 > 0 && (x + b) * (x + b) < 0.0001) }' \
             || { echo "::error title=infracost::removed stack diff '$(d gone)' is not minus its base cost '${was}'"; exit 1; }
