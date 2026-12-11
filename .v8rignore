@@ -6,3 +6,5 @@ policies/ai/*.yaml
 policies/tags/checkov/*.yaml
 # v8r (MegaLinter) must not pick a schema for the Sigma lint fixtures: one rule is deliberately invalid.
 tests/sigma-lint/fixtures/
+# v8r must not check the kev-trigger SBOM fixtures against the CycloneDX and SPDX schemas: they hold only the fields match.py reads.
+tests/kev-trigger/fixtures/sboms/

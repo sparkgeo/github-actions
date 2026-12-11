@@ -286,13 +286,26 @@ def parse_advisories(text):
 def parse_vulnrichment(text):
     """{"records": [<CVE JSON 5 record>...]} as assembled by the mirror from cisagov/vulnrichment.
 
-    Keeps the CISA ADP SSVC decision points (exploitation, automatable, technical impact)
-    and the highest CVSS base score found in any container."""
+    Keeps the CISA ADP SSVC decision points (exploitation, automatable, technical impact),
+    the highest CVSS base score found in any container, and from every container's
+    affected[] the package names and the CPE vendor:product pairs (lower case, at most
+    50 of each), which kev-trigger matches against SBOM components."""
     def convert(rec):
         cve = rec["cveMetadata"]["cveId"]
         meta = {"exploitation": None, "automatable": None, "technical_impact": None, "cvss": None}
+        packages, cpes = set(), set()
         containers = rec.get("containers") or {}
         for c in [containers.get("cna") or {}] + list(containers.get("adp") or []):
+            for a in c.get("affected") or []:
+                if not isinstance(a, dict):
+                    continue
+                if isinstance(a.get("packageName"), str) and a["packageName"].strip():
+                    packages.add(a["packageName"].strip().lower())
+                for cpe in a.get("cpes") or []:
+                    parts = str(cpe).lower().split(":")
+                    # cpe:2.3:<part>:<vendor>:<product>:...
+                    if len(parts) > 4 and parts[0] == "cpe" and parts[3] not in ("", "*") and parts[4] not in ("", "*"):
+                        cpes.add(f"{parts[3]}:{parts[4]}")
             for m in c.get("metrics") or []:
                 other = m.get("other") or {}
                 if other.get("type") == "ssvc":
@@ -305,6 +318,8 @@ def parse_vulnrichment(text):
                     score = (m.get(key) or {}).get("baseScore")
                     if score is not None and (meta["cvss"] is None or float(score) > meta["cvss"]):
                         meta["cvss"] = float(score)
+        meta["packages"] = sorted(packages)[:50]
+        meta["cpes"] = sorted(cpes)[:50]
         return entry(cve, "cve", 100, meta=meta)
 
     out, skipped = collect(json.loads(text)["records"], convert)

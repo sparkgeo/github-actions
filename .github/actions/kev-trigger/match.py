@@ -2,7 +2,7 @@
 """Match new KEV entries and CISA advisories against the products we run.
 
 Usage: match.py --feeds-dir DIR --products FILE --output FILE
-                [--register FILE] [--window-days 7] [--now ISO8601]
+                [--register FILE] [--sboms-dir DIR] [--window-days 7] [--now ISO8601]
 
 Reads kev.json, advisories.json and (optionally) vulnrichment.json from the
 threat-feeds snapshot, the caller's product list (format:
@@ -10,7 +10,15 @@ docs/examples/kev-trigger-products.json) and, when given, an asset register
 (assets[].repo, tags.exposure, tags.owner) for the exposure and owners of each
 product's repositories. Writes {"generated_at", "window_days", "matches": [...]},
 one match per (signal, product), each with the "issue" (title, labels, body) to
-open. SecOps plan Step 27 Standard and Step 40 trigger table: a KEV entry or
+open.
+
+With --sboms-dir (DIR/<owner>/<repo>/*.json, CycloneDX or SPDX JSON: each
+repository's latest-release SBOMs), a new KEV entry is also matched against
+the SBOM components: the CVE's affected package names or CPE vendor:product
+from Vulnrichment exactly, or else the KEV product as a whole word in a
+component name. A hit adds its repository to the match, so the register gives
+exposure and owners. A KEV entry found only in SBOMs gets its own match,
+marked as SBOM-only, for the owner to add to the product list when it is real. SecOps plan Step 27 Standard and Step 40 trigger table: a KEV entry or
 advisory naming an inventoried product is a High-tier trigger validated within
 72 hours; a KEV entry with total technical impact, or CISA's forensicTriage
 flag, on a publicly exposed product also opens forensic triage (Step 25, BOD 26-04).
@@ -24,11 +32,16 @@ Standard library only; run with python3 -I.
 import argparse
 import json
 import os
+import pathlib
 import re
 import sys
+import urllib.parse
 from datetime import datetime, timedelta, timezone
 
 HIGH_HOURS = 72
+MAX_SBOM_HITS = 50
+# KEV product names too generic to match a component name.
+GENERIC_PRODUCTS = {"", "multiple", "multiple products", "unknown"}
 
 
 def parse_ts(value):
@@ -84,6 +97,95 @@ def register_index(path):
     return {k: {"exposure": v["exposure"], "owners": sorted(v["owners"])} for k, v in idx.items()}
 
 
+def purl_keys(purl):
+    """Exact-match keys from a purl: name, namespace/name and namespace:name (Maven's group:artifact)."""
+    if not isinstance(purl, str) or not purl.startswith("pkg:"):
+        return set()
+    path = purl[4:].split("#")[0].split("?")[0]
+    path = path.rsplit("@", 1)[0] if "@" in path.split("/")[-1] else path
+    parts = [urllib.parse.unquote(x).lower() for x in path.split("/")[1:] if x]
+    if not parts:
+        return set()
+    keys = {parts[-1]}
+    if len(parts) > 1:
+        ns = "/".join(parts[:-1])
+        keys |= {f"{ns}/{parts[-1]}", f"{ns}:{parts[-1]}"}
+    return keys
+
+
+def cpe_pair(cpe):
+    parts = str(cpe or "").lower().split(":")
+    return f"{parts[3]}:{parts[4]}" if len(parts) > 4 and parts[0] == "cpe" else None
+
+
+def component(name, version, purls, cpes, group=None):
+    name = str(name or "").strip()
+    keys = {name.lower()}
+    if group:
+        keys |= {f"{str(group).lower()}/{name.lower()}", f"{str(group).lower()}:{name.lower()}"}
+    for purl in purls:
+        keys |= purl_keys(purl)
+    return {"name": name, "version": str(version or ""), "keys": keys, "cpes": {c for c in map(cpe_pair, cpes) if c}}
+
+
+def sbom_components(doc):
+    """Components of one CycloneDX or SPDX JSON document."""
+    out = []
+    if not isinstance(doc, dict):
+        return out
+    if doc.get("bomFormat") == "CycloneDX":
+        stack = list(doc.get("components") or [])
+        while stack:
+            c = stack.pop()
+            if not isinstance(c, dict):
+                continue
+            stack += list(c.get("components") or [])
+            if c.get("name"):
+                out.append(component(c["name"], c.get("version"), [c.get("purl")], [c.get("cpe")], c.get("group")))
+    elif str(doc.get("spdxVersion", "")).startswith("SPDX-"):
+        for pkg in doc.get("packages") or []:
+            if not isinstance(pkg, dict) or not pkg.get("name"):
+                continue
+            refs = [r for r in pkg.get("externalRefs") or [] if isinstance(r, dict)]
+            purls = [r.get("referenceLocator") for r in refs if r.get("referenceType") == "purl"]
+            cpes = [r.get("referenceLocator") for r in refs if str(r.get("referenceType", "")).startswith("cpe")]
+            out.append(component(pkg["name"], pkg.get("versionInfo"), purls, cpes))
+    return out
+
+
+def load_sboms(directory):
+    """{"owner/repo": [component, ...]} from DIR/<owner>/<repo>/*.json."""
+    sboms = {}
+    for path in sorted(pathlib.Path(directory).glob("*/*/*.json")) if directory else []:
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            doc = json.loads(path.read_text())
+        except (OSError, ValueError):
+            print(f"::warning title=kev-trigger::{path.parent.parent.name}/{path.parent.name}: an SBOM file is not JSON; skipped")
+            continue
+        comps = sboms.setdefault(f"{path.parent.parent.name}/{path.parent.name}", {})
+        for c in sbom_components(doc):
+            comps.setdefault((c["name"].lower(), c["version"]), c)
+    return {repo: list(c.values()) for repo, c in sboms.items()}
+
+
+def sbom_hits(kev_meta, ssvc, sboms):
+    """SBOM components a KEV entry names: Vulnrichment's package names or CPEs exactly, else the KEV
+    product as a whole word in the component name ("postgresql" never hits "postgresql-jdbc")."""
+    product = str(kev_meta.get("product") or "").strip().lower()
+    pattern = None if product in GENERIC_PRODUCTS else re.compile(r"(?<![\w-])" + re.escape(product) + r"(?![\w-])")
+    packages, cpes = set(ssvc.get("packages") or []), set(ssvc.get("cpes") or [])
+    found = []
+    for repo in sorted(sboms):
+        for c in sboms[repo]:
+            via = ("package" if packages & c["keys"] else "cpe" if cpes & c["cpes"]
+                   else "name" if pattern and pattern.search(c["name"].lower()) else None)
+            if via:
+                found.append({"repo": repo, "component": c["name"], "version": c["version"], "via": via})
+    return found[:MAX_SBOM_HITS]
+
+
 def hits(haystack, products):
     hay = haystack.lower()
     return [p for p in products if p["_pattern"].search(hay)]
@@ -118,6 +220,15 @@ def issue(m):
         signal.append(f'- CVEs named: {", ".join(m["cves"]) or "none"}')
     signal.append(f'- Product: **{m["product"]}**; exposure: {m["exposure"]}; owners: {", ".join(m["owners"]) or "none recorded"}; '
                   f'repositories: {", ".join(m["repos"]) or "none listed"}')
+    if m.get("sbom_hits"):
+        def code(text):
+            return "`" + " ".join(str(text).replace("`", "'").split())[:100] + "`"
+        signal += ["", "SBOM components in each repository's latest release:"]
+        if m.get("sbom_only"):
+            signal.append("_Found only in the SBOMs, not in the product list: if the hit is real, add the product to the "
+                          "product list; if not, close this issue as not affected._")
+        signal += [f'- {h["repo"]}: {code(h["component"])}' + (f' {code(h["version"])}' if h["version"] else "") + f' (by {h["via"]})'
+                   for h in m["sbom_hits"]]
     body = [
         f'**Signal source**: {"KEV listing" if m["kind"] == "kev" else "CISA advisory"}',
         f"**Tier**: High (validate within {HIGH_HOURS} hours)",
@@ -144,6 +255,7 @@ def main():
     ap.add_argument("--feeds-dir", required=True)
     ap.add_argument("--products", required=True)
     ap.add_argument("--register")
+    ap.add_argument("--sboms-dir")
     ap.add_argument("--window-days", type=int, default=7)
     ap.add_argument("--now")
     ap.add_argument("--output", required=True)
@@ -154,6 +266,7 @@ def main():
     products = load_products(args.products)
     register = register_index(args.register)
     ssvc = {e["value"]: e.get("meta", {}) for e in load_feed(args.feeds_dir, "vulnrichment")}
+    sboms = load_sboms(args.sboms_dir)
 
     matches, unmatched = [], []
     for e in load_feed(args.feeds_dir, "kev"):
@@ -161,12 +274,17 @@ def main():
         if added is None or added < cutoff:
             continue
         m = e.get("meta", {})
+        sv = ssvc.get(e["value"], {})
         found = hits(f'{m.get("vendor", "")} {m.get("product", "")} {m.get("name", "")}', products)
+        in_sboms = sbom_hits(m, sv, sboms)
+        sbom_repos = {h["repo"] for h in in_sboms}
+        if not found and in_sboms:
+            found = [{"name": m.get("product") or e["value"], "repos": [], "exposure": "internal", "_sbom_only": True}]
         if not found:
             unmatched.append(f'{e["value"]} {m.get("vendor", "")} {m.get("product", "")}'.strip())
         for p in found:
+            p = dict(p, repos=sorted(set(p["repos"]) | sbom_repos))
             exposure, owners = product_context(p, register)
-            sv = ssvc.get(e["value"], {})
             forensic = exposure == "public" and (
                 sv.get("technical_impact") == "total" or str(m.get("forensic_triage", "")).lower() == "yes")
             matches.append({
@@ -178,6 +296,7 @@ def main():
                 "tier": "high", "validate_by": iso(now + timedelta(hours=HIGH_HOURS)),
                 "sla": "critical", "forensic_triage": forensic,
                 "url": f'https://www.cisa.gov/known-exploited-vulnerabilities-catalog?search_api_fulltext={e["value"]}',
+                "sbom_hits": in_sboms, "sbom_only": bool(p.get("_sbom_only")),
             })
 
     for e in load_feed(args.feeds_dir, "advisories"):
@@ -207,7 +326,9 @@ def main():
 
     # Counts only: the per-match detail maps exploited CVEs to running products, and run
     # logs are public when the calling repo is (docs/validation.md). It lives in matches.json.
-    text = (f"KEV and advisory trigger: window {args.window_days} days to {iso(now)}; {len(matches)} match(es), "
+    sbom_only = sum(1 for x in matches if x.get("sbom_only"))
+    text = (f"KEV and advisory trigger: window {args.window_days} days to {iso(now)}; {len(matches)} match(es) "
+            f"({sbom_only} from SBOMs only, {len(sboms)} repositories' SBOMs read), "
             f"{len(unmatched)} new KEV entries with no product match.\n")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:

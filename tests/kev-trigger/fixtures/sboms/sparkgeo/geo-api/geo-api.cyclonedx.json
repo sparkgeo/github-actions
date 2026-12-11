@@ -1,0 +1,11 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "components": [
+    {"type": "library", "name": "postgresql", "version": "16.4", "purl": "pkg:generic/postgresql@16.4"},
+    {"type": "library", "group": "org.apache.logging.log4j", "name": "log4j-core", "version": "2.14.1",
+     "purl": "pkg:maven/org.apache.logging.log4j/log4j-core@2.14.1"},
+    {"type": "application", "name": "web-admin", "version": "1.0",
+     "components": [{"type": "library", "name": "gs-main", "version": "2.24.0", "cpe": "cpe:2.3:a:geoserver:geoserver:2.24.0:*:*:*:*:*:*:*"}]}
+  ]
+}
