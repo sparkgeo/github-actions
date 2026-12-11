@@ -72,7 +72,8 @@ rm -f "$out" "$log"
 # The trivy pin is recorded in four places (three composites and
 # serverless-scan.yml); a bump must change all of them together.
 PINNED=("$ROOT/.github/actions/trivy/action.yml" "$ROOT/.github/actions/trivy-image/action.yml" "$ROOT/.github/actions/k8s-scan/action.yml" "$ROOT/.github/workflows/serverless-scan.yml")
-pins="$(grep -ho '[0-9a-f]\{64\}' "${PINNED[@]}" | sort -u | wc -l)"
+# lines starting "[" are other tools' recorded-hash tables (k8s-scan's yq), not the trivy pin
+pins="$(grep -hv '^[[:space:]]*\[' "${PINNED[@]}" | grep -o '[0-9a-f]\{64\}' | sort -u | wc -l)"
 vers="$(grep -hA2 -E '^  version:|^      trivy-version:' "${PINNED[@]}" | grep -o "default: [\"']\?[0-9.]*" | grep -o '[0-9.]*$' | sort -u | wc -l)"
 if [ "$pins" = 1 ] && [ "$vers" = 1 ]; then
   echo "ok   trivy version and sha256 equal in the trivy, trivy-image and k8s-scan composites and serverless-scan.yml"
