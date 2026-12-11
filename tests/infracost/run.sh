@@ -236,4 +236,51 @@ for hostile in '../escape' '/abs' 'a/../../b'; do
   { [ "${rc}" -eq 2 ] && grep -q '^::error title=infracost::stack path must be relative' "${TMP}/hostile.log"; } || fail "plan.sh must reject '${hostile}' (rc ${rc})"
 done
 
+echo "== removed.sh: each removed stack with a base plan gets an empty head plan (#287)"
+REMOVED="${HERE}/../../.github/actions/infracost/removed.sh"
+R="${TMP}/removed"; mkdir -p "${R}/head-plans/keep"
+for s in keep gone nested/gone; do mkdir -p "${R}/base-plans/${s}"; echo '{"terraform_version": "1.10.0"}' > "${R}/base-plans/${s}/plan.json"; done
+echo '{}' > "${R}/head-plans/keep/plan.json"
+# never: removed, but it had no base plan.
+printf 'gone\nnested/gone\nnever\n' > "${R}/removed.txt"
+bash "${REMOVED}" "${R}/removed.txt" "${R}/base-plans" "${R}/head-plans" > "${R}/log"
+[ "$(cd "${R}/head-plans" && find . -name plan.json | sort | tr '\n' ' ')" = "./gone/plan.json ./keep/plan.json ./nested/gone/plan.json " ] \
+  || fail "removed.sh wrote: $(cd "${R}/head-plans" && find . -name plan.json | sort)"
+[ "$(jq -c . "${R}/head-plans/keep/plan.json")" = "{}" ] || fail "removed.sh touched a stack it was not given"
+[ "$(jq -c '[.format_version, .terraform_version, .planned_values, (.resource_changes | length)]' "${R}/head-plans/gone/plan.json")" = '["1.2","1.10.0",{"root_module":{}},0]' ] \
+  || fail "empty plan shape: $(cat "${R}/head-plans/gone/plan.json")"
+grep -qF "removed stacks priced: 2" "${R}/log" || fail "removed.sh count: $(cat "${R}/log")"
+grep -qF "never is removed by this pull request but has no base plan" "${R}/log" || fail "removed.sh says why it skips a stack"
+set +e
+printf '../escape\n' > "${R}/bad.txt"
+bash "${REMOVED}" "${R}/bad.txt" "${R}/base-plans" "${R}/head-plans" > "${R}/bad.log" 2>&1
+rc=$?
+set -e
+{ [ "${rc}" -eq 2 ] && grep -q "stack path must be relative" "${R}/bad.log"; } || fail "removed.sh must reject ../escape (rc ${rc})"
+
+echo "== stacks.sh with a stub terramate: changed plus removed, base list failure"
+STACKS_SH="${HERE}/../../.github/actions/infracost/stacks.sh"
+T="${TMP}/stacks"; mkdir -p "${T}/head" "${T}/base"
+cat > "${T}/terramate" <<'STUB'
+#!/usr/bin/env bash
+# terramate -C <dir> list [--changed --git-change-base <sha>]: prints <dir>/.changed or <dir>/.list
+dir="$2"
+if [ "${4:-}" = --changed ]; then cat "${dir}/.changed"; else [ ! -f "${dir}/.fail" ] || exit 1; cat "${dir}/.list"; fi
+STUB
+chmod +x "${T}/terramate"
+printf 'stacks/b\nstacks/a\n' > "${T}/head/.changed"
+printf 'stacks/a\nstacks/b\nstacks/split/one\n' > "${T}/head/.list"
+# stacks/split became a parent of nested stacks; stacks/gone was deleted; stacks/a is unchanged.
+printf 'stacks/gone\nstacks/a\nstacks/split\n' > "${T}/base/.list"
+TERRAMATE="${T}/terramate" bash "${STACKS_SH}" "${T}/head" "${T}/base" abc123 "${T}/out" "${T}/removed" > "${T}/log"
+[ "$(paste -sd, "${T}/out")" = "stacks/a,stacks/b,stacks/gone,stacks/split" ] || fail "stacks.sh out: $(paste -sd, "${T}/out")"
+[ "$(paste -sd, "${T}/removed")" = "stacks/gone,stacks/split" ] || fail "stacks.sh removed: $(paste -sd, "${T}/removed")"
+grep -qF "stacks: 2 changed on the head ref, 2 removed by it" "${T}/log" || fail "stacks.sh log: $(cat "${T}/log")"
+grep -qx "removed: stacks/split" "${T}/log" || fail "stacks.sh names each removed stack"
+touch "${T}/base/.fail"
+TERRAMATE="${T}/terramate" bash "${STACKS_SH}" "${T}/head" "${T}/base" abc123 "${T}/out" "${T}/removed" > "${T}/log"
+[ "$(paste -sd, "${T}/out")" = "stacks/a,stacks/b" ] || fail "base list failure: out $(paste -sd, "${T}/out")"
+[ ! -s "${T}/removed" ] || fail "base list failure: removed should be empty"
+grep -q "^::warning title=infracost::terramate could not list the base ref" "${T}/log" || fail "base list failure warns"
+
 echo "all infracost gate checks passed"

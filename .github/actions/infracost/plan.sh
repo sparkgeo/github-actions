@@ -8,6 +8,8 @@
 # Terramate globals or committed terraform.tfvars / *.auto.tfvars files.
 set -euo pipefail
 
+# shellcheck source=.github/actions/infracost/lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 ROOT="${1:?checkout root}"; STACKS="${2:?stack list}"; PLANS="${3:?plans dir}"
 TOFU="${TOFU:-tofu}"
 # One provider download for every stack and both refs.
@@ -18,9 +20,7 @@ bin=""
 trap '[ -z "${bin}" ] || rm -f "${bin}"' EXIT
 while IFS= read -r stack; do
   [ -n "${stack}" ] || continue
-  case "/${stack}/" in
-    */../*|//*) echo "::error title=infracost::stack path must be relative with no '..': ${stack}"; exit 2 ;;
-  esac
+  check_stack "${stack}"
   dir="${ROOT}/${stack}"
   if [ ! -d "${dir}" ]; then
     echo "::notice title=infracost::${stack} does not exist in ${ROOT}; not planned there"
