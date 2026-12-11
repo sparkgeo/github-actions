@@ -3612,6 +3612,73 @@ jobs:
             echo "::error title=sigma-lint::workflow outputs '${RULES}|${CONVERTED}|${ERRORS}' (want '1|1|0')"; exit 1
           fi
 
+  # Stratus Red Team (#178): the script tests with a fake stratus binary,
+  # then the workflow in dry-run mode: the pinned binary downloaded and
+  # checksum-verified, the role-ARN guard, and the example techniques plus the
+  # sigma-lint fixture's test case checked against `stratus list`. No cloud
+  # credentials; github.com is the only egress.
+  stratus:
+    name: Stratus Red Team (scripts)
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Script tests
+        run: tests/stratus/run.sh
+
+  stratus-red-team-workflow:
+    name: Stratus Red Team (workflow, dry run)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/stratus-red-team.yml
+    with:
+      role-arn: arn:aws:iam::000000000000:role/stratus-dry-run
+      allowed-account-ids: '000000000000'
+      techniques-file: examples/stratus/techniques.txt
+      tests-dir: tests/sigma-lint/fixtures/clean/tests
+      dry-run: true
+      open-issues-on-miss: false
+      allow-public-repo: true
+      retention-days: 1
+      timeout-minutes: 10
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  stratus-red-team-workflow-verify:
+    name: Stratus Red Team (workflow outputs)
+    needs: stratus-red-team-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+
+      # Five example techniques; the fixture's test case names one of them.
+      - name: Check the workflow outputs
+        env:
+          DETECTED: ${{ needs.stratus-red-team-workflow.outputs.detected-count }}
+          PREVENTED: ${{ needs.stratus-red-team-workflow.outputs.prevented-count }}
+          LOGGED: ${{ needs.stratus-red-team-workflow.outputs.logged-count }}
+          MISSED: ${{ needs.stratus-red-team-workflow.outputs.missed-count }}
+          ERRORS: ${{ needs.stratus-red-team-workflow.outputs.error-count }}
+        run: |
+          got="${DETECTED}|${PREVENTED}|${LOGGED}|${MISSED}|${ERRORS}"
+          if [ "${got}" != "0|0|5|0|0" ]; then
+            echo "::error title=stratus::workflow outputs '${got}' (want '0|0|5|0|0')"; exit 1
+          fi
+
   # Accessibility scan (#70): report.py against recorded axe results, then
   # live axe-core runs (runner Chrome) over the fixture site: report-only
   # (index.html carries known violations, clean.html none), the gate (must

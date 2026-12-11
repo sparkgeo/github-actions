@@ -1,0 +1,296 @@
+name: Stratus Red Team
+
+# Reusable cloud technique emulation against a non-production account (SecOps
+# plan Step 40; issue #178). Detonates Stratus Red Team techniques, waits the
+# alert window, runs the caller's alert check per technique, and records one
+# outcome each (docs/validation.md section 4): prevented, detected, logged,
+# missed, or error. A missed technique opens a `validation:miss` issue.
+#
+# The account guard: the job fails before any detonation unless the role's
+# account and the identity OIDC returns are both in allowed-account-ids.
+# Clean-up (`stratus cleanup --all`) runs in an always() step with fresh
+# credentials, so a failed or cancelled run leaves nothing behind.
+#
+# Results map what the controls miss: the workflow refuses to run in a public
+# repository unless allow-public-repo is set. Follow the rules of engagement
+# in docs/validation.md section 1 before the first run.
+#
+# Deliberately does NOT use step-security/harden-runner: this workflow runs in
+# the caller's context and may be consumed by private repos where third-party
+# CI telemetry is not acceptable. The hosts it reaches: github.com (the
+# Stratus release), releases.hashicorp.com (Stratus downloads Terraform for
+# warm-up), sts and the AWS service endpoints the techniques use.
+
+on:
+  workflow_call:
+    inputs:
+      platform:
+        description: 'Cloud platform; only aws for now'
+        default: 'aws'
+        type: string
+      role-arn:
+        description: 'IAM role to assume through OIDC: warm-up, detonate and clean-up rights in the sandbox account, plus what the alert check reads'
+        required: true
+        type: string
+      aws-region:
+        description: 'Region the techniques run in'
+        default: 'us-west-2'
+        type: string
+      allowed-account-ids:
+        description: 'Comma-separated account ids the run may target; the job fails on any other'
+        required: true
+        type: string
+      techniques-file:
+        description: 'File with one Stratus technique id per line (`#` comments); a missing file is skipped'
+        default: 'validation/techniques.txt'
+        type: string
+      tests-dir:
+        description: 'Detection test cases (docs/validation.md section 7); each `source: stratus:<id>` adds that technique'
+        default: 'detections/tests'
+        type: string
+      alert-check-script:
+        description: 'Executable in the calling repository, called per technique with the technique id and detonation time (ISO 8601 UTC); exit 0 when an alert was found, 1 when not. Empty records every detonated technique as logged'
+        default: ''
+        type: string
+      alert-window-minutes:
+        description: 'Minutes to wait after the last detonation before the alert checks run (0-240)'
+        default: 30
+        type: number
+      open-issues-on-miss:
+        description: 'Open one issue per missed technique, or comment on its open issue (private repositories only)'
+        default: true
+        type: boolean
+      dry-run:
+        description: 'Check the inputs, the account guard against role-arn and the technique list against `stratus list`, without credentials or detonation'
+        default: false
+        type: boolean
+      allow-public-repo:
+        description: 'Run in a public repository, where the job summary and the results artefact (what the controls miss) are readable by anyone'
+        default: false
+        type: boolean
+      retention-days:
+        description: 'Days the results artefact is kept; the results are Confidential (docs/validation.md section 1)'
+        default: 14
+        type: number
+      runs-on:
+        description: 'Runner label; use ubuntu-latest in a repo without the Blacksmith app'
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      timeout-minutes:
+        description: 'Job timeout; leave room for the alert window and about 5 minutes per technique'
+        default: 120
+        type: number
+      actions-ref:
+        description: >-
+          Ref or commit SHA of sparkgeo/github-actions to load the composites
+          from. Pin this to the SAME SHA you pinned stratus-red-team.yml to.
+        required: true
+        type: string
+    outputs:
+      detected-count:
+        description: 'Techniques an alert check found an alert for'
+        value: ${{ jobs.stratus.outputs.detected-count }}
+      prevented-count:
+        description: 'Techniques the cloud refused to run'
+        value: ${{ jobs.stratus.outputs.prevented-count }}
+      logged-count:
+        description: 'Techniques detonated with no alert check, or in a dry run'
+        value: ${{ jobs.stratus.outputs.logged-count }}
+      missed-count:
+        description: 'Techniques detonated with no alert found'
+        value: ${{ jobs.stratus.outputs.missed-count }}
+      error-count:
+        description: 'Techniques whose warm-up, detonation or alert check failed'
+        value: ${{ jobs.stratus.outputs.error-count }}
+
+# No permissions block: a reusable workflow inherits the caller job's granted
+# permissions. The caller grants `contents: read`, `id-token: write` (OIDC)
+# and `issues: write` (drop it with open-issues-on-miss: false). See README.
+jobs:
+  stratus:
+    name: Stratus Red Team
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    # Two runs against the same account would share Stratus-created resource
+    # names; the second queues. Cancelling still runs the clean-up step.
+    concurrency:
+      group: stratus-red-team-${{ github.repository }}-${{ inputs.role-arn }}
+      cancel-in-progress: false
+    outputs:
+      detected-count: ${{ steps.check.outputs.detected-count }}
+      prevented-count: ${{ steps.check.outputs.prevented-count }}
+      logged-count: ${{ steps.check.outputs.logged-count }}
+      missed-count: ${{ steps.check.outputs.missed-count }}
+      error-count: ${{ steps.check.outputs.error-count }}
+    steps:
+      # Only a private repository counts: an internal one is readable by every
+      # member of the enterprise.
+      - name: Check inputs and repository visibility
+        id: visibility
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ALLOW_PUBLIC: ${{ inputs.allow-public-repo }}
+          PLATFORM: ${{ inputs.platform }}
+          WINDOW: ${{ inputs.alert-window-minutes }}
+        run: |
+          set -euo pipefail
+          [ "${PLATFORM}" = "aws" ] || { echo "::error title=stratus::platform '${PLATFORM}' is not supported yet; use aws"; exit 1; }
+          [[ "${WINDOW}" =~ ^[0-9]+$ ]] && [ "${WINDOW}" -le 240 ] || { echo "::error title=stratus::alert-window-minutes must be 0-240"; exit 1; }
+          visibility="$(gh api "repos/${REPO}" --jq .visibility)"
+          private=false
+          if [ "${visibility}" = private ]; then private=true; fi
+          echo "private=${private}" >> "${GITHUB_OUTPUT}"
+          if [ "${private}" != "true" ] && [ "${ALLOW_PUBLIC}" != "true" ]; then
+            echo "::error title=stratus::${REPO} is ${visibility}: its job summary and artefacts are readable beyond the security team and would publish what the controls miss. Run from a private repository, or set allow-public-repo: true to accept that."
+            exit 1
+          fi
+
+      - name: Checkout repository under test
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+          dissociate: true  # the composite checkout below shares the Blacksmith git mirror
+
+      - name: Checkout composite actions
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref || 'actions-ref is empty' }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: |
+            .github/actions/aws-oidc-auth
+            .github/actions/stratus
+          persist-credentials: false
+
+      # First guard: the account named in the role ARN, before any credential.
+      - name: Account guard (role ARN)
+        env:
+          ROLE_ARN: ${{ inputs.role-arn }}
+          ALLOWED: ${{ inputs.allowed-account-ids }}
+        run: |
+          set -euo pipefail
+          [[ "${ROLE_ARN}" =~ ^arn:aws[a-z-]*:iam::([0-9]{12}):role/ ]] || { echo "::error title=stratus::role-arn is not an IAM role ARN"; exit 1; }
+          python3 -I .sparkgeo-github-actions/.github/actions/stratus/stratus.py guard --account "${BASH_REMATCH[1]}" --allowed "${ALLOWED}"
+
+      - name: Install Stratus Red Team
+        env:
+          DEST: ${{ runner.temp }}/stratus-bin
+        run: |
+          .sparkgeo-github-actions/.github/actions/stratus/install.sh
+          echo "${DEST}" >> "${GITHUB_PATH}"
+
+      - name: Plan the techniques
+        env:
+          PLATFORM: ${{ inputs.platform }}
+          TECHNIQUES: ${{ inputs.techniques-file }}
+          TESTS: ${{ inputs.tests-dir }}
+          OUT: ${{ runner.temp }}/stratus
+        run: |
+          set -euo pipefail
+          mkdir -p "${OUT}"
+          stratus list --platform "${PLATFORM}" > "${OUT}/known.txt"
+          python3 -I .sparkgeo-github-actions/.github/actions/stratus/stratus.py plan --platform "${PLATFORM}" \
+            --techniques-file "${TECHNIQUES}" --tests-dir "${TESTS}" --known "${OUT}/known.txt" --out "${OUT}/plan.json"
+
+      - name: Authenticate to AWS
+        if: ${{ !inputs.dry-run }}
+        uses: ./.sparkgeo-github-actions/.github/actions/aws-oidc-auth
+        with:
+          role-arn: ${{ inputs.role-arn }}
+          aws-region: ${{ inputs.aws-region }}
+
+      # Second guard: the account the credentials actually belong to.
+      - name: Account guard (caller identity)
+        id: account
+        env:
+          ROLE_ARN: ${{ inputs.role-arn }}
+          ALLOWED: ${{ inputs.allowed-account-ids }}
+          DRY_RUN: ${{ inputs.dry-run }}
+        run: |
+          set -euo pipefail
+          if [ "${DRY_RUN}" = "true" ]; then
+            account="$(cut -d: -f5 <<< "${ROLE_ARN}")"
+          else
+            account="$(aws sts get-caller-identity --query Account --output text)"
+          fi
+          python3 -I .sparkgeo-github-actions/.github/actions/stratus/stratus.py guard --account "${account}" --allowed "${ALLOWED}"
+          echo "id=${account}" >> "${GITHUB_OUTPUT}"
+
+      - name: Detonate
+        id: detonate
+        env:
+          PLATFORM: ${{ inputs.platform }}
+          ACCOUNT: ${{ steps.account.outputs.id }}
+          DRY_RUN: ${{ inputs.dry-run }}
+          OUT: ${{ runner.temp }}/stratus
+        run: |
+          set -euo pipefail
+          args=()
+          [ "${DRY_RUN}" = "true" ] && args+=(--dry-run)
+          python3 -I .sparkgeo-github-actions/.github/actions/stratus/stratus.py detonate --platform "${PLATFORM}" \
+            --account "${ACCOUNT}" --plan "${OUT}/plan.json" --out "${OUT}/validation-results.json" "${args[@]}"
+
+      - name: Wait for alerts
+        if: ${{ !inputs.dry-run && inputs.alert-check-script != '' && inputs.alert-window-minutes > 0 }}
+        env:
+          WINDOW: ${{ inputs.alert-window-minutes }}
+        run: sleep "$(( WINDOW * 60 ))"
+
+      # The first credentials may have expired during the window.
+      - name: Fresh credentials for the alert checks
+        if: ${{ !inputs.dry-run && inputs.alert-check-script != '' }}
+        uses: ./.sparkgeo-github-actions/.github/actions/aws-oidc-auth
+        with:
+          role-arn: ${{ inputs.role-arn }}
+          aws-region: ${{ inputs.aws-region }}
+
+      - name: Alert checks and summary
+        id: check
+        env:
+          SCRIPT: ${{ inputs.alert-check-script }}
+          DRY_RUN: ${{ inputs.dry-run }}
+          OUT: ${{ runner.temp }}/stratus
+        run: |
+          set -euo pipefail
+          args=()
+          if [ -n "${SCRIPT}" ]; then
+            [ -f "${SCRIPT}" ] && [ -x "${SCRIPT}" ] || { echo "::error title=stratus::alert-check-script ${SCRIPT} is not an executable file in the repository"; exit 1; }
+            args+=(--alert-check "${GITHUB_WORKSPACE}/${SCRIPT}")
+          fi
+          [ "${DRY_RUN}" = "true" ] && args+=(--dry-run)
+          python3 -I .sparkgeo-github-actions/.github/actions/stratus/stratus.py check --results "${OUT}/validation-results.json" \
+            --summary "${GITHUB_STEP_SUMMARY}" --github-output "${GITHUB_OUTPUT}" "${args[@]}"
+
+      - name: Keep the results
+        if: ${{ !cancelled() && steps.detonate.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: stratus-red-team-results
+          path: ${{ runner.temp }}/stratus/validation-results.json
+          retention-days: ${{ inputs.retention-days }}
+
+      - name: Open issues for missed techniques
+        if: ${{ !cancelled() && inputs.open-issues-on-miss && !inputs.dry-run && steps.check.outputs.missed-count != '0' && steps.check.outputs.missed-count != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RESULTS: ${{ runner.temp }}/stratus/validation-results.json
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: .sparkgeo-github-actions/.github/actions/stratus/issues.sh
+
+      # Runs on failure and cancellation too. Credentials are fetched again:
+      # the window may have outlived the first ones.
+      - name: Fresh credentials for clean-up
+        if: ${{ always() && !inputs.dry-run && steps.account.outcome == 'success' }}
+        uses: ./.sparkgeo-github-actions/.github/actions/aws-oidc-auth
+        with:
+          role-arn: ${{ inputs.role-arn }}
+          aws-region: ${{ inputs.aws-region }}
+
+      - name: Clean up
+        if: ${{ always() && !inputs.dry-run && steps.account.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          stratus cleanup --all || { echo "::error title=stratus::clean-up failed: Stratus resources may be left in the account; run 'stratus cleanup --all' by hand"; exit 1; }
+          stratus status
