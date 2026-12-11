@@ -12,6 +12,6 @@
     "zod": "4.6.7"
   },
   "overrides": {
-    "@fastify/busboy": "3.2.7"
+    "undici": "6.29.1"
   }
 }
