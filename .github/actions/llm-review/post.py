@@ -15,6 +15,7 @@ new to say it writes no payload.
 import argparse
 import hashlib
 import json
+import re
 import sys
 
 SEVERITIES = ["critical", "high", "medium", "low"]
@@ -22,12 +23,22 @@ CATEGORIES = ["authz", "authn", "injection", "secrets", "crypto", "deserializati
 MARK = "<!-- sparkgeo-llm-review"
 
 
+BODY_LIMIT = 60000  # GitHub rejects a review body or comment over 65536 characters
+ZW = "\u200b"
+
+
 def escape(text):
-    """Model text, inert as Markdown: no mentions, images, HTML or link syntax."""
+    """Model text, inert as Markdown: no mentions, issue links, images, HTML,
+    links of any form, or code fences."""
     text = str(text or "")
-    for old, new in (("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"), ("@", "@​"), ("![", "!​["), ("](", "]​(")):
+    for old, new in (("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"), ("[", "\\["), ("]", "\\]"),
+                     ("@", "@" + ZW), ("://", ":/" + ZW + "/"), ("www.", "www" + ZW + "."), ("```", "`" + ZW + "``")):
         text = text.replace(old, new)
-    return text
+    return re.sub(r"#(?=\d)", "#" + ZW, text)
+
+
+def cap(text, limit=BODY_LIMIT):
+    return text if len(text) <= limit else text[: limit - 40] + "\n\n(cut at GitHub's size limit)"
 
 
 def fingerprint(f):
@@ -74,13 +85,14 @@ def main():
         inline, body_items = [], inline + body_items
 
     comments = [
-        {"path": f["path"], "line": f["line"], "side": "RIGHT", "body": f"{tag}-->\n{render(f)}"}
+        {"path": f["path"], "line": f["line"], "side": "RIGHT", "body": cap(f"{tag}-->\n{render(f)}")}
         for tag, f in inline
     ]
     lines = []
     for tag, f in body_items:
         where = f"`{escape(f['path'])}`" + (f":{f['line']}" if f.get("line") else "")
-        lines.append(f"{tag}-->\n- {where}: {render(f)}".replace("\n\n", "\n  "))
+        # Every line of the item indented, so model text cannot leave the list.
+        lines.append(f"{tag}-->\n- {where}: " + render(f).replace("\n\n", "\n").replace("\n", "\n  "))
 
     if not comments and not lines:
         print("comments=0 body=0")
@@ -95,7 +107,14 @@ def main():
         "React 👍 on a finding you confirm and 👎 on one you dismiss: the counts measure this reviewer's precision.",
     ]
     if lines:
-        body += ["", "Findings not on a changed line:", ""] + lines
+        body += ["", "Findings not on a changed line:", ""]
+        size = sum(len(b) + 1 for b in body)
+        for i, item in enumerate(lines):
+            if size + len(item) + 200 > BODY_LIMIT:
+                body.append(f"\n{len(lines) - i} more findings left out at GitHub's size limit; see the run's artifact.")
+                break
+            body.append(item)
+            size += len(item) + 1
     payload = {"commit_id": a.head_sha, "event": "COMMENT", "body": "\n".join(body), "comments": comments}
     with open(a.out, "w", encoding="utf-8") as fh:
         json.dump(payload, fh)

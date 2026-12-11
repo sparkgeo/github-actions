@@ -6819,11 +6819,6 @@ jobs:
           output-dir: ${{ runner.temp }}/prowler-dry
           report-name: dry
 
-  # llm-test-deepteam.yml end to end (#106): the starter suite in
-  # docs/examples/adversarial against a mock target that always refuses
-  # (tests/deepteam/project). Real attacker and judge calls on
-  # claude-haiku-5-5 with one OWASP category, so a run costs well under a
-  # cent. Fork and Dependabot PRs get no LLM_API_KEY and skip with a warning.
   # LLM diff review scripts (#181): recorded API responses, no API call.
   llm-review:
     name: LLM review scripts
@@ -6845,7 +6840,9 @@ jobs:
         run: tests/llm-review/run.sh
 
   # Dogfood (#181): Claude reviews this repository's own PRs. Advisory: never
-  # make it a required check.
+  # make it a required check. The scripts load from the PR head, as every
+  # composite in this file does: only people with write access can push a
+  # same-repository branch, and they can already change this workflow.
   llm-review-workflow:
     name: LLM diff review (advisory)
     if: github.event_name == 'pull_request'
@@ -6854,10 +6851,15 @@ jobs:
       pull-requests: write
     uses: ./.github/workflows/sast-llm-review.yml
     with:
-      actions-ref: ${{ github.event.pull_request.head.sha }}
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
     secrets:
       LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
 
+  # llm-test-deepteam.yml end to end (#106): the starter suite in
+  # docs/examples/adversarial against a mock target that always refuses
+  # (tests/deepteam/project). Real attacker and judge calls on
+  # claude-haiku-5-5 with one OWASP category, so a run costs well under a
+  # cent. Fork and Dependabot PRs get no LLM_API_KEY and skip with a warning.
   deepteam-workflow:
     name: DeepTeam workflow (mock target)
     if: github.event_name != 'schedule'

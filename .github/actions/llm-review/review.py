@@ -14,6 +14,7 @@ Exit 0 with a status in the output file (ok, empty, refused, truncated),
 """
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -75,7 +76,7 @@ def fail(msg, code=2):
 def changed_lines(patch):
     """Line numbers on the new side that a review comment may target."""
     lines, new = set(), None
-    for raw in patch.splitlines():
+    for raw in patch.split("\n"):  # not splitlines(): it also breaks on form feed and U+2028
         m = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@", raw)
         if m:
             new = int(m.group(1))
@@ -107,7 +108,16 @@ def build_diff(files, max_chars):
     return "".join(parts), valid, skipped
 
 
+def retry_after(headers, attempt):
+    try:
+        wait = int(headers.get("retry-after") or 0)
+    except ValueError:
+        wait = 0
+    return min(wait or 10 * (attempt + 1), 60)
+
+
 def call_api(key, model, system, diff, retries=3):
+    """At most 3 tries of 180 s plus 2 waits of 60 s: 11 minutes, under the 15-minute job timeout."""
     body = json.dumps({
         "model": model,
         "max_tokens": 16000,
@@ -119,19 +129,19 @@ def call_api(key, model, system, diff, retries=3):
     for attempt in range(retries):
         req = urllib.request.Request(API_URL, data=body, headers=headers, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=300) as resp:  # noqa: S310 (fixed https URL)
+            with urllib.request.urlopen(req, timeout=180) as resp:  # noqa: S310 (fixed https URL)
                 return json.load(resp)
         except urllib.error.HTTPError as e:
             if e.code in (429, 500, 502, 503, 529) and attempt + 1 < retries:
-                time.sleep(int(e.headers.get("retry-after") or 10 * (attempt + 1)))
+                time.sleep(retry_after(e.headers, attempt))
                 continue
             detail = e.read(500).decode("utf-8", "replace")
             fail(f"Anthropic API returned HTTP {e.code}: {' '.join(detail.split())}", 1)
-        except (urllib.error.URLError, TimeoutError) as e:
+        except (OSError, ValueError, http.client.HTTPException) as e:  # network errors, timeouts, a bad body
             if attempt + 1 < retries:
                 time.sleep(10 * (attempt + 1))
                 continue
-            fail(f"Anthropic API unreachable: {e}", 1)
+            fail(f"Anthropic API unreachable or unreadable: {type(e).__name__}: {e}", 1)
     fail("Anthropic API: no response", 1)
 
 
@@ -159,6 +169,11 @@ def check_findings(raw, valid, max_findings):
         }
         if not item["title"]:
             continue
+        if item["path"] not in valid:
+            # The model sometimes shortens the path (ci.yml for .github/workflows/ci.yml).
+            hits = [p for p in valid if p.endswith("/" + item["path"])]
+            if len(hits) == 1:
+                item["path"] = hits[0]
         (placed if item["line"] in valid.get(item["path"], ()) else unplaced).append(item)
     rank = {s: i for i, s in enumerate(SEVERITIES)}
     both = sorted(placed, key=lambda x: rank[x["severity"]]) + sorted(unplaced, key=lambda x: rank[x["severity"]])
@@ -192,7 +207,7 @@ def main():
     if a.instructions and os.path.isfile(a.instructions):
         with open(a.instructions, encoding="utf-8") as fh:
             rules = fh.read(20000)
-        system += f"\nProject rules from the repository's default branch (trusted):\n<rules>\n{rules}\n</rules>\n"
+        system += f"\nProject rules from the pull request's base commit (trusted):\n<rules>\n{rules}\n</rules>\n"
 
     diff, valid, skipped = build_diff(files, a.max_diff_chars)
     result = {"status": "empty", "model": a.model, "findings": [], "unplaced": [], "skipped": skipped, "usage": {}}
@@ -213,7 +228,8 @@ def main():
         elif stop == "max_tokens":
             result["status"] = "truncated"
         else:
-            text = "".join(b.get("text", "") for b in resp.get("content", []) if b.get("type") == "text")
+            blocks = resp.get("content") if isinstance(resp.get("content"), list) else []
+            text = "".join(str(b.get("text", "")) for b in blocks if isinstance(b, dict) and b.get("type") == "text")
             try:
                 parsed = json.loads(text)
             except ValueError:

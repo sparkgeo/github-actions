@@ -24,8 +24,9 @@ name: LLM Diff Review
 #      text, takes severity and category from fixed lists, and posts with a
 #      fixed API call
 #
-# The review rules (custom-instructions-path) are read from the base
-# commit, so a PR cannot rewrite the rules it is reviewed by.
+# The review rules (custom-instructions-path, first 20000 characters) are
+# read from the base commit, so a PR cannot rewrite the rules it is
+# reviewed by. Changing a PR's base branch takes effect on the next push.
 #
 # Calls the Anthropic API from Python (standard library) instead of the
 # anthropics/claude-code-security-review action, which is not on the org
@@ -51,6 +52,10 @@ on:
         description: 'Diff size sent to the model; files past it are listed as skipped (cost control)'
         default: 150000
         type: number
+      artifact-name:
+        description: 'Name of the findings artifact passed to the posting job; give each call in one run its own'
+        default: 'llm-review-findings'
+        type: string
       environment:
         description: 'GitHub environment for the model job; an LLM_API_KEY secret there wins over the one the caller passes. Create it in the calling repository with its own key'
         default: 'llm-review'
@@ -79,9 +84,9 @@ on:
       status:
         description: 'ok, empty (no text diff), refused, truncated, failed, or skipped'
         value: ${{ jobs.review.outputs.status }}
-      findings:
-        description: 'Findings the model returned and the checks kept (empty when skipped)'
-        value: ${{ jobs.review.outputs.findings }}
+      findings-count:
+        description: 'Number of findings the model returned and the checks kept (empty when skipped)'
+        value: ${{ jobs.review.outputs.findings-count }}
 
 permissions: {}
 
@@ -96,7 +101,7 @@ jobs:
       pull-requests: read
     outputs:
       status: ${{ steps.result.outputs.status || 'skipped' }}
-      findings: ${{ steps.result.outputs.findings }}
+      findings-count: ${{ steps.result.outputs.findings-count }}
     steps:
       - name: Check the trigger, inputs and the API key
         id: gate
@@ -168,9 +173,10 @@ jobs:
             --files "${D}/files.json" --instructions "${D}/rules.md" --model "${MODEL}" \
             --max-findings "${MAX_FINDINGS}" --max-diff-chars "${MAX_DIFF}" --out "${D}/findings.json"
 
+      # always(): a failed checkout or fetch reports `failed`, not `skipped`.
       - name: Result
         id: result
-        if: steps.gate.outputs.run == 'true'
+        if: always() && steps.gate.outputs.run == 'true'
         run: |
           set -euo pipefail
           F="${RUNNER_TEMP}/llm-review/findings.json"
@@ -183,9 +189,12 @@ jobs:
           status=$(jq -r '.status' "${F}")
           case "${status}" in ok|empty|refused|truncated) ;; *) status=failed ;; esac
           n=$(jq '(.findings | length) + (.unplaced | length)' "${F}")
-          skipped=$(jq '.skipped | length' "${F}")
-          printf 'status=%s\nfindings=%s\n' "${status}" "${n}" >> "${GITHUB_OUTPUT}"
-          echo "llm-review: status ${status}, ${n} findings, ${skipped} files skipped" >> "${GITHUB_STEP_SUMMARY}"
+          printf 'status=%s\nfindings-count=%s\n' "${status}" "${n}" >> "${GITHUB_OUTPUT}"
+          {
+            echo "llm-review: status ${status}, ${n} findings; $(jq -r '"\(.usage.input_tokens // 0) input and \(.usage.output_tokens // 0) output tokens"' "${F}")"
+            # File names come from the PR: backticks removed so each stays in its code span.
+            jq -r '.skipped[] | "- skipped `\(.path | gsub("`"; ""))`: \(.reason)"' "${F}"
+          } >> "${GITHUB_STEP_SUMMARY}"
           if [ "${status}" = refused ] || [ "${status}" = truncated ]; then
             echo "::warning title=llm-review::the model stopped early (${status}); no findings posted"
           fi
@@ -194,7 +203,7 @@ jobs:
         if: steps.result.outputs.status == 'ok'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: llm-review-findings
+          name: ${{ inputs.artifact-name }}
           path: ${{ runner.temp }}/llm-review/findings.json
           retention-days: 7
 
@@ -202,7 +211,7 @@ jobs:
   post:
     name: post
     needs: review
-    if: needs.review.outputs.status == 'ok' && needs.review.outputs.findings != '0'
+    if: needs.review.outputs.status == 'ok' && needs.review.outputs.findings-count != '0'
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
@@ -219,7 +228,7 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: llm-review-findings
+          name: ${{ inputs.artifact-name }}
           path: ${{ runner.temp }}/llm-review
 
       - name: Post a COMMENT review
@@ -232,7 +241,10 @@ jobs:
           set -euo pipefail
           D="${RUNNER_TEMP}/llm-review"
           S=.sparkgeo-github-actions/.github/actions/llm-review
-          { gh api --paginate "repos/${REPO}/pulls/${PR}/comments"; gh api --paginate "repos/${REPO}/pulls/${PR}/reviews"; } | jq -s 'add // []' > "${D}/existing.json"
+          # Only this workflow's own earlier posts count: a marker anyone else
+          # writes must not hide a finding.
+          { gh api --paginate "repos/${REPO}/pulls/${PR}/comments"; gh api --paginate "repos/${REPO}/pulls/${PR}/reviews"; } \
+            | jq -s 'add // [] | map(select(.user.login == "github-actions[bot]"))' > "${D}/existing.json"
           python3 -I "${S}/post.py" --findings "${D}/findings.json" --existing "${D}/existing.json" --head-sha "${HEAD_SHA}" --out "${D}/payload.json"
           [ -s "${D}/payload.json" ] || { echo "Nothing new to post"; exit 0; }
           if ! gh api --method POST "repos/${REPO}/pulls/${PR}/reviews" --input "${D}/payload.json" > /dev/null; then
