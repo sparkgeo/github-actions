@@ -1232,6 +1232,7 @@ jobs:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
+          fetch-depth: 0  # the setup composite runs terramate --changed on this checkout
 
       - uses: ./.github/actions/terramate-opentofu-setup
 
