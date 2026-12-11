@@ -209,13 +209,15 @@ jobs:
           # A pasted secret can carry a newline or spaces, which break the
           # URLhaus URL (curl exit 3) and the ThreatFox request (no_json).
           ABUSECH_AUTH_KEY="${ABUSECH_AUTH_KEY//[[:space:]]/}"
-          if [ -n "${ABUSECH_AUTH_KEY}" ] && [[ ! "${ABUSECH_AUTH_KEY}" =~ ^[A-Za-z0-9_-]+$ ]]; then
-            echo "::error title=threat-feeds::ABUSECH_AUTH_KEY holds characters other than letters, digits, - and _; set it again from auth.abuse.ch"
-            failed+=(threatfox urlhaus)
-          elif [ -n "${ABUSECH_AUTH_KEY}" ]; then
+          if [ -n "${ABUSECH_AUTH_KEY}" ]; then
+            # URLhaus takes the key in the URL path: encode it, and mask the
+            # encoded form too (GitHub masks only the secret as stored).
+            KEY_URI="$(jq -rn --arg k "${ABUSECH_AUTH_KEY}" '$k | @uri')"
+            echo "::add-mask::${ABUSECH_AUTH_KEY}"
+            echo "::add-mask::${KEY_URI}"
             fetch threatfox threatfox.json -X POST -H "Auth-Key: ${ABUSECH_AUTH_KEY}" \
               -d '{"query":"get_iocs","days":7}' https://threatfox-api.abuse.ch/api/v1/
-            fetch urlhaus urlhaus.csv "https://urlhaus-api.abuse.ch/v2/files/exports/${ABUSECH_AUTH_KEY}/recent.csv"
+            fetch urlhaus urlhaus.csv "https://urlhaus-api.abuse.ch/v2/files/exports/${KEY_URI}/recent.csv"
           else
             skipped=(threatfox urlhaus)
             echo "::notice title=threat-feeds::ABUSECH_AUTH_KEY is not set; threatfox and urlhaus skipped"
