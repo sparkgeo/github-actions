@@ -302,10 +302,14 @@ def parse_vulnrichment(text):
                 if isinstance(a.get("packageName"), str) and a["packageName"].strip():
                     packages.add(a["packageName"].strip().lower())
                 for cpe in a.get("cpes") or []:
+                    # cpe:2.3:<part>:<vendor>:<product>:... or the 2.2 URI cpe:/<part>:<vendor>:<product>:...
+                    # Same rule as kev-trigger match.py cpe_pair, which reads the SBOM side.
                     parts = str(cpe).lower().split(":")
-                    # cpe:2.3:<part>:<vendor>:<product>:...
-                    if len(parts) > 4 and parts[0] == "cpe" and parts[3] not in ("", "*") and parts[4] not in ("", "*"):
-                        cpes.add(f"{parts[3]}:{parts[4]}")
+                    if len(parts) < 4 or parts[0] != "cpe":
+                        continue
+                    vendor, product = (parts[2], parts[3]) if parts[1].startswith("/") else (parts[3:5] + [""])[:2]
+                    if vendor not in ("", "*", "-") and product not in ("", "*", "-"):
+                        cpes.add(f"{vendor}:{product}")
             for m in c.get("metrics") or []:
                 other = m.get("other") or {}
                 if other.get("type") == "ssvc":

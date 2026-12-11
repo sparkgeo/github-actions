@@ -17,6 +17,10 @@
 #      KEV_TRIGGER_APP_PRIVATE_KEY. Without the variable the step is skipped.
 #      Each covered repo's latest release must carry SBOM assets
 #      (*.cyclonedx.json or *.spdx.json, as sbom-generate.yml attaches them).
+#      Put the key in an environment that only the default branch can use
+#      (Settings > Environments > Deployment branches) and add
+#      `environment: <name>` to the job, so a dispatch from another branch
+#      cannot mint the token.
 #
 # Daily, after the mirror (05:17 UTC): one issue per (signal, product) match,
 # titled "[validation] <CVE>: <product>", with the 72-hour deadline, the SLA
@@ -55,6 +59,8 @@ jobs:
       issues: write
     steps:
       # GitHub only: the API, the snapshot and SBOM release assets (served from the two githubusercontent hosts).
+      # The Actions cache hosts are not listed: the threat-feeds cache then misses (a warning, not
+      # a failure) and the snapshot is downloaded fresh, which a daily run can afford.
       - name: Harden the runner (block egress)
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
@@ -98,17 +104,27 @@ jobs:
           dir="${RUNNER_TEMP}/sboms"
           mkdir -p "${dir}"
           repos="$(gh api --paginate /installation/repositories --jq '.repositories[] | select(.archived | not) | .full_name')"
-          got=0
+          got=0 none=0 failed=0
           for repo in ${repos}; do
             mkdir -p "${dir}/${repo}"
-            if gh release download -R "${repo}" -D "${dir}/${repo}" -p '*.cyclonedx.json' -p '*.spdx.json' 2> /dev/null; then
+            if err="$(gh release download -R "${repo}" -D "${dir}/${repo}" -p '*.cyclonedx.json' -p '*.spdx.json' 2>&1)"; then
               got=$((got + 1))
-            else
-              rm -rf "${dir:?}/${repo}"
+              continue
             fi
+            rm -rf "${dir:?}/${repo}"
+            case "${err}" in
+              *"release not found"* | *"no assets match"* | *"no assets to download"*) none=$((none + 1)) ;;
+              # Token, rate limit or egress block: this repo goes unmatched, so say so.
+              *) failed=$((failed + 1)); echo "::warning title=kev-trigger::${repo}: SBOM download failed: ${err//$'\n'/ }" ;;
+            esac
           done
-          echo "SBOMs from ${got} of $(wc -w <<< "${repos}") repositories" >> "${GITHUB_STEP_SUMMARY}"
+          echo "SBOMs from ${got} repositories; ${none} have no release or no SBOM asset; ${failed} failed." >> "${GITHUB_STEP_SUMMARY}"
           echo "dir=${dir}" >> "${GITHUB_OUTPUT}"
+          # Every download failing means the token or egress is broken, not that no repo has SBOMs.
+          if [ "${failed}" -gt 0 ] && [ "${got}" -eq 0 ]; then
+            echo "::error title=kev-trigger::every SBOM download failed"
+            exit 1
+          fi
 
       - id: match
         uses: sparkgeo/github-actions/.github/actions/kev-trigger@<SHA>

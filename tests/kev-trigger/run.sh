@@ -161,14 +161,52 @@ s() { q ".matches[] | select(.id == \"$1\") | $2"; }
 grep -qF "Found only in the SBOMs" <<< "$(s CVE-2026-90001 .issue.body)" || fail "SBOM-only issue body says so"
 grep -qF -- "- sparkgeo/geo-api: \`postgresql\` \`16.4\` (by name)" <<< "$(s CVE-2026-90001 .issue.body)" || fail "SBOM hit line in the body"
 ! grep -qF "Found only in the SBOMs" <<< "$(s CVE-2026-88779 .issue.body)" || fail "a product-list match is not SBOM-only"
-grep -qF "::warning title=kev-trigger::sparkgeo/tiles: an SBOM file is not JSON" "${TMP}/stdout" || fail "a broken SBOM is a warning"
+grep -qF "::warning title=kev-trigger::1 SBOM file(s) could not be read" "${TMP}/stdout" || fail "a broken SBOM is a warning with a count"
+! grep -qF "sparkgeo/" "${TMP}/stdout" || fail "the log names a repository"
 grep -qF "3 from SBOMs only, 2 repositories' SBOMs read" "${TMP}/stdout" || fail "summary counts: $(cat "${TMP}/stdout")"
+
+echo "== SBOM exposure: never lowers a product's exposure; unknown for an SBOM-only hit outside the register"
+# Without a register: the NetScaler product says internal, an SBOM-only PostgreSQL hit is unknown.
+python3 -I "${MATCH}" --feeds-dir "${TMP}/sbomfeeds" --products "${FIX}/products.json" \
+  --sboms-dir "${FIX}/sboms" --window-days 7 --now "${NOW}" --output "${TMP}/matches.json" > /dev/null
+[ "$(s CVE-2026-90001 .exposure)" = "unknown" ] || fail "SBOM-only with no register: $(s CVE-2026-90001 .exposure)"
+# A register that makes prescient-infra (an SBOM-only repo of NetScaler) internal must not lower a public product entry.
+jq '.products[0].exposure = "public"' "${FIX}/products.json" > "${TMP}/pub.json"
+jq '.assets = [{"repo": "sparkgeo/prescient-infra", "tags": {"owner": "team-old", "exposure": "internal"}}]' "${FIX}/assets.json" > "${TMP}/reg.json"
+python3 -I "${MATCH}" --feeds-dir "${TMP}/sbomfeeds" --products "${TMP}/pub.json" --register "${TMP}/reg.json" \
+  --sboms-dir "${FIX}/sboms" --window-days 7 --now "${NOW}" --output "${TMP}/matches.json" > /dev/null
+[ "$(s CVE-2026-88779 '"\(.exposure) \(.forensic_triage) \(.owners | join(","))"')" = "public true team-edge,team-old" ] \
+  || fail "SBOM repo lowered exposure: $(s CVE-2026-88779 '[.exposure, .forensic_triage, .owners]')"
+# A public register record on an SBOM repo raises an internal product to public.
+jq '.assets[0].tags.exposure = "public"' "${TMP}/reg.json" > "${TMP}/regpub.json"
+python3 -I "${MATCH}" --feeds-dir "${TMP}/sbomfeeds" --products "${FIX}/products.json" --register "${TMP}/regpub.json" \
+  --sboms-dir "${FIX}/sboms" --window-days 7 --now "${NOW}" --output "${TMP}/matches.json" > /dev/null
+[ "$(s CVE-2026-88779 .exposure)" = "public" ] || fail "a public SBOM repo raises exposure"
+
+echo "== SBOM parsing: CPE 2.2 URIs, CycloneDX and SPDX copies merged, a bad shape skipped, the hit cap"
+mkdir -p "${TMP}/sb2/acme/app" "${TMP}/sb2/acme/odd"
+cat > "${TMP}/sb2/acme/app/app.cyclonedx.json" <<'JSON'
+{"bomFormat": "CycloneDX", "components": [{"name": "gs-main", "version": "2.24.0"}]}
+JSON
+cat > "${TMP}/sb2/acme/app/app.spdx.json" <<'JSON'
+{"spdxVersion": "SPDX-2.3", "packages": [{"name": "gs-main", "versionInfo": "2.24.0",
+ "externalRefs": [{"referenceType": "cpe22Type", "referenceLocator": "cpe:/a:geoserver:geoserver:2.24.0"}]}]}
+JSON
+echo '{"bomFormat": "CycloneDX", "components": 5}' > "${TMP}/sb2/acme/odd/odd.cyclonedx.json"
+for i in $(seq 1 60); do echo "{\"name\": \"postgresql\", \"version\": \"${i}\"}"; done \
+  | jq -s '{bomFormat: "CycloneDX", components: .}' > "${TMP}/sb2/acme/app/many.cyclonedx.json"
+python3 -I "${MATCH}" --feeds-dir "${TMP}/sbomfeeds" --products "${FIX}/products.json" \
+  --sboms-dir "${TMP}/sb2" --window-days 7 --now "${NOW}" --output "${TMP}/matches.json" > "${TMP}/stdout"
+[ "$(s CVE-2026-90003 '[.sbom_hits[] | "\(.component) \(.via)"] | join(",")')" = "gs-main cpe" ] || fail "CPE 2.2 from the SPDX copy of a CycloneDX component"
+grep -qF "1 SBOM file(s) could not be read" "${TMP}/stdout" || fail "components: 5 is skipped, not fatal"
+[ "$(s CVE-2026-90001 '"\(.sbom_hits | length) \(.sbom_hit_count)"')" = "50 60" ] || fail "hit cap: $(s CVE-2026-90001 '[(.sbom_hits | length), .sbom_hit_count]')"
+grep -qF -- "- and 10 more (the list stops at 50)" <<< "$(s CVE-2026-90001 .issue.body)" || fail "body says the list is capped"
 
 echo "== threat-feeds normalize: Vulnrichment keeps affected package names and CPE vendor:product"
 jq '.records[0].containers.cna.affected = [{"vendor": "Apache", "product": "Log4j", "packageName": "org.apache.logging.log4j:log4j-core",
-     "cpes": ["cpe:2.3:a:apache:log4j:*:*:*:*:*:*:*:*", "cpe:2.3:a:*:*:*"]}]' "${ROOT}/tests/threat-feeds/fixtures/vulnrichment.json" > "${TMP}/vr.json"
+     "cpes": ["cpe:2.3:a:apache:log4j:*:*:*:*:*:*:*:*", "cpe:2.3:a:*:*:*", "cpe:/a:apache:log4j2:2.0"]}]' "${ROOT}/tests/threat-feeds/fixtures/vulnrichment.json" > "${TMP}/vr.json"
 python3 -I "${NORM}" --feed vulnrichment --input "${TMP}/vr.json" --output "${TMP}/vr.out.json" --now "${NOW}" > /dev/null
-[ "$(jq -c '.entries[] | select(.value == "CVE-2026-102490") | [.meta.packages, .meta.cpes]' "${TMP}/vr.out.json")" = '[["org.apache.logging.log4j:log4j-core"],["apache:log4j"]]' ] \
+[ "$(jq -c '.entries[] | select(.value == "CVE-2026-102490") | [.meta.packages, .meta.cpes]' "${TMP}/vr.out.json")" = '[["org.apache.logging.log4j:log4j-core"],["apache:log4j","apache:log4j2"]]' ] \
   || fail "vulnrichment affected: $(jq -c '.entries[0].meta' "${TMP}/vr.out.json")"
 
 echo "all kev-trigger checks passed"

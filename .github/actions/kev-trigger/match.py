@@ -114,8 +114,14 @@ def purl_keys(purl):
 
 
 def cpe_pair(cpe):
+    """vendor:product of a CPE 2.3 name (cpe:2.3:a:vendor:product:...) or a CPE 2.2 URI
+    (cpe:/a:vendor:product:...); None when either is missing or a wildcard. Same rule as
+    threat-feeds normalize.py, so both sides of the match agree."""
     parts = str(cpe or "").lower().split(":")
-    return f"{parts[3]}:{parts[4]}" if len(parts) > 4 and parts[0] == "cpe" else None
+    if len(parts) < 4 or parts[0] != "cpe":
+        return None
+    vendor, product = (parts[2], parts[3]) if parts[1].startswith("/") else (parts[3:5] + [""])[:2]
+    return f"{vendor}:{product}" if vendor not in ("", "*", "-") and product not in ("", "*", "-") else None
 
 
 def component(name, version, purls, cpes, group=None):
@@ -154,19 +160,26 @@ def sbom_components(doc):
 
 
 def load_sboms(directory):
-    """{"owner/repo": [component, ...]} from DIR/<owner>/<repo>/*.json."""
-    sboms = {}
+    """{"owner/repo": [component, ...]} from DIR/<owner>/<repo>/*.json. A file that cannot be
+    read is skipped with one warning that carries the count only, like the rest of the log."""
+    sboms, bad = {}, 0
     for path in sorted(pathlib.Path(directory).glob("*/*/*.json")) if directory else []:
         if path.is_symlink() or not path.is_file():
             continue
         try:
-            doc = json.loads(path.read_text())
-        except (OSError, ValueError):
-            print(f"::warning title=kev-trigger::{path.parent.parent.name}/{path.parent.name}: an SBOM file is not JSON; skipped")
+            found = sbom_components(json.loads(path.read_text()))
+        except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+            bad += 1
             continue
         comps = sboms.setdefault(f"{path.parent.parent.name}/{path.parent.name}", {})
-        for c in sbom_components(doc):
-            comps.setdefault((c["name"].lower(), c["version"]), c)
+        for c in found:
+            # The same component from a repo's CycloneDX and SPDX files: keep the match keys of both.
+            seen = comps.setdefault((c["name"].lower(), c["version"]), c)
+            if seen is not c:
+                seen["keys"] |= c["keys"]
+                seen["cpes"] |= c["cpes"]
+    if bad:
+        print(f"::warning title=kev-trigger::{bad} SBOM file(s) could not be read as CycloneDX or SPDX JSON; skipped")
     return {repo: list(c.values()) for repo, c in sboms.items()}
 
 
@@ -183,12 +196,24 @@ def sbom_hits(kev_meta, ssvc, sboms):
                    else "name" if pattern and pattern.search(c["name"].lower()) else None)
             if via:
                 found.append({"repo": repo, "component": c["name"], "version": c["version"], "via": via})
-    return found[:MAX_SBOM_HITS]
+    return found
 
 
 def hits(haystack, products):
     hay = haystack.lower()
     return [p for p in products if p["_pattern"].search(hay)]
+
+
+def sbom_context(exposure, owners, sbom_repos, register, sbom_only):
+    """Exposure and owners once the SBOM repos are added. A public register record on any of them
+    makes the match public, but they never lower the product entry's exposure. An SBOM-only match
+    is internal only when the register knows every repo and none is public; else unknown."""
+    known = [register[r] for r in sbom_repos if r in register]
+    if any(r["exposure"] == "public" for r in known):
+        exposure = "public"
+    elif sbom_only:
+        exposure = "internal" if sbom_repos and len(known) == len(sbom_repos) else "unknown"
+    return exposure, sorted(set(owners).union(*(r["owners"] for r in known)))
 
 
 def product_context(p, register):
@@ -225,10 +250,13 @@ def issue(m):
             return "`" + " ".join(str(text).replace("`", "'").split())[:100] + "`"
         signal += ["", "SBOM components in each repository's latest release:"]
         if m.get("sbom_only"):
-            signal.append("_Found only in the SBOMs, not in the product list: if the hit is real, add the product to the "
-                          "product list; if not, close this issue as not affected._")
+            signal.append(f'_Found only in the SBOMs, not in the product list: if the hit is real, add the product to the '
+                          f'product list with the name {code(m["product"])}, so later matches keep this title; if not, close this '
+                          f'issue as not affected._')
         signal += [f'- {h["repo"]}: {code(h["component"])}' + (f' {code(h["version"])}' if h["version"] else "") + f' (by {h["via"]})'
                    for h in m["sbom_hits"]]
+        if m["sbom_hit_count"] > len(m["sbom_hits"]):
+            signal.append(f'- and {m["sbom_hit_count"] - len(m["sbom_hits"])} more (the list stops at {MAX_SBOM_HITS})')
     body = [
         f'**Signal source**: {"KEV listing" if m["kind"] == "kev" else "CISA advisory"}',
         f"**Tier**: High (validate within {HIGH_HOURS} hours)",
@@ -279,12 +307,12 @@ def main():
         in_sboms = sbom_hits(m, sv, sboms)
         sbom_repos = {h["repo"] for h in in_sboms}
         if not found and in_sboms:
-            found = [{"name": m.get("product") or e["value"], "repos": [], "exposure": "internal", "_sbom_only": True}]
+            found = [{"name": m.get("product") or e["value"], "repos": [], "exposure": "unknown", "_sbom_only": True}]
         if not found:
             unmatched.append(f'{e["value"]} {m.get("vendor", "")} {m.get("product", "")}'.strip())
         for p in found:
+            exposure, owners = sbom_context(*product_context(p, register), sbom_repos, register, p.get("_sbom_only"))
             p = dict(p, repos=sorted(set(p["repos"]) | sbom_repos))
-            exposure, owners = product_context(p, register)
             forensic = exposure == "public" and (
                 sv.get("technical_impact") == "total" or str(m.get("forensic_triage", "")).lower() == "yes")
             matches.append({
@@ -296,7 +324,7 @@ def main():
                 "tier": "high", "validate_by": iso(now + timedelta(hours=HIGH_HOURS)),
                 "sla": "critical", "forensic_triage": forensic,
                 "url": f'https://www.cisa.gov/known-exploited-vulnerabilities-catalog?search_api_fulltext={e["value"]}',
-                "sbom_hits": in_sboms, "sbom_only": bool(p.get("_sbom_only")),
+                "sbom_hits": in_sboms[:MAX_SBOM_HITS], "sbom_hit_count": len(in_sboms), "sbom_only": bool(p.get("_sbom_only")),
             })
 
     for e in load_feed(args.feeds_dir, "advisories"):
