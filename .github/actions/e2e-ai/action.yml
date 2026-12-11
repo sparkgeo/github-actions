@@ -239,8 +239,12 @@ runs:
         set -euo pipefail
         mapfile -d '' -t cmd < "${RUNNER_TEMP}/e2e-ai.cmd"
         rc=0
+        # The run's output carries page text and the model's replies: no workflow commands from it (rule 11).
+        token="$(openssl rand -hex 16)"
+        echo "::stop-commands::${token}"
         timeout --signal=TERM --kill-after=60 "${RUN_MINUTES}m" \
           bash "${GITHUB_ACTION_PATH}/sandbox.sh" run e2eai /home/e2eai/.e2e-ai.env "${DIR}" "${cmd[@]}" || rc=$?
+        echo "::${token}::"
         echo "rc=${rc}" >> "${GITHUB_OUTPUT}"
         case "${rc}" in
           0) ;;
