@@ -19,8 +19,9 @@
 #      (*.cyclonedx.json or *.spdx.json, as sbom-generate.yml attaches them).
 #      Put the key in an environment that only the default branch can use
 #      (Settings > Environments > Deployment branches) and add
-#      `environment: <name>` to the job, so a dispatch from another branch
-#      cannot mint the token.
+#      `environment: <name>` to the job. The token step already runs only on
+#      the default branch; the environment also keeps the key from a branch
+#      that edits this workflow.
 #
 # Daily, after the mirror (05:17 UTC): one issue per (signal, product) match,
 # titled "[validation] <CVE>: <product>", with the 72-hour deadline, the SLA
@@ -84,7 +85,8 @@ jobs:
 
       - name: Mint a read-only App token
         id: app
-        if: vars.KEV_TRIGGER_APP_ID != ''
+        # Default branch only: a dispatch from another branch does not mint the token.
+        if: vars.KEV_TRIGGER_APP_ID != '' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1  # v3.2.0
         with:
           app-id: ${{ vars.KEV_TRIGGER_APP_ID }}
