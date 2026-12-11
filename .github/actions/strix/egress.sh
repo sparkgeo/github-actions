@@ -12,7 +12,7 @@
 # the runner itself (INPUT) are dropped too. Strix itself, and its model
 # calls, run on the runner, outside the network.
 #
-# A target on localhost or 127.x is reached on the runner itself (Strix
+# A target on localhost or a loopback address is reached on the runner itself (Strix
 # rewrites it to host.docker.internal), so for one the runner stays reachable
 # and only DNS is allowed out. The addresses are resolved once, here: a target
 # behind a CDN whose addresses change during the run loses them, and other
@@ -23,6 +23,12 @@
 set -euo pipefail
 if [ "$1" = --remove ]; then
   NET="$2"
+  # Containers first: a sandbox that outlived Strix (run-minutes, KILL) must not keep running without the rules.
+  if docker network inspect "${NET}" > /dev/null 2>&1; then
+    mapfile -t attached < <(docker network inspect "${NET}" --format '{{range .Containers}}{{.Name}}{{"\n"}}{{end}}' | sed '/^$/d')
+    [ "${#attached[@]}" -eq 0 ] || docker rm -f "${attached[@]}" > /dev/null
+    docker network rm "${NET}" > /dev/null || echo "::warning title=strix::could not remove the Docker network ${NET}"
+  fi
   state="${RUNNER_TEMP:-/tmp}/strix-egress-${NET}.rules"
   if [ -f "${state}" ]; then
     while IFS= read -r rule; do
@@ -31,12 +37,20 @@ if [ "$1" = --remove ]; then
     done < "${state}"
     rm -f "${state}"
   fi
-  docker network rm "${NET}" > /dev/null 2>&1 || true
   exit 0
 fi
 NET="$1"
 TARGET="$2"
-host="$(python3 -I -c 'import sys, urllib.parse; print(urllib.parse.urlsplit(sys.argv[1]).hostname or "")' "${TARGET}")"
+# The host, and whether it is the runner itself: "localhost" or a loopback address, not a name like 127.example.com.
+read -r host loopback < <(python3 -I -c '
+import ipaddress, sys, urllib.parse
+h = urllib.parse.urlsplit(sys.argv[1]).hostname or ""
+try:
+    lo = ipaddress.ip_address(h).is_loopback
+except ValueError:
+    lo = h == "localhost"
+print(h or "-", str(lo).lower())' "${TARGET}")
+[ "${host}" != - ] || host=""
 [ -n "${host}" ] || { echo "::error title=strix::no host in target-url ${TARGET}"; exit 1; }
 sudo iptables -n -L DOCKER-USER > /dev/null 2>&1 \
   || { echo "::error title=strix::the runner's Docker has no DOCKER-USER iptables chain, so the sandbox's egress cannot be limited"; exit 1; }
@@ -45,13 +59,12 @@ sudo iptables -n -L DOCKER-USER > /dev/null 2>&1 \
 bridge="strix$(printf '%s' "${NET}" | sha256sum | cut -c1-10)"
 docker network create --driver bridge -o "com.docker.network.bridge.name=${bridge}" "${NET}" > /dev/null
 
-local_target=false
-case "${host}" in
-  localhost|127.*) local_target=true; allow=() ;;
-  *)
-    mapfile -t allow < <(getent ahostsv4 "${host}" | awk '{print $1}' | sort -u)
-    [ "${#allow[@]}" -gt 0 ] || { echo "::error title=strix::cannot resolve ${host} on the runner"; exit 1; } ;;
-esac
+local_target="${loopback}"
+allow=()
+if [ "${local_target}" = false ]; then
+  mapfile -t allow < <(getent ahostsv4 "${host}" | awk '{print $1}' | sort -u)
+  [ "${#allow[@]}" -gt 0 ] || { echo "::error title=strix::cannot resolve ${host} on the runner"; exit 1; }
+fi
 # Docker's embedded DNS forwards to the host's upstream resolvers (not the systemd stub on 127.0.0.53).
 conf=/etc/resolv.conf
 [ -f /run/systemd/resolve/resolv.conf ] && conf=/run/systemd/resolve/resolv.conf
