@@ -46,6 +46,9 @@ inputs:
   artifact-name:
     description: "Artefact name prefix; the shard index is appended when sharding."
     default: "playwright"
+  install-only:
+    description: "true: install Node, dependencies and browsers, then stop. e2e-ai-playwright.yml runs the tests itself, as a separate user."
+    default: "false"
 outputs:
   tests-total:
     description: "Test cases run in this shard."
@@ -59,6 +62,9 @@ outputs:
   playwright-version:
     description: "Installed @playwright/test version (for merge-reports)."
     value: ${{ steps.pw.outputs.version }}
+  playwright-bin:
+    description: "Path of the installed playwright binary."
+    value: ${{ steps.pw.outputs.bin }}
   out:
     description: "Directory holding this call's junit.xml, blob/ and html/."
     value: ${{ steps.run.outputs.out }}
@@ -187,6 +193,7 @@ runs:
 
     - name: Run Playwright
       id: run
+      if: ${{ inputs.install-only != 'true' }}
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
@@ -224,6 +231,7 @@ runs:
 
     - name: Summarise
       id: summary
+      if: ${{ inputs.install-only != 'true' }}
       shell: bash
       env:
         JUNIT: ${{ steps.run.outputs.out }}/junit.xml
@@ -233,7 +241,7 @@ runs:
     # Single run only: when sharded, the reusable workflow's report job
     # builds one HTML report from every shard's blob.
     - name: Build the HTML report
-      if: ${{ inputs.shard-total == '' }}
+      if: ${{ inputs.install-only != 'true' && inputs.shard-total == '' }}
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
@@ -265,6 +273,7 @@ runs:
         if-no-files-found: ignore
 
     - name: Gate
+      if: ${{ inputs.install-only != 'true' }}
       shell: bash
       env:
         RC: ${{ steps.run.outputs.rc }}

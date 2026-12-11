@@ -1,0 +1,14 @@
+{
+  "name": "e2e-ai-sweep",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Pre-release exploratory sweep for e2e-ai-playwright.yml (issue #182): a Stagehand agent with browser tools only",
+  "type": "module",
+  "license": "MIT",
+  "dependencies": {
+    "@ai-sdk/anthropic": "2.0.117",
+    "@browserbasehq/stagehand": "3.7.4",
+    "playwright-core": "1.64.0",
+    "zod": "4.6.7"
+  }
+}

@@ -3242,8 +3242,8 @@ jobs:
           FX: ${{ steps.fixture.outcome }}|${{ steps.fixture.outputs.file-count }}|${{ steps.fixture.outputs.error-count }}
         run: |
           [ "${FX}" = "failure|7|5" ] || { echo "::error title=ai-inventory::fixture through the composite gave '${FX}' (want 'failure|7|5')"; exit 1; }
-          # Four agents: llm-test-deepteam.yml (#106), sast-llm-review.yml (#181), llm-redteam-pyrit.yml (#107) and dast-strix.yml (#188).
-          [ "${FILES}" = "4" ] || { echo "::error title=ai-inventory::this repository carries ${FILES} agent configuration file(s), want 4; add rows to docs/ai-agents.md"; exit 1; }
+          # Five agents: llm-test-deepteam.yml (#106), sast-llm-review.yml (#181), llm-redteam-pyrit.yml (#107), dast-strix.yml (#188) and e2e-ai-playwright.yml (#182).
+          [ "${FILES}" = "5" ] || { echo "::error title=ai-inventory::this repository carries ${FILES} agent configuration file(s), want 5; add rows to docs/ai-agents.md"; exit 1; }
           [ "${ERRORS}" = "0" ] || exit 1
 
   # MCP scan (#103): check.py against the fixture repository (live stdio and
@@ -3363,8 +3363,8 @@ jobs:
           ERRORS: ${{ steps.self.outputs.error-count }}
         run: |
           [ "${ERRORS}" = "0" ] || exit 1
-          # No models; four agents, the rows in docs/ai-agents.md (#106, #181, #107, #188).
-          [ "$(jq -r '[.components[]."bom-ref"] | sort | join(",")' sbom/mlbom.cdx.json)" = "agent:deepteam,agent:llm-review,agent:pyrit,agent:strix" ] || { echo "::error title=model-scan::this repository's ML-BOM should hold only agent:deepteam, agent:llm-review, agent:pyrit and agent:strix"; exit 1; }
+          # No models; five agents, the rows in docs/ai-agents.md (#106, #181, #107, #188, #182).
+          [ "$(jq -r '[.components[]."bom-ref"] | sort | join(",")' sbom/mlbom.cdx.json)" = "agent:deepteam,agent:e2e-ai,agent:llm-review,agent:pyrit,agent:strix" ] || { echo "::error title=model-scan::this repository's ML-BOM should hold only agent:deepteam, agent:e2e-ai, agent:llm-review, agent:pyrit and agent:strix"; exit 1; }
           echo "models=${MODELS}"
 
       # A pull request can add ./modelscan-settings.toml; the composite must

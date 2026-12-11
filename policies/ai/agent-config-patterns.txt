@@ -37,6 +37,8 @@ GEMINI.md                          # Gemini CLI project instructions
 .github/workflows/*llm*.yaml
 .github/workflows/*strix*.yml    # Strix pentest agent
 .github/workflows/*strix*.yaml
+.github/workflows/*e2e-ai*.yml   # Stagehand browser agent
+.github/workflows/*e2e-ai*.yaml
 .coderabbit.yaml                   # CodeRabbit
 AGENTS.md                          # Codex, OpenCode and others
 **/AGENTS.md

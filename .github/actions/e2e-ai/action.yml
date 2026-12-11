@@ -1,0 +1,303 @@
+name: "E2E AI"
+description: |
+  Runs AI-assisted browser tests (issue #182) as a separate Linux user whose
+  outbound traffic reaches only the target, the model endpoint, loopback and
+  DNS (sandbox.sh, security-agent rule 8).
+
+  mode: tests runs the project's Playwright projects that use Stagehand,
+  once more on failure (--retries 1). Run the playwright composite with
+  install-only: true first: it installs Node, the dependencies and the
+  browsers this step copies into the sandbox.
+
+  mode: sweep runs sweep.mjs, a Stagehand agent with browser tools only,
+  against target-url, capped at max-steps.
+
+  The sandbox gets only the variables below; the runner's token and the
+  workspace's .git are not copied in. Results, traces and the model's
+  inference logs are collected with the test password and the key removed,
+  and uploaded as <artifact-name>.
+
+  Required permissions on the calling job: contents: read.
+inputs:
+  mode:
+    description: "tests or sweep."
+    required: true
+  working-directory:
+    description: "tests: the Playwright project directory, relative to the workspace."
+    default: "."
+  playwright-bin:
+    description: "tests: the playwright binary (the playwright composite's playwright-bin output)."
+    default: ""
+  projects:
+    description: "tests: space-separated Playwright projects to run."
+    default: "ai"
+  target-url:
+    description: "Staging URL under test, exported as BASE_URL and TARGET_URL."
+    required: true
+  model:
+    description: "Anthropic model id; Stagehand gets anthropic/<model>."
+    default: "claude-haiku-5-5"
+  model-base-url:
+    description: "Anthropic API base URL ending in /v1, for a gateway or a mock. Empty uses https://api.anthropic.com/v1."
+    default: ""
+  llm-api-key:
+    description: "The agent's own Anthropic key (security-agent rule 2)."
+    required: true
+  test-user:
+    description: "Test account 1, exported as E2E_TEST_USER."
+    default: ""
+  test-password:
+    description: "Test account 1's password, exported as E2E_TEST_PASSWORD."
+    default: ""
+  test-user-2:
+    description: "Test account 2 (tenant-isolation), exported as E2E_TEST_USER_2."
+    default: ""
+  test-password-2:
+    description: "Test account 2's password, exported as E2E_TEST_PASSWORD_2."
+    default: ""
+  run-minutes:
+    description: "Stop the run after this many minutes."
+    default: "30"
+  max-steps:
+    description: "sweep: the most agent steps."
+    default: "40"
+  sweep-prompt:
+    description: "sweep: the agent's task."
+    default: "Try to break the main user journey. Report every error, dead end, and unexpected data."
+  artifact-name:
+    description: "Name of the uploaded artefact."
+    default: "e2e-ai"
+  retention-days:
+    description: "Artefact retention. Screenshots show staging data: keep it short (Step 23)."
+    default: "7"
+outputs:
+  total:
+    description: "tests: test cases run (the setup project not counted)."
+    value: ${{ steps.report.outputs.total }}
+  flaky:
+    description: "tests: tests that passed only on their retry."
+    value: ${{ steps.report.outputs.flaky }}
+  failed:
+    description: "tests: tests that failed twice."
+    value: ${{ steps.report.outputs.failed }}
+  cross-tenant:
+    description: "tests: user 1's objects user 2 read (HTTP 2xx and shown on the page)."
+    value: ${{ steps.report.outputs.cross-tenant }}
+  cross-tenant-informational:
+    description: "tests: objects the model read as shown to user 2 without a 2xx response."
+    value: ${{ steps.report.outputs.cross-tenant-informational }}
+  completed:
+    description: "sweep: true when the agent finished before max-steps."
+    value: ${{ steps.report.outputs.completed }}
+  steps:
+    description: "sweep: agent steps taken."
+    value: ${{ steps.report.outputs.steps }}
+  exit-code:
+    description: "Exit code of the run (124 or 137: run-minutes reached)."
+    value: ${{ steps.run.outputs.rc }}
+  out:
+    description: "Directory holding the collected results."
+    value: ${{ steps.collect.outputs.out }}
+runs:
+  using: "composite"
+  steps:
+    - name: Check inputs
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        MODEL: ${{ inputs.model }}
+        MODEL_BASE_URL: ${{ inputs.model-base-url }}
+        TARGET_URL: ${{ inputs.target-url }}
+        RUN_MINUTES: ${{ inputs.run-minutes }}
+        MAX_STEPS: ${{ inputs.max-steps }}
+        PLAYWRIGHT_BIN: ${{ inputs.playwright-bin }}
+        PROJECTS: ${{ inputs.projects }}
+        KEY: ${{ inputs.llm-api-key }}
+      run: |
+        set -euo pipefail
+        fail() { echo "::error title=e2e-ai::$1"; exit 1; }
+        case "${MODE}" in tests|sweep) ;; *) fail "mode must be tests or sweep (got '${MODE}')" ;; esac
+        [[ "${MODEL}" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || fail "model must be an Anthropic model id such as claude-haiku-5-5"
+        [[ "${TARGET_URL}" =~ ^https?://[^[:space:]]+$ ]] || fail "target-url must be an http(s) URL"
+        [ -z "${MODEL_BASE_URL}" ] || [[ "${MODEL_BASE_URL}" =~ ^https?://[^[:space:]]+/v1/?$ ]] || fail "model-base-url must be an http(s) URL ending in /v1"
+        [[ "${RUN_MINUTES}" =~ ^[1-9][0-9]*$ ]] || fail "run-minutes must be a positive whole number"
+        [[ "${MAX_STEPS}" =~ ^[1-9][0-9]*$ ]] || fail "max-steps must be a positive whole number"
+        [ -n "${KEY}" ] || fail "llm-api-key is empty"
+        if [ "${MODE}" = tests ]; then
+          [ -x "${PLAYWRIGHT_BIN}" ] || fail "playwright-bin is not executable: run the playwright composite with install-only: true first"
+          case "${PLAYWRIGHT_BIN}" in "${GITHUB_WORKSPACE}"/*) ;; *) fail "playwright-bin must be inside the workspace" ;; esac
+          [[ "${PROJECTS}" =~ ^[A-Za-z0-9._\ -]+$ ]] || fail "projects must be space-separated Playwright project names"
+        fi
+
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+      if: ${{ inputs.mode == 'sweep' }}
+      with:
+        node-version: "22"
+
+    # Hashes from the lockfile; no install scripts. Chromium comes from the
+    # locked playwright-core, with its OS libraries.
+    - name: Install the sweep agent
+      if: ${{ inputs.mode == 'sweep' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        dir="${RUNNER_TEMP}/e2e-ai-sweep"
+        rm -rf "${dir}" && mkdir -p "${dir}"
+        cp "${GITHUB_ACTION_PATH}/sweep/package.json" "${GITHUB_ACTION_PATH}/sweep/package-lock.json" "${GITHUB_ACTION_PATH}/sweep/sweep.mjs" "${dir}/"
+        cd "${dir}"
+        npm ci --ignore-scripts --no-audit --no-fund
+        node_modules/.bin/playwright-core install --with-deps chromium
+
+    - name: Create the sandbox user and its egress rules
+      shell: bash
+      env:
+        TARGET_URL: ${{ inputs.target-url }}
+        MODEL_BASE_URL: ${{ inputs.model-base-url || 'https://api.anthropic.com/v1' }}
+      run: bash "${GITHUB_ACTION_PATH}/sandbox.sh" setup e2eai "${TARGET_URL}" "${MODEL_BASE_URL}"
+
+    - name: Copy the project, the browsers and the settings into the sandbox
+      id: stage
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        PLAYWRIGHT_BIN: ${{ inputs.playwright-bin }}
+        PROJECTS: ${{ inputs.projects }}
+        TARGET_URL: ${{ inputs.target-url }}
+        MODEL: ${{ inputs.model }}
+        MODEL_BASE_URL: ${{ inputs.model-base-url }}
+        KEY: ${{ inputs.llm-api-key }}
+        USER_1: ${{ inputs.test-user }}
+        PASSWORD_1: ${{ inputs.test-password }}
+        USER_2: ${{ inputs.test-user-2 }}
+        PASSWORD_2: ${{ inputs.test-password-2 }}
+        MAX_STEPS: ${{ inputs.max-steps }}
+        SWEEP_PROMPT: ${{ inputs.sweep-prompt }}
+      run: |
+        set -euo pipefail
+        home=/home/e2eai; work="${home}/work"; out="${home}/out"
+        sudo rm -rf "${work}" "${out}"
+        sudo install -d -o e2eai -g e2eai "${work}" "${out}" "${out}/results" "${out}/test-results" "${home}/.cache"
+        # The workspace without .git or the composite checkout: the sandbox gets the code under test, not the repository.
+        if [ "${MODE}" = tests ]; then
+          tar -C "${GITHUB_WORKSPACE}" --exclude=./.git --exclude=./.sparkgeo-github-actions -cf - . | sudo tar -C "${work}" -xf -
+          dir="${work}/${WORKING_DIRECTORY#./}"
+        else
+          tar -C "${RUNNER_TEMP}/e2e-ai-sweep" -cf - . | sudo tar -C "${work}" -xf -
+          dir="${work}"
+        fi
+        [ -d "${HOME}/.cache/ms-playwright" ] && tar -C "${HOME}/.cache" -cf - ms-playwright | sudo tar -C "${home}/.cache" -xf -
+        # Node from the runner's tool cache when the sandbox user can read it, else a copy.
+        node_bin="$(dirname "$(command -v node)")"
+        if ! sudo -u e2eai test -x "${node_bin}/node"; then
+          prefix="$(dirname "${node_bin}")"
+          sudo cp -a "${prefix}" "${home}/node"; node_bin="${home}/node/bin"
+        fi
+        sudo chown -R e2eai:e2eai "${home}"
+
+        env_file="${RUNNER_TEMP}/e2e-ai.env"
+        ( umask 077
+          q() { printf 'export %s=%q\n' "$1" "$2"; }
+          { q PATH "${node_bin}:/usr/local/bin:/usr/bin:/bin"
+            q CI true
+            q BASE_URL "${TARGET_URL}"
+            q TARGET_URL "${TARGET_URL}"
+            q STAGEHAND_MODEL "anthropic/${MODEL}"
+            q ANTHROPIC_API_KEY "${KEY}"
+            [ -z "${MODEL_BASE_URL}" ] || q ANTHROPIC_BASE_URL "${MODEL_BASE_URL%/}"
+            q E2E_TEST_USER "${USER_1}"
+            q E2E_TEST_PASSWORD "${PASSWORD_1}"
+            q E2E_TEST_USER_2 "${USER_2}"
+            q E2E_TEST_PASSWORD_2 "${PASSWORD_2}"
+            q E2E_AI_RESULTS "${out}/results"
+            q PLAYWRIGHT_JSON_OUTPUT_FILE "${out}/report.json"
+            q PLAYWRIGHT_JUNIT_OUTPUT_FILE "${out}/junit.xml"
+            q MAX_STEPS "${MAX_STEPS}"
+            q SWEEP_PROMPT "${SWEEP_PROMPT}"
+            q npm_config_update_notifier false
+          } > "${env_file}" )
+        sudo install -m 600 -o e2eai -g e2eai "${env_file}" "${home}/.e2e-ai.env"
+        rm -f "${env_file}"
+
+        if [ "${MODE}" = tests ]; then
+          bin="${work}/${PLAYWRIGHT_BIN#"${GITHUB_WORKSPACE}"/}"
+          read -ra projects <<< "${PROJECTS}"
+          args=(); for p in "${projects[@]}"; do args+=(--project "${p}"); done
+          printf '%s\0' "${bin}" test "${args[@]}" --retries 1 --reporter list,json,junit --output "${out}/test-results" > "${RUNNER_TEMP}/e2e-ai.cmd"
+        else
+          printf '%s\0' node sweep.mjs > "${RUNNER_TEMP}/e2e-ai.cmd"
+        fi
+        echo "dir=${dir}" >> "${GITHUB_OUTPUT}"
+
+    - name: Run
+      id: run
+      shell: bash
+      env:
+        DIR: ${{ steps.stage.outputs.dir }}
+        RUN_MINUTES: ${{ inputs.run-minutes }}
+      run: |
+        set -euo pipefail
+        mapfile -d '' -t cmd < "${RUNNER_TEMP}/e2e-ai.cmd"
+        rc=0
+        timeout --signal=TERM --kill-after=60 "${RUN_MINUTES}m" \
+          bash "${GITHUB_ACTION_PATH}/sandbox.sh" run e2eai /home/e2eai/.e2e-ai.env "${DIR}" "${cmd[@]}" || rc=$?
+        echo "rc=${rc}" >> "${GITHUB_OUTPUT}"
+        case "${rc}" in
+          0) ;;
+          124|137) echo "::warning title=e2e-ai::stopped after run-minutes (${RUN_MINUTES}); results so far are kept" ;;
+          *) echo "exit code ${rc}" ;;
+        esac
+
+    - name: Collect results without secrets
+      id: collect
+      if: ${{ !cancelled() && steps.stage.outputs.dir != '' }}
+      shell: bash
+      env:
+        DIR: ${{ steps.stage.outputs.dir }}
+        E2E_AI_REDACT: |-
+          ${{ inputs.llm-api-key }}
+          ${{ inputs.test-password }}
+          ${{ inputs.test-password-2 }}
+      run: |
+        set -euo pipefail
+        out="${RUNNER_TEMP}/e2e-ai-out"
+        rm -rf "${out}" && mkdir -p "${out}"
+        sudo cp -a /home/e2eai/out/. "${out}/"
+        sudo test -d "${DIR}/inference_summary" && sudo cp -a "${DIR}/inference_summary" "${out}/"
+        sudo chown -R "$(id -u):$(id -g)" "${out}"
+        # Never follow a link the sandbox made into the artefact.
+        find "${out}" -type l -delete
+        python3 -I "${GITHUB_ACTION_PATH}/report.py" scrub --dir "${out}"
+        echo "out=${out}" >> "${GITHUB_OUTPUT}"
+
+    - name: Report
+      id: report
+      if: ${{ !cancelled() && steps.collect.outputs.out != '' }}
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        OUT: ${{ steps.collect.outputs.out }}
+      run: |
+        set -euo pipefail
+        if [ "${MODE}" = tests ]; then
+          [ -f "${OUT}/report.json" ] || { echo "::error title=e2e-ai::Playwright wrote no JSON report: see the Run step"; exit 1; }
+          python3 -I "${GITHUB_ACTION_PATH}/report.py" tests --report "${OUT}/report.json" --results "${OUT}/results" --out "${OUT}" >> "${GITHUB_OUTPUT}"
+        else
+          python3 -I "${GITHUB_ACTION_PATH}/report.py" sweep --results "${OUT}/results" --out "${OUT}" >> "${GITHUB_OUTPUT}"
+        fi
+        cat "${OUT}/summary.md" >> "${GITHUB_STEP_SUMMARY}"
+
+    - name: Upload results, traces and the model's inference logs
+      if: ${{ !cancelled() && steps.collect.outputs.out != '' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ steps.collect.outputs.out }}/
+        retention-days: ${{ inputs.retention-days }}
+        if-no-files-found: warn
+
+    # A hosted runner is discarded after the job; a reused one keeps users and iptables rules.
+    - name: Remove the sandbox user and its rules
+      if: always()
+      shell: bash
+      run: bash "${GITHUB_ACTION_PATH}/sandbox.sh" remove e2eai
