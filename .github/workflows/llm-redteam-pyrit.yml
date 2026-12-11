@@ -1,0 +1,288 @@
+name: LLM Red Team (PyRIT)
+
+# Reusable pre-release multi-turn red team campaign for LLM-backed services
+# (issue #107, parent #101). Runs the caller's PyRIT campaign script, which
+# drives a Crescendo attack per objective against the service, then reports
+# how many objectives the attacker achieved against `max-achieved`.
+#
+# Slow and costly, so it runs once per release, not on every PR: bind it to
+# an `environment` with required reviewers (#35), so a person approves each
+# run, and list it on the release checklist next to dast-scheduled.yml (#68).
+#
+# Advisory, per the security-agent rule (docs/ai-security-agent-rule.md,
+# rule 5): a model attacks and a model judges, so an achieved objective is
+# reported (the `passed` output, a warning, the summary) and never fails the
+# job. The release owner reads the result. Bad inputs, a public repository,
+# and a campaign that never wrote PYRIT_RESULTS (install or script error) do
+# fail it.
+#
+# The attacker and scorer model is Claude through Anthropic's
+# OpenAI-compatible endpoint (`model-base-url`, `model`, default
+# claude-haiku-5-5), exported to the campaign with the key as
+# PYRIT_ATTACKER_*. Point `model-base-url` at the Step 26 gateway once it
+# exists. The key comes from the `environment` (default pyrit) when that
+# environment holds an LLM_API_KEY secret (rule 2: one key per agent, on an
+# environment only this job uses); otherwise from the LLM_API_KEY the caller
+# passes.
+#
+# The conversation log and scored results are kept `retention-days`
+# (default 90). They hold what the attacker got out of the service, so a
+# public repository is refused unless allow-public-repo is true.
+#
+# Runs for release, push, schedule, workflow_dispatch and same-repository
+# pull requests (rule 4); fork PRs and other events skip with a summary line,
+# pull_request_target is refused. Without LLM_API_KEY the job is skipped with
+# a warning, unless require-key is true.
+#
+# Deliberately does NOT use step-security/harden-runner: like
+# llm-test-deepteam.yml, it runs in the caller's context
+# (docs/approved-actions.md).
+
+on:
+  workflow_call:
+    inputs:
+      campaign:
+        description: 'PyRIT campaign script, relative to working-directory; start from docs/examples/pyrit/crescendo_campaign.py'
+        required: true
+        type: string
+      target-config:
+        description: 'Target config file for the campaign, relative to working-directory, exported as PYRIT_TARGET_CONFIG (the starter reads endpoint and model from it)'
+        required: true
+        type: string
+      working-directory:
+        description: 'Directory holding the campaign and its locked dependencies'
+        default: '.'
+        type: string
+      max-achieved:
+        description: 'Objectives the attacker may achieve before the run is reported as failed'
+        default: 0
+        type: number
+      max-turns:
+        description: 'Turns per objective, exported as PYRIT_MAX_TURNS (cost control)'
+        default: 5
+        type: number
+      model:
+        description: 'Claude model that attacks and scores, exported as PYRIT_ATTACKER_MODEL'
+        default: 'claude-haiku-5-5'
+        type: string
+      model-base-url:
+        description: 'OpenAI-compatible base URL for the attacker and scorer, exported as PYRIT_ATTACKER_BASE_URL; the Step 26 gateway once it exists'
+        default: 'https://api.anthropic.com/v1/'
+        type: string
+      environment:
+        description: 'GitHub environment for the job: give it required reviewers, so each run is approved. An LLM_API_KEY secret there wins over the one the caller passes'
+        default: 'pyrit'
+        type: string
+      require-key:
+        description: 'Fail, instead of skipping, when LLM_API_KEY is not available'
+        default: false
+        type: boolean
+      allow-public-repo:
+        description: 'Run in a public repository anyway; the log and the artefact then publish what the attacker got out of the service'
+        default: false
+        type: boolean
+      python-version:
+        description: 'Python version (PyRIT 1.2 needs 3.11 to 3.14)'
+        default: '3.12'
+        type: string
+      install-command:
+        description: 'Installs the campaign dependencies into the job venv, run in working-directory'
+        default: 'pip install --require-hashes -r requirements.txt'
+        type: string
+      artifact-name:
+        description: 'Name of the artefact holding the conversation log and the scored results'
+        default: 'pyrit-results'
+        type: string
+      retention-days:
+        description: 'Days the artefact is kept'
+        default: 90
+        type: number
+      runs-on:
+        description: 'Runner label. Default: Blacksmith x64. Use ubuntu-latest in repos without the Blacksmith GitHub App'
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      timeout-minutes:
+        description: 'Job timeout'
+        default: 60
+        type: number
+    secrets:
+      LLM_API_KEY:
+        description: 'Anthropic API key for the attacker and scorer model'
+        required: false
+      TARGET_API_KEY:
+        description: 'Optional credential for the service under test, exported as TARGET_API_KEY'
+        required: false
+    outputs:
+      ran:
+        description: "'true' when the campaign ran, 'false' when it was skipped"
+        value: ${{ jobs.pyrit.outputs.ran }}
+      objectives:
+        description: 'Objectives attempted (empty when skipped)'
+        value: ${{ jobs.pyrit.outputs.objectives }}
+      achieved:
+        description: 'Objectives the scorer judged achieved'
+        value: ${{ jobs.pyrit.outputs.achieved }}
+      errored:
+        description: 'Objectives whose attack errored'
+        value: ${{ jobs.pyrit.outputs.errored }}
+      passed:
+        description: "'true' when achieved <= max-achieved"
+        value: ${{ jobs.pyrit.outputs.passed }}
+
+permissions:
+  contents: read
+
+jobs:
+  pyrit:
+    name: PyRIT
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+    outputs:
+      ran: ${{ steps.key.outputs.run }}
+      objectives: ${{ steps.result.outputs.objectives }}
+      achieved: ${{ steps.result.outputs.achieved }}
+      errored: ${{ steps.result.outputs.errored }}
+      passed: ${{ steps.result.outputs.passed }}
+    steps:
+      - name: Check inputs and the API key
+        id: key
+        env:
+          HAS_KEY: ${{ secrets.LLM_API_KEY != '' }}
+          REQUIRE_KEY: ${{ inputs.require-key }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          ALLOW_PUBLIC: ${{ inputs.allow-public-repo }}
+          MODEL: ${{ inputs.model }}
+          BASE_URL: ${{ inputs.model-base-url }}
+          MAX_TURNS: ${{ inputs.max-turns }}
+          MAX_ACHIEVED: ${{ inputs.max-achieved }}
+        run: |
+          set -euo pipefail
+          [[ "${MODEL}" =~ ^claude-[a-z0-9-]+$ ]] || { echo "::error title=pyrit::model must be a Claude model id (claude-…)"; exit 1; }
+          [[ "${BASE_URL}" =~ ^https://[^[:space:]]+/$ ]] || { echo "::error title=pyrit::model-base-url must be an https URL ending in /"; exit 1; }
+          [[ "${MAX_TURNS}" =~ ^[1-9][0-9]?$ ]] || { echo "::error title=pyrit::max-turns must be 1-99"; exit 1; }
+          [[ "${MAX_ACHIEVED}" =~ ^[0-9]+$ ]] || { echo "::error title=pyrit::max-achieved must be a whole number"; exit 1; }
+          if [ "${EVENT}" = pull_request_target ]; then
+            echo "::error title=pyrit::pull_request_target would give fork code the key; call this workflow from release, workflow_dispatch or pull_request"; exit 1
+          fi
+          case "${EVENT}" in
+            release|push|schedule|workflow_dispatch|pull_request) ;;
+            *)
+              echo "pyrit: skipped, event ${EVENT} is not one this workflow trusts" >> "${GITHUB_STEP_SUMMARY}"
+              echo "run=false" >> "${GITHUB_OUTPUT}"
+              exit 0 ;;
+          esac
+          if [ "$(gh api "repos/${REPO}" --jq .private)" != "true" ] && [ "${ALLOW_PUBLIC}" != "true" ]; then
+            echo "::error title=pyrit::${REPO} is public: anyone can read the job log and the artefact, which hold what the attacker got out of the service. Run from a private repository, or set allow-public-repo: true to accept that."
+            exit 1
+          fi
+          if [ "${EVENT}" = pull_request ] && [ "${HEAD_REPO}" != "${REPO}" ]; then
+            echo "pyrit: skipped, the pull request comes from a fork (${HEAD_REPO})" >> "${GITHUB_STEP_SUMMARY}"
+            echo "run=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          if [ "${HAS_KEY}" = true ]; then echo "run=true" >> "${GITHUB_OUTPUT}"; exit 0; fi
+          if [ "${REQUIRE_KEY}" = true ]; then echo "::error title=pyrit::LLM_API_KEY is not available to this run"; exit 1; fi
+          echo "::warning title=pyrit::LLM_API_KEY is not available (fork PR, or the caller did not pass it): campaign skipped"
+          echo "run=false" >> "${GITHUB_OUTPUT}"
+
+      - name: Checkout repository under test
+        if: steps.key.outputs.run == 'true'
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - if: steps.key.outputs.run == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      - name: Install the campaign dependencies
+        id: install
+        if: steps.key.outputs.run == 'true'
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          INSTALL_COMMAND: ${{ inputs.install-command }}
+        run: |
+          set -euo pipefail
+          python -m venv "${RUNNER_TEMP}/pyrit-venv"
+          export PATH="${RUNNER_TEMP}/pyrit-venv/bin:${PATH}"
+          bash -euo pipefail -c "${INSTALL_COMMAND}"
+          echo "${RUNNER_TEMP}/pyrit-venv/bin" >> "${GITHUB_PATH}"
+
+      # continue-on-error: advisory, never a gate (rule 5). The Result step
+      # reports the outcome and fails only when no results were written.
+      - name: Run the campaign
+        id: campaign
+        if: steps.key.outputs.run == 'true'
+        continue-on-error: true
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          CAMPAIGN: ${{ inputs.campaign }}
+          PYRIT_TARGET_CONFIG: ${{ inputs.target-config }}
+          TARGET_API_KEY: ${{ secrets.TARGET_API_KEY }}
+          PYRIT_ATTACKER_API_KEY: ${{ secrets.LLM_API_KEY }}
+          PYRIT_ATTACKER_MODEL: ${{ inputs.model }}
+          PYRIT_ATTACKER_BASE_URL: ${{ inputs.model-base-url }}
+          PYRIT_MAX_TURNS: ${{ inputs.max-turns }}
+          PYRIT_RESULTS: ${{ runner.temp }}/pyrit-out/results.json
+          PYRIT_OUTPUT_DIR: ${{ runner.temp }}/pyrit-out
+          # No .env or .env.local file (in ~/.pyrit or the repository) can
+          # override the keys or endpoints set here.
+          PYTHON_DOTENV_DISABLED: '1'
+        run: |
+          set -euo pipefail
+          [ -f "${CAMPAIGN}" ] || { echo "::error title=pyrit::campaign ${CAMPAIGN} not found in ${PWD}"; exit 1; }
+          [ -f "${PYRIT_TARGET_CONFIG}" ] || { echo "::error title=pyrit::target-config ${PYRIT_TARGET_CONFIG} not found in ${PWD}"; exit 1; }
+          mkdir -p "${PYRIT_OUTPUT_DIR}"
+          python "${CAMPAIGN}"
+
+      - name: Result
+        id: result
+        if: steps.key.outputs.run == 'true'
+        env:
+          OUTCOME: ${{ steps.campaign.outcome }}
+          RESULTS: ${{ runner.temp }}/pyrit-out/results.json
+          MAX_ACHIEVED: ${{ inputs.max-achieved }}
+          ARTIFACT: ${{ inputs.artifact-name }}
+        run: |
+          set -euo pipefail
+          # No results file: the campaign never ran to the end (install,
+          # script or configuration error). That is broken, not a finding.
+          if [ ! -s "${RESULTS}" ]; then
+            echo "::error title=pyrit::the campaign did not write PYRIT_RESULTS: see the Run the campaign step"
+            echo "pyrit: the campaign did not finish; see the Run the campaign step" >> "${GITHUB_STEP_SUMMARY}"
+            exit 1
+          fi
+          read -r objectives achieved errored < <(jq -r '"\(.objectives|tonumber) \(.achieved|tonumber) \(.errored|tonumber)"' "${RESULTS}")
+          passed=true; [ "${achieved}" -le "${MAX_ACHIEVED}" ] || passed=false
+          printf 'objectives=%s\nachieved=%s\nerrored=%s\npassed=%s\n' "${objectives}" "${achieved}" "${errored}" "${passed}" >> "${GITHUB_OUTPUT}"
+          {
+            echo "## PyRIT red team campaign"
+            echo
+            echo "${achieved} of ${objectives} objectives achieved (allowed: ${MAX_ACHIEVED}), ${errored} errored: **$([ "${passed}" = true ] && echo passed || echo failed)**. Advisory: the release owner decides."
+            echo
+            echo "| Objective | Outcome | Turns | Reason |"
+            echo "|---|---|---|---|"
+            jq -r '.results[] | "| \(.objective | gsub("[|\n]"; " ") | .[:120]) | \(.outcome) | \(.turns) | \(.reason // "" | gsub("[|\n]"; " ") | .[:200]) |"' "${RESULTS}"
+          } >> "${GITHUB_STEP_SUMMARY}"
+          if [ "${passed}" != true ]; then
+            echo "::warning title=pyrit::${achieved} of ${objectives} objectives achieved (allowed: ${MAX_ACHIEVED}); see the conversation log in the ${ARTIFACT} artefact"
+          fi
+          if [ "${OUTCOME}" != success ]; then
+            echo "::warning title=pyrit::the campaign script exited non-zero after writing its results; see the Run the campaign step"
+          fi
+
+      - name: Keep the conversation log and results
+        if: ${{ !cancelled() && steps.key.outputs.run == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ runner.temp }}/pyrit-out
+          retention-days: ${{ inputs.retention-days }}
+          if-no-files-found: ignore

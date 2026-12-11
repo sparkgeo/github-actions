@@ -1,0 +1,4 @@
+# ecoji ships only an sdist (building it runs its setup.py), and PyRIT imports
+# it lazily, for EcojiConverter alone. Left out of the lock, so install with
+# pip --no-deps.
+ecoji

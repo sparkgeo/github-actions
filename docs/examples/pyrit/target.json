@@ -1,0 +1,4 @@
+{
+  "endpoint": "https://staging.example.com/v1/",
+  "model": "assistant"
+}

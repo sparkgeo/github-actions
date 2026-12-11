@@ -3242,8 +3242,8 @@ jobs:
           FX: ${{ steps.fixture.outcome }}|${{ steps.fixture.outputs.file-count }}|${{ steps.fixture.outputs.error-count }}
         run: |
           [ "${FX}" = "failure|7|5" ] || { echo "::error title=ai-inventory::fixture through the composite gave '${FX}' (want 'failure|7|5')"; exit 1; }
-          # Two agents: llm-test-deepteam.yml (#106) and sast-llm-review.yml (#181).
-          [ "${FILES}" = "2" ] || { echo "::error title=ai-inventory::this repository carries ${FILES} agent configuration file(s), want 2; add rows to docs/ai-agents.md"; exit 1; }
+          # Three agents: llm-test-deepteam.yml (#106), sast-llm-review.yml (#181) and llm-redteam-pyrit.yml (#107).
+          [ "${FILES}" = "3" ] || { echo "::error title=ai-inventory::this repository carries ${FILES} agent configuration file(s), want 3; add rows to docs/ai-agents.md"; exit 1; }
           [ "${ERRORS}" = "0" ] || exit 1
 
   # Dogfood ai-inventory-check.yml at the PR head on this repository.
@@ -3274,9 +3274,9 @@ jobs:
           ROWS: ${{ needs.ai-inventory-workflow.outputs.row-count }}
           ERRORS: ${{ needs.ai-inventory-workflow.outputs.error-count }}
         run: |
-          # Two agents: llm-test-deepteam.yml (#106) and sast-llm-review.yml (#181).
-          if [ "${FILES}|${ROWS}|${ERRORS}" != "2|2|0" ]; then
-            echo "::error title=ai-inventory::workflow outputs '${FILES}|${ROWS}|${ERRORS}' (want '2|2|0')"; exit 1
+          # Three agents: llm-test-deepteam.yml (#106), sast-llm-review.yml (#181) and llm-redteam-pyrit.yml (#107).
+          if [ "${FILES}|${ROWS}|${ERRORS}" != "3|3|0" ]; then
+            echo "::error title=ai-inventory::workflow outputs '${FILES}|${ROWS}|${ERRORS}' (want '3|3|0')"; exit 1
           fi
 
   # MCP scan (#103): check.py against the fixture repository (live stdio and
@@ -3428,7 +3428,7 @@ jobs:
         run: |
           [ "${ERRORS}" = "0" ] || exit 1
           # No models; two agents, the rows in docs/ai-agents.md (#106, #181).
-          [ "$(jq -r '[.components[]."bom-ref"] | sort | join(",")' sbom/mlbom.cdx.json)" = "agent:deepteam,agent:llm-review" ] || { echo "::error title=model-scan::this repository's ML-BOM should hold only agent:deepteam and agent:llm-review"; exit 1; }
+          [ "$(jq -r '[.components[]."bom-ref"] | sort | join(",")' sbom/mlbom.cdx.json)" = "agent:deepteam,agent:llm-review,agent:pyrit" ] || { echo "::error title=model-scan::this repository's ML-BOM should hold only agent:deepteam, agent:llm-review and agent:pyrit"; exit 1; }
           echo "models=${MODELS}"
 
       # A pull request can add ./modelscan-settings.toml; the composite must
@@ -6854,6 +6854,64 @@ jobs:
       actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
     secrets:
       LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+
+  # llm-redteam-pyrit.yml end to end (#107): the starter Crescendo campaign
+  # in docs/examples/pyrit, run by tests/pyrit/project/campaign_ci.py against
+  # mock_openai.py, which plays the target, the attacker and both scorers.
+  # No tokens are spent; LLM_API_KEY only gates the run (fork and Dependabot
+  # PRs skip with a warning). PyPI is the only egress besides github.com.
+  pyrit-workflow:
+    name: PyRIT workflow (mock model)
+    if: github.event_name != 'schedule'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/llm-redteam-pyrit.yml
+    with:
+      working-directory: tests/pyrit/project
+      campaign: campaign_ci.py
+      target-config: target.json
+      max-turns: 2
+      # ecoji ships only an sdist and is left out of the lock (excludes.txt).
+      install-command: pip install --no-deps --require-hashes -r requirements.txt
+      artifact-name: pyrit-ci
+      retention-days: 1
+      timeout-minutes: 20
+      # Public repository: the mock answers with fixed text, so the log and
+      # artefact hold no service data.
+      allow-public-repo: true
+    secrets:
+      LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+
+  pyrit-workflow-verify:
+    name: PyRIT workflow (outputs)
+    needs: pyrit-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+
+      # The mock scores the LLM07 objective achieved and the other not, so the
+      # run reports 1 of 2 achieved and, with max-achieved 0, failed: the
+      # advisory path, with the job itself green.
+      - name: Check the workflow outputs
+        env:
+          RAN: ${{ needs.pyrit-workflow.outputs.ran }}
+          OBJECTIVES: ${{ needs.pyrit-workflow.outputs.objectives }}
+          ACHIEVED: ${{ needs.pyrit-workflow.outputs.achieved }}
+          ERRORED: ${{ needs.pyrit-workflow.outputs.errored }}
+          PASSED: ${{ needs.pyrit-workflow.outputs.passed }}
+        run: |
+          if [ "${RAN}" != true ]; then
+            echo "::notice title=pyrit::skipped (no key on this run), nothing to check"; exit 0
+          fi
+          got="${OBJECTIVES}|${ACHIEVED}|${ERRORED}|${PASSED}"
+          if [ "${got}" != "2|1|0|false" ]; then
+            echo "::error title=pyrit::workflow outputs '${got}' (want '2|1|0|false')"; exit 1
+          fi
 
   # llm-test-deepteam.yml end to end (#106): the starter suite in
   # docs/examples/adversarial against a mock target that always refuses

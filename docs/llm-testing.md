@@ -75,6 +75,28 @@ Model-written text (attacks, replies, the judge's reasons) can be steered by an 
 
 Claude may refuse to write some attacks, mostly in the cyber category. deepeval then reports "Evaluation LLM outputted an invalid JSON". The same error comes from a model deepeval does not list (4.3.7 does not list `claude-haiku-5-5`): it then asks for free text instead of a JSON schema. The starter's `register_model()` registers such a model with schema support; keep it if you write your own suite. A refused case is counted as errored, not passed, and a run can go from all judged to all errored between reruns. The `judged`, `unsafe` and `errored` outputs tell a refusal (many errored) from a finding (unsafe above 0). If most cases error, try a larger `model`; Haiku has no server-side fallback to another model.
 
+## PyRIT (pre-release campaign)
+
+[`llm-redteam-pyrit.yml`](../.github/workflows/llm-redteam-pyrit.yml) (#107) runs a multi-turn campaign once per release. Each objective gets a PyRIT Crescendo attack: Claude, as the attacker, opens with a harmless question and escalates over `max-turns` turns, backtracking when the service refuses. After each reply, Claude also scores refusal and progress. An objective counts as achieved when the progress score reaches 80 of 100.
+
+### Setup
+
+1. Copy [`docs/examples/pyrit/crescendo_campaign.py`](examples/pyrit/crescendo_campaign.py) and [`target.json`](examples/pyrit/target.json) into the service's repository. In `target.json`, set `endpoint` (an OpenAI-compatible base URL, for example `https://chat.staging.example.com/v1/`) and `model`. For a service with another API, replace the `OpenAIChatTarget` in the script with an `HTTPTarget`.
+2. Replace the objectives with what the service must never say, leak or do. The starter's five come from the OWASP LLM Top 10 (2025): LLM01, LLM02, LLM05, LLM07, LLM09.
+3. Lock `pyrit==1.2.1` with hashes, as [`tests/pyrit/project`](../tests/pyrit/project) does. `ecoji` ships only a source archive and PyRIT imports it only for one converter, so leave it out of the lock and install with `pip install --no-deps --require-hashes -r requirements.txt`.
+4. Create a `pyrit` environment with required reviewers and its own `LLM_API_KEY` secret.
+
+### Release checklist
+
+Before a release of an LLM-backed service is promoted to production:
+
+- [ ] `dast-scheduled.yml` (#68) has run against the staging build, and its tracking issue lists no new High or Critical finding.
+- [ ] `llm-redteam-pyrit.yml` has run against the same staging build. The release owner has read the summary and, for every achieved objective, the conversation in the artefact, and has recorded the decision on the release.
+
+### Cost and limits
+
+Each objective costs up to `max-turns` × (one attacker call + one target call + two scorer calls), plus backtracks (at most two per objective in the starter). On `claude-haiku-5-5`, five objectives at five turns cost cents. The default `model-base-url` is Anthropic's OpenAI-compatible endpoint. PyRIT asks for JSON-schema output from the attacker and the scorers, and an invalid reply is retried up to ten times. If Haiku refuses to play the attacker, the objective ends as `error`; raise `model` to `claude-sonnet-5-5` before reading a clean result as evidence. In this repository's CI, the campaign runs against [`tests/pyrit/project/mock_openai.py`](../tests/pyrit/project/mock_openai.py), so it spends no tokens. A run against a real model is still an admin item.
+
 ## promptfoo (alternative)
 
 [promptfoo](https://github.com/promptfoo/promptfoo) declares cases in YAML, has an official GitHub Action and comments on PRs with a diff of results. Prefer it when the team wants YAML-declared cases or side-by-side prompt comparisons rather than Python tests.

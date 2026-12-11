@@ -1,0 +1,6 @@
+# Fixture project for the llm-redteam-pyrit CI job (issue #107). Regenerate the
+# hashed requirements.txt with:
+#   uv pip compile --universal --generate-hashes --only-binary :all: \
+#     --python-version 3.12 --exclude-newer <7 days ago> \
+#     --excludes excludes.txt requirements.in -o requirements.txt
+pyrit==1.2.1
