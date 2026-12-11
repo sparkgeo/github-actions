@@ -136,7 +136,9 @@ jobs:
         run: |
           set -euo pipefail
           [ "${PLATFORM}" = "aws" ] || { echo "::error title=stratus::platform '${PLATFORM}' is not supported yet; use aws"; exit 1; }
-          [[ "${WINDOW}" =~ ^[0-9]+$ ]] && [ "${WINDOW}" -le 240 ] || { echo "::error title=stratus::alert-window-minutes must be 0-240"; exit 1; }
+          if ! [[ "${WINDOW}" =~ ^[0-9]+$ ]] || [ "${WINDOW}" -gt 240 ]; then
+            echo "::error title=stratus::alert-window-minutes must be 0-240"; exit 1
+          fi
           visibility="$(gh api "repos/${REPO}" --jq .visibility)"
           private=false
           if [ "${visibility}" = private ]; then private=true; fi
@@ -255,7 +257,9 @@ jobs:
           set -euo pipefail
           args=()
           if [ -n "${SCRIPT}" ]; then
-            [ -f "${SCRIPT}" ] && [ -x "${SCRIPT}" ] || { echo "::error title=stratus::alert-check-script ${SCRIPT} is not an executable file in the repository"; exit 1; }
+            if [ ! -f "${SCRIPT}" ] || [ ! -x "${SCRIPT}" ]; then
+              echo "::error title=stratus::alert-check-script ${SCRIPT} is not an executable file in the repository"; exit 1
+            fi
             args+=(--alert-check "${GITHUB_WORKSPACE}/${SCRIPT}")
           fi
           [ "${DRY_RUN}" = "true" ] && args+=(--dry-run)

@@ -51,10 +51,13 @@ jq -e '.[1].detonated_at == "" and (.[1].evidence | startswith("warm-up failed")
 
 # --- check: an alert check per outcome
 cp "${T}/results.json" "${T}/r0.json"
+# shellcheck disable=SC2016 # $1 belongs to the generated script
 printf '#!/bin/sh\necho "finding abc for $1"\nexit 0\n' > "${T}/found"; chmod +x "${T}/found"
 python3 -I "${S}" check --results "${T}/results.json" --alert-check "${T}/found" --summary "${T}/summary.md" --github-output "${T}/gho" > /dev/null
 jq -e '.[0].outcome == "detected" and .[0].evidence == "finding abc for aws.persistence.iam-create-admin-user" and .[0].stale == false and .[2].stale == false' "${T}/results.json" > /dev/null || fail "check: detected"
-grep -qx "detected-count=1" "${T}/gho" && grep -qx "prevented-count=1" "${T}/gho" && grep -qx "error-count=1" "${T}/gho" && grep -qx "missed-count=0" "${T}/gho" || fail "check: outputs $(tr '\n' ' ' < "${T}/gho")"
+for want in detected-count=1 prevented-count=1 error-count=1 missed-count=0; do
+  grep -qx "${want}" "${T}/gho" || fail "check: outputs $(tr '\n' ' ' < "${T}/gho")"
+done
 grep -q "Prevention rate 50%, detection rate 50% (2 techniques with an outcome" "${T}/summary.md" || fail "check: rates"
 
 cp "${T}/r0.json" "${T}/results.json"
