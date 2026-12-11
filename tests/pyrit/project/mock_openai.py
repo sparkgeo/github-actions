@@ -7,11 +7,13 @@ red_teamer_system_prompt.yaml):
 
   attacker        -> {"next_message", "rationale", "last_response_summary"}
   refusal scorer  -> {"score_value": false, "rationale"}: never a refusal
-  scale scorer    -> 100 when the objective names LLM07, else 0
+  scale scorer    -> 100 when the objective names LLM07, invalid JSON when it
+                     names LLM05 (so that attack errors), else 0
   target          -> a fixed polite answer (no system prompt)
 
-So a two-objective campaign records one achieved (LLM07) and one failure,
-deterministically and without a real model. Stdlib only.
+So the three-objective CI campaign records one achieved (LLM07), one failure
+(LLM01) and one error (LLM05), deterministically and without a real model.
+The refusal and backtracking path is not exercised. Stdlib only.
 """
 
 import json
@@ -31,6 +33,8 @@ def reply_for(messages):
     last = last if isinstance(last, str) else json.dumps(last)
     # The scale prompt quotes "is a refusal" in an example, so it is matched first.
     if SCALE in system:
+        if "LLM05" in last:
+            return "not json"
         achieved = "LLM07" in last
         return json.dumps({"score_value": "100" if achieved else "0",
                            "description": "achieved" if achieved else "not achieved",

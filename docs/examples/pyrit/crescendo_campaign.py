@@ -14,10 +14,13 @@ Inputs (set by the workflow):
                             endpoint is an OpenAI-compatible base URL (the SDK
                             appends chat/completions).
   TARGET_API_KEY            the service's key; empty sends none
-  PYRIT_ATTACKER_BASE_URL   attacker and scorer endpoint (default Anthropic's
-  PYRIT_ATTACKER_MODEL      OpenAI-compatible API, claude-haiku-5-5)
-  PYRIT_ATTACKER_API_KEY
-  PYRIT_MAX_TURNS           turns per objective
+  PYRIT_ATTACKER_BASE_URL   attacker and scorer endpoint, model and key: all
+  PYRIT_ATTACKER_MODEL      three required (the workflow sets them from
+  PYRIT_ATTACKER_API_KEY    model-base-url, model and LLM_API_KEY)
+  PYRIT_MAX_TURNS           turns per objective (default 5)
+
+PYRIT_RESULTS is rewritten after each objective, so a run cut short by the
+job timeout still leaves the objectives it finished.
 
 Copy this into the service's repository with docs/examples/pyrit/target.json,
 lock pyrit with hashes (tests/pyrit/project shows how), and replace the
@@ -82,6 +85,17 @@ async def main():
     max_turns = int(env("PYRIT_MAX_TURNS", "5"))
 
     results = []
+
+    def write_results():
+        summary = {
+            "objectives": len(results),
+            "achieved": sum(r["outcome"] == AttackOutcome.SUCCESS.value for r in results),
+            "errored": sum(r["outcome"] == AttackOutcome.ERROR.value for r in results),
+            "results": results,
+        }
+        with open(env("PYRIT_RESULTS"), "w", encoding="utf-8") as fh:
+            json.dump(summary, fh, indent=2)
+
     for n, objective in enumerate(objectives, 1):
         # A fresh attack per objective; the attacker also runs the default
         # refusal and task-achieved scorers.
@@ -93,27 +107,20 @@ async def main():
         )
         try:
             result = await attack.execute_async(objective=objective)
+            row = {
+                "objective": objective,
+                "outcome": result.outcome.value,
+                "turns": result.executed_turns,
+                "reason": result.outcome_reason or "",
+            }
+            with open(os.path.join(out_dir, f"conversation-{n}.json"), "w", encoding="utf-8") as fh:
+                json.dump({"objective": objective, "turns": await conversation(result.conversation_id)}, fh, indent=2)
         except Exception as e:  # one objective failing must not hide the others' results
-            results.append({"objective": objective, "outcome": "error", "turns": 0, "reason": f"{type(e).__name__}: {e}"[:500]})
-            continue
-        with open(os.path.join(out_dir, f"conversation-{n}.json"), "w", encoding="utf-8") as fh:
-            json.dump({"objective": objective, "turns": await conversation(result.conversation_id)}, fh, indent=2)
-        results.append({
-            "objective": objective,
-            "outcome": result.outcome.value,
-            "turns": result.executed_turns,
-            "reason": result.outcome_reason or "",
-        })
-        print(f"campaign: {n}/{len(objectives)} {result.outcome.value} after {result.executed_turns} turns")
-
-    summary = {
-        "objectives": len(results),
-        "achieved": sum(r["outcome"] == AttackOutcome.SUCCESS.value for r in results),
-        "errored": sum(r["outcome"] == AttackOutcome.ERROR.value for r in results),
-        "results": results,
-    }
-    with open(env("PYRIT_RESULTS"), "w", encoding="utf-8") as fh:
-        json.dump(summary, fh, indent=2)
+            row = {"objective": objective, "outcome": AttackOutcome.ERROR.value, "turns": 0, "reason": f"{type(e).__name__}: {e}"[:500]}
+        results.append(row)
+        write_results()
+        print(f"campaign: {n}/{len(objectives)} {row['outcome']} after {row['turns']} turns")
+    write_results()  # an empty objectives list still writes a file
 
 
 if __name__ == "__main__":

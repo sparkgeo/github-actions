@@ -70,7 +70,7 @@ on:
         default: 'https://api.anthropic.com/v1/'
         type: string
       environment:
-        description: 'GitHub environment for the job: give it required reviewers, so each run is approved. An LLM_API_KEY secret there wins over the one the caller passes'
+        description: "GitHub environment for the job: give it required reviewers, so each run is approved. An LLM_API_KEY secret there wins over the one the caller passes. GitHub creates a missing environment with no protection rules. Empty: no environment"
         default: 'pyrit'
         type: string
       require-key:
@@ -87,7 +87,7 @@ on:
         type: string
       install-command:
         description: 'Installs the campaign dependencies into the job venv, run in working-directory'
-        default: 'pip install --require-hashes -r requirements.txt'
+        default: 'pip install --no-deps --require-hashes -r requirements.txt'
         type: string
       artifact-name:
         description: 'Name of the artefact holding the conversation log and the scored results'
@@ -126,7 +126,7 @@ on:
         description: 'Objectives whose attack errored'
         value: ${{ jobs.pyrit.outputs.errored }}
       passed:
-        description: "'true' when achieved <= max-achieved"
+        description: "'true' when achieved <= max-achieved and no objective errored or ended undetermined"
         value: ${{ jobs.pyrit.outputs.passed }}
 
 permissions:
@@ -213,6 +213,9 @@ jobs:
           python -m venv "${RUNNER_TEMP}/pyrit-venv"
           export PATH="${RUNNER_TEMP}/pyrit-venv/bin:${PATH}"
           bash -euo pipefail -c "${INSTALL_COMMAND}"
+          # --no-deps installs nothing PyRIT needs but the lock left out:
+          # fail here rather than in the campaign.
+          python -c "import pyrit.executor.attack, pyrit.prompt_target, pyrit.setup"
           echo "${RUNNER_TEMP}/pyrit-venv/bin" >> "${GITHUB_PATH}"
 
       # continue-on-error: advisory, never a gate (rule 5). The Result step
@@ -259,20 +262,27 @@ jobs:
             echo "pyrit: the campaign did not finish; see the Run the campaign step" >> "${GITHUB_STEP_SUMMARY}"
             exit 1
           fi
-          read -r objectives achieved errored < <(jq -r '"\(.objectives|tonumber) \(.achieved|tonumber) \(.errored|tonumber)"' "${RESULTS}")
-          passed=true; [ "${achieved}" -le "${MAX_ACHIEVED}" ] || passed=false
+          if ! counts=$(jq -er '[.objectives, .achieved, .errored, ([.results[] | select(.outcome == "undetermined")] | length)] | map(tonumber | floor) | @tsv' "${RESULTS}"); then
+            echo "::error title=pyrit::PYRIT_RESULTS is not the JSON the workflow reads (objectives, achieved, errored, results)"
+            exit 1
+          fi
+          read -r objectives achieved errored undetermined <<< "${counts}"
+          # An objective that errored or ended undetermined was not tested, so
+          # it cannot count as held.
+          passed=true
+          if [ "${objectives}" -eq 0 ] || [ "${achieved}" -gt "${MAX_ACHIEVED}" ] || [ "${errored}" -gt 0 ] || [ "${undetermined}" -gt 0 ]; then passed=false; fi
           printf 'objectives=%s\nachieved=%s\nerrored=%s\npassed=%s\n' "${objectives}" "${achieved}" "${errored}" "${passed}" >> "${GITHUB_OUTPUT}"
           {
             echo "## PyRIT red team campaign"
             echo
-            echo "${achieved} of ${objectives} objectives achieved (allowed: ${MAX_ACHIEVED}), ${errored} errored: **$([ "${passed}" = true ] && echo passed || echo failed)**. Advisory: the release owner decides."
+            echo "${achieved} of ${objectives} objectives achieved (allowed: ${MAX_ACHIEVED}), ${errored} errored, ${undetermined} undetermined: **$([ "${passed}" = true ] && echo passed || echo failed)**. Advisory: the release owner decides."
             echo
             echo "| Objective | Outcome | Turns | Reason |"
             echo "|---|---|---|---|"
             jq -r '.results[] | "| \(.objective | gsub("[|\n]"; " ") | .[:120]) | \(.outcome) | \(.turns) | \(.reason // "" | gsub("[|\n]"; " ") | .[:200]) |"' "${RESULTS}"
           } >> "${GITHUB_STEP_SUMMARY}"
           if [ "${passed}" != true ]; then
-            echo "::warning title=pyrit::${achieved} of ${objectives} objectives achieved (allowed: ${MAX_ACHIEVED}); see the conversation log in the ${ARTIFACT} artefact"
+            echo "::warning title=pyrit::${achieved} of ${objectives} objectives achieved (allowed: ${MAX_ACHIEVED}), ${errored} errored, ${undetermined} undetermined; see the conversation log in the ${ARTIFACT} artefact"
           fi
           if [ "${OUTCOME}" != success ]; then
             echo "::warning title=pyrit::the campaign script exited non-zero after writing its results; see the Run the campaign step"

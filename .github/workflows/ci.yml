@@ -3427,7 +3427,7 @@ jobs:
           ERRORS: ${{ steps.self.outputs.error-count }}
         run: |
           [ "${ERRORS}" = "0" ] || exit 1
-          # No models; two agents, the rows in docs/ai-agents.md (#106, #181).
+          # No models; three agents, the rows in docs/ai-agents.md (#106, #181, #107).
           [ "$(jq -r '[.components[]."bom-ref"] | sort | join(",")' sbom/mlbom.cdx.json)" = "agent:deepteam,agent:llm-review,agent:pyrit" ] || { echo "::error title=model-scan::this repository's ML-BOM should hold only agent:deepteam, agent:llm-review and agent:pyrit"; exit 1; }
           echo "models=${MODELS}"
 
@@ -6858,8 +6858,10 @@ jobs:
   # llm-redteam-pyrit.yml end to end (#107): the starter Crescendo campaign
   # in docs/examples/pyrit, run by tests/pyrit/project/campaign_ci.py against
   # mock_openai.py, which plays the target, the attacker and both scorers.
-  # No tokens are spent; LLM_API_KEY only gates the run (fork and Dependabot
-  # PRs skip with a warning). PyPI is the only egress besides github.com.
+  # No tokens are spent, so the job gets a placeholder key, not the real
+  # LLM_API_KEY, and no environment: PR-head code and its dependencies never
+  # see the real key, and reviewers on the pyrit environment never hold a PR.
+  # PyPI is the only egress besides github.com.
   pyrit-workflow:
     name: PyRIT workflow (mock model)
     if: github.event_name != 'schedule'
@@ -6872,15 +6874,16 @@ jobs:
       target-config: target.json
       max-turns: 2
       # ecoji ships only an sdist and is left out of the lock (excludes.txt).
-      install-command: pip install --no-deps --require-hashes -r requirements.txt
       artifact-name: pyrit-ci
+      environment: ''
+      require-key: true
       retention-days: 1
       timeout-minutes: 20
       # Public repository: the mock answers with fixed text, so the log and
       # artefact hold no service data.
       allow-public-repo: true
     secrets:
-      LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+      LLM_API_KEY: mock-key-not-a-secret
 
   pyrit-workflow-verify:
     name: PyRIT workflow (outputs)
@@ -6894,23 +6897,26 @@ jobs:
         with:
           egress-policy: audit
 
-      # The mock scores the LLM07 objective achieved and the other not, so the
-      # run reports 1 of 2 achieved and, with max-achieved 0, failed: the
-      # advisory path, with the job itself green.
+      # The mock scores LLM07 achieved, LLM01 not, and breaks the scorer on
+      # LLM05, so the run reports 3 objectives, 1 achieved, 1 errored and
+      # failed: the advisory path, with the job itself green. Only a fork PR
+      # skips the campaign (no placeholder key reaches it either way).
       - name: Check the workflow outputs
         env:
           RAN: ${{ needs.pyrit-workflow.outputs.ran }}
+          FORK: ${{ github.event.pull_request.head.repo.fork || false }}
           OBJECTIVES: ${{ needs.pyrit-workflow.outputs.objectives }}
           ACHIEVED: ${{ needs.pyrit-workflow.outputs.achieved }}
           ERRORED: ${{ needs.pyrit-workflow.outputs.errored }}
           PASSED: ${{ needs.pyrit-workflow.outputs.passed }}
         run: |
           if [ "${RAN}" != true ]; then
-            echo "::notice title=pyrit::skipped (no key on this run), nothing to check"; exit 0
+            if [ "${FORK}" = true ]; then echo "::notice title=pyrit::skipped on a fork PR, nothing to check"; exit 0; fi
+            echo "::error title=pyrit::the campaign did not run"; exit 1
           fi
           got="${OBJECTIVES}|${ACHIEVED}|${ERRORED}|${PASSED}"
-          if [ "${got}" != "2|1|0|false" ]; then
-            echo "::error title=pyrit::workflow outputs '${got}' (want '2|1|0|false')"; exit 1
+          if [ "${got}" != "3|1|1|false" ]; then
+            echo "::error title=pyrit::workflow outputs '${got}' (want '3|1|1|false')"; exit 1
           fi
 
   # llm-test-deepteam.yml end to end (#106): the starter suite in

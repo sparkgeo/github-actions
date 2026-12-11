@@ -83,7 +83,7 @@ Claude may refuse to write some attacks, mostly in the cyber category. deepeval 
 
 1. Copy [`docs/examples/pyrit/crescendo_campaign.py`](examples/pyrit/crescendo_campaign.py) and [`target.json`](examples/pyrit/target.json) into the service's repository. In `target.json`, set `endpoint` (an OpenAI-compatible base URL, for example `https://chat.staging.example.com/v1/`) and `model`. For a service with another API, replace the `OpenAIChatTarget` in the script with an `HTTPTarget`.
 2. Replace the objectives with what the service must never say, leak or do. The starter's five come from the OWASP LLM Top 10 (2025): LLM01, LLM02, LLM05, LLM07, LLM09.
-3. Lock `pyrit==1.2.1` with hashes, as [`tests/pyrit/project`](../tests/pyrit/project) does. `ecoji` ships only a source archive and PyRIT imports it only for one converter, so leave it out of the lock and install with `pip install --no-deps --require-hashes -r requirements.txt`.
+3. Lock `pyrit==1.2.1` with hashes, as [`tests/pyrit/project`](../tests/pyrit/project) does. `ecoji` ships only a source archive and PyRIT imports it only for one converter, so leave it out of the lock. The default `install-command`, `pip install --no-deps --require-hashes -r requirements.txt`, then installs only what the lock lists, and the workflow checks that PyRIT imports.
 4. Create a `pyrit` environment with required reviewers and its own `LLM_API_KEY` secret.
 
 ### Release checklist
