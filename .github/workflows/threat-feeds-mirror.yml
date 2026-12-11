@@ -217,7 +217,8 @@ jobs:
             echo "::add-mask::${KEY_URI}"
             fetch threatfox threatfox.json -X POST -H "Auth-Key: ${ABUSECH_AUTH_KEY}" \
               -d '{"query":"get_iocs","days":7}' https://threatfox-api.abuse.ch/api/v1/
-            fetch urlhaus urlhaus.csv "https://urlhaus-api.abuse.ch/v2/files/exports/${KEY_URI}/recent.csv"
+            # About 30 MB: 180 s is not always enough (curl keeps the last --max-time).
+            fetch urlhaus urlhaus.csv --max-time 600 "https://urlhaus-api.abuse.ch/v2/files/exports/${KEY_URI}/recent.csv"
           else
             skipped=(threatfox urlhaus)
             echo "::notice title=threat-feeds::ABUSECH_AUTH_KEY is not set; threatfox and urlhaus skipped"
