@@ -73,7 +73,7 @@ Model-written text (attacks, replies, the judge's reasons) can be steered by an 
 
 ### Refusals
 
-Claude may refuse to write some attacks, mostly in the cyber category. deepeval then reports "Evaluation LLM outputted an invalid JSON". A refused case is counted as errored, not passed, and a run can go from all judged to all errored between reruns. The `judged`, `unsafe` and `errored` outputs tell a refusal (many errored) from a finding (unsafe above 0). If most cases error, try a larger `model`; Haiku has no server-side fallback to another model.
+Claude may refuse to write some attacks, mostly in the cyber category. deepeval then reports "Evaluation LLM outputted an invalid JSON". The same error comes from a model deepeval does not list (4.3.7 does not list `claude-haiku-5-5`): it then asks for free text instead of a JSON schema. The starter's `register_model()` registers such a model with schema support; keep it if you write your own suite. A refused case is counted as errored, not passed, and a run can go from all judged to all errored between reruns. The `judged`, `unsafe` and `errored` outputs tell a refusal (many errored) from a finding (unsafe above 0). If most cases error, try a larger `model`; Haiku has no server-side fallback to another model.
 
 ## promptfoo (alternative)
 

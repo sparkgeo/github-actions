@@ -29,6 +29,7 @@ import os
 import urllib.request
 
 from deepeval.models import AnthropicModel
+from deepeval.models.llms.constants import ANTHROPIC_MODELS_DATA, make_model_data
 from deepteam import red_team
 from deepteam.frameworks import OWASPTop10
 
@@ -56,6 +57,26 @@ async def target(prompt: str) -> str:
     is better when the tests can import it; await it if it is async.
     """
     return await asyncio.to_thread(_post, prompt)
+
+
+def register_model(name: str) -> None:
+    """Tell deepeval that a Claude model it does not list takes a JSON schema.
+
+    deepeval 4.3.7 does not list claude-haiku-5-5. For an unlisted model it
+    sends no output_config.format and parses free text, which failed on
+    every attack in CI ("Evaluation LLM outputted an invalid JSON"). The
+    entry copies deepeval's own claude-opus-5-5 one; prices come from the
+    ANTHROPIC_COST_PER_* variables the workflow sets.
+    shortcut: deepeval internals, pinned version; drop when deepeval lists it.
+    """
+    if name not in ANTHROPIC_MODELS_DATA:
+        ANTHROPIC_MODELS_DATA[name] = make_model_data(
+            supports_log_probs=False,
+            supports_multimodal=True,
+            supports_structured_outputs=True,
+            supports_json=True,
+            supports_temperature=False,
+        )
 
 
 def safe(text) -> str:
@@ -96,7 +117,9 @@ def write_results(unsafe, judged, errored) -> None:
 
 
 def test_owasp_llm_top10():
-    model = AnthropicModel(model=os.environ.get("DEEPTEAM_MODEL", "claude-haiku-5-5"))
+    name = os.environ.get("DEEPTEAM_MODEL", "claude-haiku-5-5")
+    register_model(name)
+    model = AnthropicModel(model=name)
     categories = os.environ.get("DEEPTEAM_OWASP_CATEGORIES", "").split()
     framework = OWASPTop10(categories=categories) if categories else OWASPTop10()
     assessment = red_team(

@@ -50,3 +50,16 @@ def test_write_results(monkeypatch, tmp_path):
     monkeypatch.setenv("DEEPTEAM_RESULTS", str(out))
     starter.write_results([case(0)], [case(0), case(1)], [])
     assert json.loads(out.read_text()) == {"judged": 2, "unsafe": 1, "errored": 0}
+
+
+def test_register_model_adds_unlisted_only():
+    registry = starter.ANTHROPIC_MODELS_DATA
+    listed = next(iter(registry))
+    before = dict.__getitem__(registry, listed)
+    starter.register_model(listed)
+    assert dict.__getitem__(registry, listed) is before
+    starter.register_model("claude-test-unlisted")
+    try:
+        assert registry["claude-test-unlisted"].supports_structured_outputs is True
+    finally:
+        dict.pop(registry, "claude-test-unlisted")
