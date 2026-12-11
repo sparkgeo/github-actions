@@ -219,15 +219,21 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           BASE_DIR: ${{ runner.temp }}/cost-base
           STACKS: ${{ runner.temp }}/stacks.txt
+          REMOVED: ${{ runner.temp }}/stacks-removed.txt
         run: |
           set -euo pipefail
+          A=.sparkgeo-github-actions/.github/actions/infracost
+          [ -f "${A}/stacks.sh" ] || { echo "::error title=infracost::actions-ref has no infracost/stacks.sh; pin actions-ref to the same SHA as cost-diff-tofu.yml"; exit 1; }
           if [ "${USE_TERRAMATE}" = "true" ]; then
             # Changed stacks, plus the stacks the head ref deleted (#287).
-            bash .sparkgeo-github-actions/.github/actions/infracost/stacks.sh "${GITHUB_WORKSPACE}" "${BASE_DIR}" "${BASE_SHA}" "${STACKS}"
+            bash "${A}/stacks.sh" "${GITHUB_WORKSPACE}" "${BASE_DIR}" "${BASE_SHA}" "${STACKS}" "${REMOVED}"
           else
             echo "${DIRECTORY}" > "${STACKS}"
+            # The head ref deleted the root: price it as a removal.
+            if [ ! -d "${DIRECTORY}" ] && [ -d "${BASE_DIR}/${DIRECTORY}" ]; then echo "${DIRECTORY}" > "${REMOVED}"; else : > "${REMOVED}"; fi
           fi
           echo "stacks=${STACKS}" >> "${GITHUB_OUTPUT}"
+          echo "removed=${REMOVED}" >> "${GITHUB_OUTPUT}"
           if [ ! -s "${STACKS}" ]; then
             echo "any=false" >> "${GITHUB_OUTPUT}"
             echo "::notice title=infracost::no changed stacks; nothing to price"
@@ -236,21 +242,25 @@ jobs:
             echo "stacks:"; cat "${STACKS}"
           fi
 
-      # A stack the PR deletes is planned on the base ref only; removed.sh
-      # gives it an empty head plan, so the diff prices it as a decrease (#287).
+      # A stack the PR deletes is planned on the base ref only (its head
+      # directory may be gone or hold only nested stacks now); removed.sh gives
+      # it an empty head plan, so the diff prices it as a decrease (#287).
       - name: Plan base and head
         id: plan
         if: steps.stacks.outputs.any == 'true'
         env:
           STACKS: ${{ steps.stacks.outputs.stacks }}
+          REMOVED: ${{ steps.stacks.outputs.removed }}
           PLANS: ${{ runner.temp }}/plans
           BASE_DIR: ${{ runner.temp }}/cost-base
         run: |
           set -euo pipefail
-          plan=.sparkgeo-github-actions/.github/actions/infracost/plan.sh
-          bash "${plan}" "${BASE_DIR}" "${STACKS}" "${PLANS}/base"
-          bash "${plan}" "${GITHUB_WORKSPACE}" "${STACKS}" "${PLANS}/head"
-          bash .sparkgeo-github-actions/.github/actions/infracost/removed.sh "${GITHUB_WORKSPACE}" "${STACKS}" "${PLANS}/base" "${PLANS}/head"
+          A=.sparkgeo-github-actions/.github/actions/infracost
+          HEAD_STACKS="${RUNNER_TEMP}/stacks-head.txt"
+          comm -23 <(sort -u "${STACKS}") <(sort -u "${REMOVED}") > "${HEAD_STACKS}"
+          bash "${A}/plan.sh" "${BASE_DIR}" "${STACKS}" "${PLANS}/base"
+          bash "${A}/plan.sh" "${GITHUB_WORKSPACE}" "${HEAD_STACKS}" "${PLANS}/head"
+          bash "${A}/removed.sh" "${REMOVED}" "${PLANS}/base" "${PLANS}/head"
           # No base plan at all (every stack is new): diff the head plan alone.
           # No head plan at all (no listed stack exists on either ref): nothing to diff.
           echo "base-plans=$(find "${PLANS}/base" -name plan.json 2> /dev/null | wc -l)" >> "${GITHUB_OUTPUT}"
