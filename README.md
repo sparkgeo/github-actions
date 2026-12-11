@@ -82,6 +82,7 @@ Every reusable workflow takes a required `actions-ref` input: the commit its com
 | Container Sign | [`container-sign.yml`](.github/workflows/container-sign.yml) | `workflow_call` | Reusable cosign step — signs a pushed image digest keylessly (certificate identity: `container-sign.yml@<ref>`; the caller's repository and ref are certificate claims); signature stored in the registry. `runs-on` defaults to Blacksmith x64 (use `ubuntu-latest` without the Blacksmith app); `actions-ref` is required: pin it to the same SHA as the workflow (#282) |
 | Container Verify | [`container-verify.yml`](.github/workflows/container-verify.yml) | `workflow_call` | Reusable cosign pre-deploy gate — blocks unless the image digest carries a signature from the expected workflow identity, repository (`source-repository`, required) and ref (`source-ref`). Output `identity` (empty for bundle-format signatures). `runs-on` defaults to Blacksmith x64; `actions-ref` is required: pin it to the same SHA as the workflow (#282) |
 | Sigma Lint | [`sigma-lint.yml`](.github/workflows/sigma-lint.yml) | `workflow_call` | Reusable gate for detection as code: `sigma check` on the rules, one test case per rule (technique, source, expect), conversion to the SIEM backend (splunk, lucene/esql for Elastic, opensearch_lucene, kusto, secops, loki, ...) as `<rule id>.txt`, uploaded as `artifact-name` (default `sigma-<backend>`) on a push to the default branch. Outputs `rule-count`, `converted-count`, `missing-test-count`, `error-count` (#177) |
+| Stratus Red Team | [`stratus-red-team.yml`](.github/workflows/stratus-red-team.yml) | `workflow_call` | Cloud technique emulation against a sandbox account, for a weekly schedule and after the staging deploy: account guard, pinned checksum-verified Stratus binary, alert check per technique, `always()` clean-up, `validation-results.json` artefact, one `validation:miss` issue per missed technique. Outputs `detected-count`, `prevented-count`, `logged-count`, `missed-count`, `error-count` (#178) |
 | Falco Rules Lint | [`falco-rules-lint.yml`](.github/workflows/falco-rules-lint.yml) | `workflow_call` | Reusable PR gate for runtime-sensor rules — `falco --validate` on custom Falco rules, or kubeconform + no-enforcement check on Tetragon TracingPolicies |
 | Falco Deploy | [`falco-deploy.yml`](.github/workflows/falco-deploy.yml) | `workflow_call` | Reusable EKS deploy of the runtime sensor (Falco, or Tetragon) with the repo's custom rules; lints first; OIDC auth; one run per cluster at a time. Inputs: `cluster-name`, `aws-role-arn`, `aws-region` (required), `sensor`, `rules-dir`, `falco-chart-version`/`-sha256`, `tetragon-chart-version`/`-sha256`, `falco-image` (lint image; change it with the chart), `allow-enforcement` (default `false`), `extra-values`, `sidekick-webhook`, `runs-on`, `actions-ref` (required: the 40-character SHA you pinned the workflow to). The role needs `eks:DescribeCluster` and an EKS access entry that can install DaemonSets, namespaces and cluster-scoped resources (in practice `AmazonEKSClusterAdminPolicy`); scope its OIDC trust to the platform repo's main branch |
 | LLM Adversarial Tests (DeepTeam) | [`llm-test-deepteam.yml`](.github/workflows/llm-test-deepteam.yml) | `workflow_call` (from `pull_request`) | Reusable per-PR adversarial tests for an LLM-backed service: runs the caller's DeepTeam suite (default `tests/adversarial`) through the pytest composite, with the same JUnit reporting as `test-python.yml`; Claude writes and judges the attacks; advisory: unsafe replies never fail the job, do not make it a required check; bad inputs, a public repository and a suite that did not run do fail it (#106). Inputs: `working-directory`, `test-path`, `owasp-categories` (default `LLM_01 LLM_02 LLM_06 LLM_07`; empty: all ten), `attacks-per-type` (default 1), `model` (default `claude-haiku-5-5`), `model-cost-per-input-token`, `model-cost-per-output-token`, `environment` (default `deepteam`: its `LLM_API_KEY` secret wins), `allow-public-repo` (default `false`: deepteam prints the service's replies to the log), `require-key` (default `false`: skips with a warning without the key; fork PRs always skip), `runtime-version`, `install-command`, `extra-args`, `artifact-name`, `runs-on` (default Blacksmith x64; `ubuntu-latest` without the Blacksmith app), `timeout-minutes` (default 30), `actions-ref` (required). Secrets `LLM_API_KEY` (Anthropic), `MODEL_API_KEY` (optional, for the service). Outputs `ran`, `tests-total`, `tests-failed`, `judged`, `unsafe`, `errored`. Guide: [docs/llm-testing.md](docs/llm-testing.md) |
@@ -2613,6 +2614,47 @@ jobs:
       actions-ref: <SHA>   # same SHA as above
       backend: splunk
 ```
+
+### Stratus Red Team (cloud technique emulation)
+
+SecOps plan Step 40 (issue #178): [`stratus-red-team.yml`](.github/workflows/stratus-red-team.yml) detonates [Stratus Red Team](https://stratus-red-team.cloud/) techniques in a non-production AWS account and checks that an alert fired. Run it weekly and after the staging deploy. Follow the rules of engagement in [`docs/validation.md`](docs/validation.md) section 1 first: MDR notified, change ticket, results Confidential.
+
+```yaml
+on:
+  schedule:
+    - cron: '0 14 * * 2'
+  workflow_run:
+    workflows: [Deploy staging]
+    types: [completed]
+  workflow_dispatch:
+
+jobs:
+  stratus:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    permissions:
+      contents: read
+      id-token: write   # OIDC
+      issues: write     # validation:miss issues
+    uses: sparkgeo/github-actions/.github/workflows/stratus-red-team.yml@<SHA>
+    with:
+      role-arn: arn:aws:iam::123456789012:role/stratus-red-team
+      allowed-account-ids: '123456789012'
+      alert-check-script: validation/guardduty-alert-check.sh
+      actions-ref: <SHA>   # same SHA as above
+```
+
+- **Techniques.** One id per line in `techniques-file` (default `validation/techniques.txt`), plus every `source: stratus:<id>` in the detection test cases under `tests-dir` (default `detections/tests`, the `sigma-lint.yml` layout). Each id must be in `stratus list` for the pinned version. A test case links its rule to the result: the summary lists a rule as stale when the run did not record its `expect` outcome. Example: [`examples/stratus/techniques.txt`](examples/stratus/techniques.txt), five reversible AWS techniques, one per tactic.
+- **Events.** A real run is refused on `pull_request` and any event other than `schedule`, `workflow_dispatch`, `workflow_run`, `push` and `release`: the alert check and the test cases from a PR head would run with the sandbox role. A dry run works on any event.
+- **Account guard.** The job fails before any credential unless the account in `role-arn` is in `allowed-account-ids`, and again after OIDC unless `sts get-caller-identity` returns a listed account. List only the sandbox account.
+- **Outcomes** (docs/validation.md section 4). `prevented` when a guardrail refused the detonation (an explicit deny: SCP, permission boundary or deny statement; an implicit deny is the role lacking the permission, an `error`), `detected` when the alert check exits 0, `missed` when it exits 1, `logged` when no check is set, `error` when warm-up, detonation or the check failed. The summary gives the prevention and detection rates.
+- **Alert check.** An executable in the calling repository, called after `alert-window-minutes` (default 30) with the technique id and the detonation time; its last output line is the evidence. [`examples/stratus/guardduty-alert-check.sh`](examples/stratus/guardduty-alert-check.sh) looks for a mapped GuardDuty finding type and treats an unmapped technique as missed; copy it and add the SIEM query once the rules exist.
+- **Clean-up.** `stratus cleanup --all` runs in an `always()` step with fresh credentials, also on failure and cancellation, and is retried once. If it still fails, the job fails: run it by hand. A cancelled run keeps the results of what it detonated.
+- **Results.** `validation-results.json` (technique, tactic, ATT&CK id, rules and stale rules, platform, account, detonation time, outcome, evidence) is kept `retention-days` (default 14). The workflow refuses a public repository unless `allow-public-repo` is set; issues open only in a private one.
+- **Trust policy.** The role can create IAM users and roles in the sandbox account. Scope its OIDC trust policy to the calling repository and its default branch (`repo:<org>/<repo>:ref:refs/heads/main`, or an `environment:` subject), never to the whole organisation, and put no production account in reach of it.
+- **The role.** Warm-up builds each technique's prerequisites with Terraform (downloaded by Stratus from releases.hashicorp.com), so the role needs create and delete rights for those resources in the sandbox account, plus what the alert check reads (`guardduty:List*`, `guardduty:GetFindings` for the example).
+- **Version.** Stratus `2.38.2`, Linux x64 or arm64, verified against the SHA-256 in [`install.sh`](.github/actions/stratus/install.sh). A bump changes the version and both hashes there.
+- **Other inputs.** `aws-region` (default `us-west-2`), `role-duration-seconds` (default 3600, for each of the three logins), `open-issues-on-miss` (default true), `allow-public-repo` (default false), `runs-on`, `timeout-minutes` (default 120; at least `alert-window-minutes` + 30).
+- **Dry run.** `dry-run: true` checks the inputs, the role-ARN guard and the technique list against `stratus list`, with no credentials and no detonation. The `stratus-red-team-workflow` CI job runs it on every PR.
 
 ### DR Check (CDK, cdk-nag)
 

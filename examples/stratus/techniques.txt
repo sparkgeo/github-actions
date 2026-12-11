@@ -1,0 +1,11 @@
+# Stratus Red Team techniques for stratus-red-team.yml (issue #178): one id
+# per line, `#` starts a comment. Ids: https://stratus-red-team.cloud/attack-techniques/list/
+# Every one here is reversible (`stratus cleanup` removes it) and leaves no
+# data or credential changed outside resources Stratus created. Techniques
+# named by a detection rule's test case (`source: stratus:<id>`) are added
+# from tests-dir, so list here only those with no rule yet.
+aws.credential-access.ec2-steal-instance-credentials   # credential access
+aws.persistence.iam-create-admin-user                  # persistence
+aws.defense-evasion.cloudtrail-stop                    # defence evasion
+aws.discovery.ec2-download-user-data                   # discovery
+aws.exfiltration.ec2-share-ebs-snapshot                # exfiltration
