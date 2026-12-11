@@ -175,6 +175,7 @@ jobs:
                 # exactly these bytes, is left out instead of failing the feed (#332).
                 if why="$("${CSAFV}" known-bad "${out}.raw" "${path}")"; then
                   echo "::warning title=threat-feeds advisories::left out ${path}: listed in csaf-known-bad.txt (${why}; ${gpgerr})"
+                  want=$((want - 1))  # not expected, so not held against the half check
                 else
                   echo "::warning title=threat-feeds advisories::signature check failed for ${path}: ${gpgerr}"; misses=$((misses + 1)); badsig=$((badsig + 1))
                 fi

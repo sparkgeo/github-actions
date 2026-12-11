@@ -300,15 +300,23 @@ if "${CSAFV}" verify "${TMP}/gpg" "${DOC}" "${TMP}/other.asc"; then fail "csaf: 
 
 echo "== csaf-verify.sh known-bad: matches only the listed path with the listed bytes (#332)"
 KB="${TMP}/known-bad.txt"
-printf '# comment\n%s  OT/2026/icsma-26-344-01.json  CISA error (test)\n' "$(sha256sum < "${DOC}" | cut -d' ' -f1)" > "${KB}"
+printf '# comment\n%s  OT/2026/icsma-26-344-01.json  CISA error\t(test)  #538\r\n' "$(sha256sum < "${DOC}" | cut -d' ' -f1)" > "${KB}"
 why="$(CSAF_KNOWN_BAD="${KB}" "${CSAFV}" known-bad "${DOC}" OT/2026/icsma-26-344-01.json)" || fail "csaf: listed file not matched"
-[ "${why}" = "CISA error (test)" ] || fail "csaf: known-bad reason was '${why}'"
-if CSAF_KNOWN_BAD="${KB}" "${CSAFV}" known-bad "${TMP}/tampered.json" OT/2026/icsma-26-344-01.json > /dev/null; then fail "csaf: other bytes matched a known-bad entry"; fi
-if CSAF_KNOWN_BAD="${KB}" "${CSAFV}" known-bad "${DOC}" OT/2026/icsa-26-344-02.json > /dev/null; then fail "csaf: other path matched a known-bad entry"; fi
-if CSAF_KNOWN_BAD="${TMP}/no-such-file" "${CSAFV}" known-bad "${DOC}" OT/2026/icsma-26-344-01.json > /dev/null; then fail "csaf: a missing list matched"; fi
-# The shipped list parses: every entry is a 64-hex sum, a CSAF path and a reason.
-grep -v '^#' "${HERE}/../../.github/actions/threat-feeds/csaf-known-bad.txt" | grep -v '^$' \
-  | grep -vE '^[0-9a-f]{64}  (IT|OT|VA)/[0-9]{4}/[a-z0-9-]+\.json  .+$' && fail "csaf-known-bad.txt has a malformed line"
+[ "${why}" = $'CISA error\t(test)  #538' ] || fail "csaf: known-bad reason was '${why}'"
+# A non-match exits exactly 1: a usage error or an awk failure (2) must not pass.
+kb_miss() {  # <list> <document> <path> <label>
+  local rc=0
+  CSAF_KNOWN_BAD="$1" "${CSAFV}" known-bad "$2" "$3" > /dev/null 2>&1 || rc=$?
+  [ "${rc}" -eq 1 ] || fail "csaf: known-bad on $4 exited ${rc}, not 1"
+}
+kb_miss "${KB}" "${TMP}/tampered.json" OT/2026/icsma-26-344-01.json "other bytes"
+kb_miss "${KB}" "${DOC}" OT/2026/icsa-26-344-02.json "another path"
+kb_miss "${TMP}/no-such-file" "${DOC}" OT/2026/icsma-26-344-01.json "a missing list"
+# The shipped list exists and every entry is a 64-hex sum, a CSAF path and a reason.
+LIST="${HERE}/../../.github/actions/threat-feeds/csaf-known-bad.txt"
+[ -f "${LIST}" ] || fail "csaf-known-bad.txt is missing"
+bad="$(grep -vE '^(#.*|[0-9a-f]{64}  (IT|OT|VA)/[0-9]{4}/[a-z0-9-]+\.json  .+)?$' "${LIST}" || true)"
+[ -z "${bad}" ] || fail "csaf-known-bad.txt has a malformed line: ${bad}"
 
 echo "== csaf-verify.sh: missing signature fails"
 if "${CSAFV}" verify "${TMP}/gpg" "${DOC}" "${TMP}/absent.asc"; then fail "csaf: missing signature passed"; fi
