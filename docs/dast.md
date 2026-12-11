@@ -10,11 +10,12 @@ The DAST workflows are listed in the [README](../README.md#dast-baseline-zap). T
 
 - The target is one staging URL. The production guard (`.github/actions/dast-report/guard.py`, the same as for the scheduled scan) refuses a host that misses `staging-pattern` or matches `production-pattern`, before anything is installed. It checks the name only: a staging name that resolves to production is not caught.
 - Strix keeps the agent in scope with its prompt alone, and the prompt calls the target list "the starting scope, not a ceiling". The workflow adds a scope instruction (this origin only; no denial of service, load or brute-force tests; no changes to data the test account did not create), but an instruction is not a boundary.
-- The boundary is the sandbox's network. The composite puts the sandbox on its own Docker network and drops everything it sends except to the target's addresses and the runner's DNS resolvers (`.github/actions/strix/egress.sh`, security-agent rule 8). Three limits:
-  - the addresses are resolved once, at the start, so a target behind a CDN whose addresses change during the run loses them;
+- The boundary is the sandbox's network. The composite puts the sandbox on its own Docker network and, in iptables on the runner, drops everything it sends except to the target's addresses and the runner's DNS resolvers (`.github/actions/strix/egress.sh`). For a remote target it also drops new connections from the sandbox to the runner itself. The rules match the network's bridge interface, so a forged source address does not get past them (the sandbox has `NET_ADMIN` and `NET_RAW`). The last step removes the rules and the network. Limits:
+  - the addresses are resolved once, at the start, so a target behind a CDN whose addresses change during the run loses them, and other sites on the same CDN addresses stay reachable;
   - DNS through the runner's resolver stays open, and a resolver answers for any name, so DNS can still carry data out;
-  - a `localhost` target is reached on the runner itself, which the rule does not filter.
-- Strix's own process, with the model key, runs on the runner and reaches the model endpoint, PyPI and ghcr.io. It does not run in the sandbox.
+  - a `localhost` target is reached on the runner itself, which then stays reachable.
+- Strix's own process, with the model key, runs on the runner and reaches the model endpoint, PyPI and ghcr.io. It does not run in the sandbox, and its egress is not limited.
+- **Security-agent rule 8** names `harden-runner` with `egress-policy: block` or an egress proxy. This workflow meets its intent for the agent's tools with the iptables allowlist above, below the tool and around the sandbox, not with either of those: `harden-runner` sends telemetry to a third party, which the DAST workflows avoid in private repositories, and no egress proxy exists yet. Use a runner whose own egress goes through a proxy for stronger isolation.
 - Identity and network paths (Active Directory, VPN, cloud IAM) are out of scope: #174.
 
 ### State changes
@@ -49,6 +50,7 @@ Strix requires a proof of concept with every finding, but does not run it. The c
 ### Model, key and cost
 
 - One key for this agent, on the `strix` environment (rule 2). Register the agent in the calling repository's `docs/ai-agents.md` before it gets the key.
+- Create the `strix` environment yourself, with required reviewers if each run should wait for approval. GitHub creates a missing environment on the first run with no protection rules, so until an admin sets it up, runs are not held and the key is the caller's.
 - `llm-api-base` sends the model calls to the Step 26 gateway once it exists. The gateway must speak the provider's own API (for Claude, the Messages API): Strix routes Claude through LiteLLM, which sends every call to that base URL.
 - Reasoning effort is `medium` (Strix's default, `high`, turns on extended thinking). `max-budget-usd` caps the model spend of a run: 2 USD by default, 10 USD for the weekly deep run in `dast-scheduled.yml`.
 - Telemetry (PostHog, Scarf) and the update check are off.

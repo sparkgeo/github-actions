@@ -45,6 +45,28 @@ check "summary: model text is in code spans, with no backtick or pipe of its own
   "$(grep -c 'Reflected XSS in  q    search <img' "${WORK}/out/summary.md")/$(grep -c '`Reflected XSS' "${WORK}/out/summary.md")" "1/1"
 first="$(jq -r '.[0].key' "${WORK}/out/findings.json")"
 
+# Escaped and encoded copies of a secret, and the key, are redacted too.
+cp -R "${HERE}/fixtures/run" "${WORK}/esc"
+python3 -I - "${WORK}/esc" <<'PY'
+import json, sys, urllib.parse
+d = sys.argv[1]
+secret = 'p"w/d+x&y'
+v = json.load(open(f"{d}/vulnerabilities.json"))
+v[2]["evidence"] = f"login with {secret} then {urllib.parse.quote(secret, safe='')} and {urllib.parse.quote_plus(secret)}; key mock-key-not-a-secret"
+json.dump(v, open(f"{d}/vulnerabilities.json", "w"))
+open(f"{d}/vulnerabilities/vuln-0003.md", "a").write("\npassword p&quot;w/d+x&amp;y\n")
+PY
+rm -rf "${WORK}/out"
+STRIX_REDACT=$'p"w/d+x&y\nmock-key-not-a-secret' python3 -I "${DIR}/report.py" --run-dir "${WORK}/esc" --out-dir "${WORK}/out" --target "${T}" --fail-on-severity critical > /dev/null
+check "JSON-escaped, URL-encoded and HTML-escaped secrets and the key are redacted" \
+  "$(grep -rlE 'p\\"w/d|p%22w|p&quot;w|mock-key-not-a-secret' "${WORK}/out" | wc -l | tr -d ' ')/$(grep -o '\[redacted\]' "${WORK}/out/vulnerabilities.json" | wc -l | tr -d ' ')" "0/4"
+# The model words the title afresh each run; the key does not follow it.
+python3 -I -c 'import json,sys; v=json.load(open(sys.argv[1])); v[0]["title"]="Union-based SQLi on /api/items"; json.dump(v, open(sys.argv[2], "w"))' \
+  "${HERE}/fixtures/run/vulnerabilities.json" "${WORK}/retitled.json"
+mkdir -p "${WORK}/retitled" && cp "${WORK}/retitled.json" "${WORK}/retitled/vulnerabilities.json"
+report "${WORK}/retitled" critical
+check "a reworded title keeps the key" "$(jq -r '.[0].key' "${WORK}/out/findings.json")" "${first}"
+
 report "${HERE}/fixtures/run" high
 check "fail-on high still counts only the confirmed critical" "$(sed -n 's/^blocking=//p' "${WORK}/res")" "1"
 report "${HERE}/fixtures/run" none
@@ -91,6 +113,8 @@ issue "${WORK}/info.json"
 check "only unconfirmed findings: ai-informational, no SLA label" \
   "$(grep '^create' "${FAKE_GH_LOG}")" "create DAST Strix: localhost:8095 [dast-strix,ai-informational]"
 issue "${WORK}/findings.json"
+check "a confirmed finding moves the labels from ai-informational to its SLA" "$(grep '^edit' "${FAKE_GH_LOG}")" \
+  "edit 1 +[dast-strix,security-finding,sla:critical] -[ai-informational]"
 check "a new finding on the open issue comments with its key" "$(grep -c "^comment 1 New Strix findings.*${first}" "${FAKE_GH_LOG}")" "1"
 echo '[]' > "${FAKE_GH_STATE}"
 echo '[]' > "${WORK}/none.json"

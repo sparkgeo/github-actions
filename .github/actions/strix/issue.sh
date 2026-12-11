@@ -23,7 +23,7 @@ print((u.hostname or "") + (f":{port}" if port else ""))' "${TARGET}")"
 TITLE="DAST Strix: ${HOST}"
 COUNT="$(jq length "${FINDINGS}")"
 
-existing="$(TITLE="${TITLE}" gh issue list -R "${REPO}" --state open --label dast-strix --limit 100 --json number,title,body \
+existing="$(TITLE="${TITLE}" gh issue list -R "${REPO}" --state open --label dast-strix --limit 100 --json number,title,body,labels \
   --jq '[.[] | select(.title == env.TITLE)][0] // empty')"
 if [ -z "${existing}" ] && [ "${COUNT}" = "0" ]; then
   echo "No Strix findings and no open tracking issue for ${HOST}."
@@ -77,7 +77,10 @@ fi
 number="$(jq -r '.number' <<< "${existing}")"
 old="$(jq -r '.body' <<< "${existing}" | sed -n 's/.*<!-- strix-keys: \(.*\) -->.*/\1/p' | tr ',' '\n')"
 new="$(jq -r '.[].key' "${FINDINGS}" | sort -u | grep -vxF -f <(printf '%s\n' "${old}") || true)"
-gh issue edit "${number}" -R "${REPO}" --body "${BODY}" --add-label "${LABELS}" > /dev/null
+# The finding labels this script manages that no longer apply come off, so the SLA label follows the worst open finding.
+stale="$(jq -r --arg keep "${LABELS}" '[.labels[]?.name] - ($keep | split(","))
+  | map(select(. == "security-finding" or . == "ai-informational" or startswith("sla:"))) | join(",")' <<< "${existing}")"
+gh issue edit "${number}" -R "${REPO}" --body "${BODY}" --add-label "${LABELS}" ${stale:+--remove-label "${stale}"} > /dev/null
 if [ -n "${new}" ]; then
   gh issue comment "${number}" -R "${REPO}" --body "New Strix findings in ${RUN_URL}:
 $(printf '%s\n' "${new}" | sed 's/^/- /')"

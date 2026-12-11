@@ -275,6 +275,27 @@ jobs:
       - name: Report and issue fixtures
         run: tests/strix/run.sh
 
+      # The egress allowlist for a remote target (the workflow job below
+      # covers a localhost one): the sandbox network reaches the target's
+      # addresses and DNS, and neither another host nor the runner itself.
+      - name: Egress allowlist for a remote target
+        env:
+          IMAGE: docker.io/library/nginx@sha256:b997b0db9c2bc0a2fb803ced5fb9ff3a757e54903a28ada3e50412cc3ab7822f  # 1.25.0, for its bash
+        run: |
+          set -euo pipefail
+          docker pull --quiet "${IMAGE}"
+          bash .github/actions/strix/egress.sh strix-ci-remote https://example.com/
+          python3 -m http.server 8096 --bind 0.0.0.0 > /dev/null 2>&1 &
+          gw="$(docker network inspect strix-ci-remote --format '{{(index .IPAM.Config 0).Gateway}}')"
+          try() { docker run --rm --network strix-ci-remote --entrypoint bash "${IMAGE}" -c "timeout 5 bash -c 'exec 3<>/dev/tcp/$1/$2'"; }
+          fail=0
+          try example.com 443 || { echo "::error title=strix::the sandbox network cannot reach the target"; fail=1; }
+          if try 1.1.1.1 80; then echo "::error title=strix::the sandbox network reaches 1.1.1.1"; fail=1; fi
+          if try "${gw}" 8096; then echo "::error title=strix::the sandbox network reaches the runner"; fail=1; fi
+          bash .github/actions/strix/egress.sh --remove strix-ci-remote
+          if grep -q "$(printf strix-ci-remote | sha256sum | cut -c1-10)" <<< "$(sudo iptables -S)"; then echo "::error title=strix::--remove left rules behind"; fail=1; fi
+          exit "${fail}"
+
   # dast-strix.yml end to end (#188) with tests/strix/fake_strix.py standing
   # in for the strix CLI: the guard, the composite (the lock install is
   # replaced), the sandbox network's egress allowlist (the fake checks it

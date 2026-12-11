@@ -5,7 +5,8 @@ Usage: report.py --run-dir DIR --out-dir DIR --target URL --fail-on-severity LEV
 Copies only the report files out of the run directory: never run.json,
 strix.log or .state/, which hold the instruction (with the test account),
 the full model history and the settings. Values in the STRIX_REDACT
-environment variable (one per line) are replaced in every copied file.
+environment variable (one per line) are replaced in every copied file, as
+written and in their JSON-escaped, URL-encoded and HTML-escaped forms.
 Then reads vulnerabilities.json and writes, in --out-dir:
 
   findings.json  one entry per finding: key, severity, confirmed, title, ...
@@ -28,6 +29,7 @@ run directory or vulnerabilities.json cannot be read.
 
 import argparse
 import hashlib
+import html
 import json
 import os
 import shutil
@@ -66,11 +68,17 @@ def copy_reports(run_dir, out_dir, secrets):
             shutil.copy2(src, out_dir / name)
     if not secrets:
         return
+    forms = set()
+    for secret in secrets:
+        forms |= {secret, json.dumps(secret)[1:-1], json.dumps(secret, ensure_ascii=False)[1:-1],
+                  urllib.parse.quote(secret, safe=""), urllib.parse.quote_plus(secret), html.escape(secret)}
+    # Longest first, so a form that contains another is replaced whole.
+    forms = sorted(forms, key=len, reverse=True)
     for path in out_dir.rglob("*"):
         if path.is_file() and not path.is_symlink():
             data = path.read_text(encoding="utf-8", errors="replace")
-            for secret in secrets:
-                data = data.replace(secret, "[redacted]")
+            for form in forms:
+                data = data.replace(form, "[redacted]")
             path.write_text(data, encoding="utf-8")
 
 
@@ -83,8 +91,13 @@ def confirmed(v):
 def finding(v):
     severity = str(v.get("severity") or "").lower()
     method, endpoint, title = text(v.get("method"), 10), text(v.get("endpoint"), 500), text(v.get("title"))
-    key = hashlib.sha256(f"{title.lower()}|{method.upper()}|{endpoint}".encode()).hexdigest()[:16]
     locations = v.get("code_locations") or []
+    file = text(locations[0].get("file"), 300) if locations and isinstance(locations[0], dict) else ""
+    cwe = text(v.get("cwe"), 20)
+    # The key is what makes a finding "the same" across runs. The model words the title afresh each run, so it
+    # is used only when the finding has neither an endpoint nor a file.
+    basis = f"{cwe.upper()}|{method.upper()}|{endpoint}|{file}" if endpoint or file else title.lower()
+    key = hashlib.sha256(basis.encode()).hexdigest()[:16]
     return {
         "key": f"strix:{key}",
         "id": text(v.get("id"), 20),
@@ -93,10 +106,10 @@ def finding(v):
         "confidence": text(v.get("confidence"), 10),
         "title": title,
         "cvss": v.get("cvss") if isinstance(v.get("cvss"), (int, float)) else None,
-        "cwe": text(v.get("cwe"), 20),
+        "cwe": cwe,
         "method": method,
         "endpoint": endpoint,
-        "file": text(locations[0].get("file"), 300) if locations and isinstance(locations[0], dict) else "",
+        "file": file,
         "line": locations[0].get("start_line") if locations and isinstance(locations[0], dict) else None,
     }
 

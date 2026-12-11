@@ -158,14 +158,19 @@ on:
         description: 'Strix run status (completed, stopped, ...)'
         value: ${{ jobs.strix.outputs.status }}
 
-# No workflow permissions block: each job inherits the caller job's grant.
-# The caller grants contents: read, plus issues: write (open-issues) and
-# security-events: write (sarif-upload) for the report job.
+# No workflow permissions block. The guard and strix jobs ask for
+# contents: read only. The report job declares none and inherits the caller
+# job's grant: asking for issues: write or security-events: write there would
+# fail every caller that turned open-issues or sarif-upload off and did not
+# grant it. The caller grants contents: read, plus issues: write
+# (open-issues) and security-events: write (sarif-upload).
 jobs:
   guard:
     name: Production guard
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 5
+    permissions:
+      contents: read
     outputs:
       run: ${{ steps.event.outputs.run }}
       private: ${{ steps.event.outputs.private }}

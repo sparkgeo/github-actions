@@ -100,7 +100,7 @@ runs:
         set -euo pipefail
         err() { echo "::error title=strix::$1"; exit 1; }
         [[ "${MODE}" =~ ^(quick|standard|deep)$ ]] || err "scan-mode must be quick, standard or deep"
-        [[ "${MODEL}" =~ ^[a-z0-9_-]+/[A-Za-z0-9._:-]+$ ]] || err "model must be provider/model, e.g. anthropic/claude-haiku-5-5"
+        [[ "${MODEL}" =~ ^[a-z0-9_-]+/[A-Za-z0-9._:/-]+$ ]] || err "model must be provider/model, e.g. anthropic/claude-haiku-5-5"
         [ -z "${BASE}" ] || [[ "${BASE}" =~ ^https://[^[:space:]]+$ ]] || err "llm-api-base must be empty or an https URL"
         [[ "${BUDGET}" =~ ^[0-9]+(\.[0-9]+)?$ ]] || err "max-budget-usd must be a number"
         [[ "${MINUTES}" =~ ^[1-9][0-9]*$ ]] || err "run-minutes must be a whole number of minutes"
@@ -128,7 +128,7 @@ runs:
         if [ -n "${INSTALL_COMMAND}" ]; then
           bash -euo pipefail -c "${INSTALL_COMMAND}"
         else
-          pip install --quiet --no-deps --require-hashes -r "${GITHUB_ACTION_PATH}/requirements.txt"
+          pip install --quiet --no-deps --only-binary=:all: --require-hashes -r "${GITHUB_ACTION_PATH}/requirements.txt"
         fi
         [ -x "${STRIX_VENV}/bin/strix" ] || { echo "::error title=strix::the install left no strix in ${STRIX_VENV}/bin"; exit 1; }
 
@@ -181,17 +181,27 @@ runs:
           fi
         } > "${RUNNER_TEMP}/strix-instruction.txt"
         args=(-n -t "${TARGET}" -m "${MODE}" --max-budget "${BUDGET}" --config "${RUNNER_TEMP}/strix-config.json" --instruction-file "${RUNNER_TEMP}/strix-instruction.txt")
-        if [ -n "${SRC}" ]; then args+=(-t "$(realpath "${GITHUB_WORKSPACE}/${SRC}")"); fi
+        if [ -n "${SRC}" ]; then
+          # Strix mounts a source target into the sandbox writable. Give it a copy
+          # outside the workspace, without the composite checkout: the agent must
+          # not be able to change report.py, which runs next with the key and
+          # password in its environment.
+          copy="${RUNNER_TEMP}/strix-src"
+          mkdir -p "${copy}"
+          tar -C "$(realpath "${GITHUB_WORKSPACE}/${SRC}")" --exclude=./.sparkgeo-github-actions -cf - . | tar -C "${copy}" -xf -
+          args+=(-t "${copy}")
+        fi
         cd "${work}"
         status=0
         timeout --signal=TERM --kill-after=60 "${MINUTES}m" "${RUNNER_TEMP}/strix-venv/bin/strix" "${args[@]}" > "${RUNNER_TEMP}/strix-console.log" 2>&1 || status=$?
         # The log is masked like any step output; it is never uploaded.
         tail -n 200 "${RUNNER_TEMP}/strix-console.log"
-        run_dir="$(find "${work}/strix_runs" -mindepth 1 -maxdepth 1 -type d 2> /dev/null | head -n 1)"
-        # 0: no findings at the threshold; 2: findings, or a usage error; 124: run-minutes reached.
+        run_dir="$(find "${work}/strix_runs" -mindepth 1 -maxdepth 1 -type d 2> /dev/null | head -n 1 || true)"
+        # 0: no findings at the threshold; 2: findings, or a usage error;
+        # 124: run-minutes reached; 137: killed 60 s after that.
         case "${status}" in
           0|2) ;;
-          124) echo "::warning title=strix::stopped after run-minutes (${MINUTES}); the findings filed so far are kept" ;;
+          124|137) echo "::warning title=strix::stopped after run-minutes (${MINUTES}); the findings filed so far are kept" ;;
           *) echo "::error title=strix::Strix exited ${status} (Docker, model preflight or setup failure); see the log above"; exit 1 ;;
         esac
         if [ -z "${run_dir}" ]; then
@@ -222,3 +232,9 @@ runs:
         if [ "${status}" != completed ]; then
           echo "::warning title=strix::the run ended with status ${status}, not completed: the findings may be incomplete"
         fi
+
+    # A hosted runner is discarded after the job; a reused or self-hosted one keeps iptables rules and networks.
+    - name: Remove the sandbox network and its rules
+      if: always()
+      shell: bash
+      run: bash "${GITHUB_ACTION_PATH}/egress.sh" --remove "strix-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
