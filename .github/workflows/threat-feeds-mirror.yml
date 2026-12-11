@@ -171,7 +171,14 @@ jobs:
                 || ! curl -sSfL --max-time 20 --retry 1 -o "${out}.raw.asc" "${url}.asc"; then
                 echo "::warning title=threat-feeds advisories::could not fetch ${path} or its signature"; misses=$((misses + 1))
               elif ! gpgerr="$("${CSAFV}" verify "${GPGH}" "${out}.raw" "${out}.raw.asc" 2>&1)"; then
-                echo "::warning title=threat-feeds advisories::signature check failed for ${path}: ${gpgerr}"; misses=$((misses + 1)); badsig=$((badsig + 1))
+                # A file a person has shown to be a CISA publishing error, with
+                # exactly these bytes, is left out instead of failing the feed (#332).
+                if why="$("${CSAFV}" known-bad "${out}.raw" "${path}")"; then
+                  echo "::warning title=threat-feeds advisories::left out ${path}: listed in csaf-known-bad.txt (${why}; ${gpgerr})"
+                  want=$((want - 1))  # not expected, so not held against the half check
+                else
+                  echo "::warning title=threat-feeds advisories::signature check failed for ${path}: ${gpgerr}"; misses=$((misses + 1)); badsig=$((badsig + 1))
+                fi
               elif jq --arg changed "${changed}" '{changed: $changed, csaf: .}' "${out}.raw" > "${out}"; then
                 got=$((got + 1)); misses=0
                 # The signature covers the bytes, not the path. CISA misnames some
