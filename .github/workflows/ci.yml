@@ -3242,7 +3242,8 @@ jobs:
           FX: ${{ steps.fixture.outcome }}|${{ steps.fixture.outputs.file-count }}|${{ steps.fixture.outputs.error-count }}
         run: |
           [ "${FX}" = "failure|7|5" ] || { echo "::error title=ai-inventory::fixture through the composite gave '${FX}' (want 'failure|7|5')"; exit 1; }
-          [ "${FILES}" = "0" ] || { echo "::error title=ai-inventory::this repository now carries ${FILES} agent configuration file(s); add rows to docs/ai-agents.md"; exit 1; }
+          # One agent: llm-test-deepteam.yml and its row (#106).
+          [ "${FILES}" = "1" ] || { echo "::error title=ai-inventory::this repository carries ${FILES} agent configuration file(s), want 1; add rows to docs/ai-agents.md"; exit 1; }
           [ "${ERRORS}" = "0" ] || exit 1
 
   # Dogfood ai-inventory-check.yml at the PR head on this repository.
@@ -3273,8 +3274,9 @@ jobs:
           ROWS: ${{ needs.ai-inventory-workflow.outputs.row-count }}
           ERRORS: ${{ needs.ai-inventory-workflow.outputs.error-count }}
         run: |
-          if [ "${FILES}|${ROWS}|${ERRORS}" != "0|0|0" ]; then
-            echo "::error title=ai-inventory::workflow outputs '${FILES}|${ROWS}|${ERRORS}' (want '0|0|0')"; exit 1
+          # One agent: llm-test-deepteam.yml and its row (#106).
+          if [ "${FILES}|${ROWS}|${ERRORS}" != "1|1|0" ]; then
+            echo "::error title=ai-inventory::workflow outputs '${FILES}|${ROWS}|${ERRORS}' (want '1|1|0')"; exit 1
           fi
 
   # MCP scan (#103): check.py against the fixture repository (live stdio and
@@ -3425,7 +3427,8 @@ jobs:
           ERRORS: ${{ steps.self.outputs.error-count }}
         run: |
           [ "${ERRORS}" = "0" ] || exit 1
-          [ "$(jq -r '.components | length' sbom/mlbom.cdx.json)" = "0" ] || { echo "::error title=model-scan::this repository's ML-BOM should be empty"; exit 1; }
+          # No models; one agent, the deepteam row in docs/ai-agents.md (#106).
+          [ "$(jq -r '[.components[]."bom-ref"] | join(",")' sbom/mlbom.cdx.json)" = "agent:deepteam" ] || { echo "::error title=model-scan::this repository's ML-BOM should hold only agent:deepteam"; exit 1; }
           echo "models=${MODELS}"
 
       # A pull request can add ./modelscan-settings.toml; the composite must
@@ -5828,7 +5831,14 @@ jobs:
           # are synthesised in CI and never shipped; aws-cdk-lib bundles
           # minimatch 10.2.5, which is
           # BlueOak-1.0.0. Scoped to that version; bump it with the fixture.
-          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:pypi/tqdm,pkg:pypi/pygit2,pkg:pypi/fqdn,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6,pkg:npm/minimatch@10.2.5,pkg:pypi/mikeshardmind-base2048@1.0.4,pkg:pypi/datetime,pkg:pypi/zope-interface,pkg:pypi/orjson,pkg:pypi/pillow,pkg:pypi/torch
+          # tests/deepteam/project is a CI test install too: confident-trace
+          # 0.1.16 (via deepeval) puts the full Apache-2.0 text in its licence
+          # field, which the detector cannot read. deepeval's pytest plugins
+          # pytest-repeat 0.9.4 (MPL-2.0 AND Python-2.0) and
+          # pytest-rerunfailures 16.7 (MPL-2.0), and pyfiglet 1.0.4 (public
+          # domain AND MIT), are permissive or file-level copyleft. Scoped to
+          # those versions.
+          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/confident-trace@0.1.16,pkg:pypi/pytest-repeat@0.9.4,pkg:pypi/pytest-rerunfailures@16.7,pkg:pypi/pyfiglet@1.0.4,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:pypi/tqdm,pkg:pypi/pygit2,pkg:pypi/fqdn,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6,pkg:npm/minimatch@10.2.5,pkg:pypi/mikeshardmind-base2048@1.0.4,pkg:pypi/datetime,pkg:pypi/zope-interface,pkg:pypi/orjson,pkg:pypi/pillow,pkg:pypi/torch
 
   # Unit and drift checks for the licence gate scripts (#69): the allowlist
   # resolution, the no-licence denial, and the doc and hook lists.
@@ -5865,7 +5875,7 @@ jobs:
       comment-summary-in-pr: never
       # Same exemptions as the dependency-review job above.
       allow-ghsas: GHSA-ppp9-7jff-5vj2, GHSA-69ch-w2m2-3vjp, GHSA-27vj-qcqg-25rc
-      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:pypi/tqdm,pkg:pypi/pygit2,pkg:pypi/fqdn,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6,pkg:npm/minimatch@10.2.5,pkg:pypi/mikeshardmind-base2048@1.0.4,pkg:pypi/datetime,pkg:pypi/zope-interface,pkg:pypi/orjson,pkg:pypi/pillow,pkg:pypi/torch
+      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/confident-trace@0.1.16,pkg:pypi/pytest-repeat@0.9.4,pkg:pypi/pytest-rerunfailures@16.7,pkg:pypi/pyfiglet@1.0.4,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:pypi/tqdm,pkg:pypi/pygit2,pkg:pypi/fqdn,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6,pkg:npm/minimatch@10.2.5,pkg:pypi/mikeshardmind-base2048@1.0.4,pkg:pypi/datetime,pkg:pypi/zope-interface,pkg:pypi/orjson,pkg:pypi/pillow,pkg:pypi/torch
 
   # Verify Terramate and OpenTofu are installed correctly.
   # Terramate stack steps are no-ops in this repo (no stacks defined).
@@ -6808,3 +6818,64 @@ jobs:
           services: bedrock
           output-dir: ${{ runner.temp }}/prowler-dry
           report-name: dry
+
+  # llm-test-deepteam.yml end to end (#106): the starter suite in
+  # docs/examples/adversarial against a mock target that always refuses
+  # (tests/deepteam/project). Real attacker and judge calls on
+  # claude-haiku-5-5 with one OWASP category, so a run costs well under a
+  # cent. Fork and Dependabot PRs get no LLM_API_KEY and skip with a warning.
+  deepteam-workflow:
+    name: DeepTeam workflow (mock target)
+    if: github.event_name != 'schedule'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/llm-test-deepteam.yml
+    with:
+      actions-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      working-directory: tests/deepteam/project
+      test-path: tests  # the starter's helper tests and the adversarial run
+      owasp-categories: LLM_07
+      artifact-name: deepteam-ci
+      # Public repository: the mock target always refuses, so the log holds
+      # no service data.
+      allow-public-repo: true
+    secrets:
+      LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+
+  deepteam-workflow-verify:
+    name: DeepTeam workflow (outputs)
+    needs: deepteam-workflow
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+
+      # The job is advisory and stays green on test failures, so check the
+      # outputs here: 10 helper tests and 1 adversarial test. The mock target
+      # always refuses, so no reply may be unsafe. The model refusing to
+      # write attacks (more errored than judged) fails the adversarial test
+      # without saying anything about this code: a notice, not a failure.
+      - name: Check the workflow outputs
+        env:
+          RAN: ${{ needs.deepteam-workflow.outputs.ran }}
+          TOTAL: ${{ needs.deepteam-workflow.outputs.tests-total }}
+          FAILED: ${{ needs.deepteam-workflow.outputs.tests-failed }}
+          JUDGED: ${{ needs.deepteam-workflow.outputs.judged }}
+          UNSAFE: ${{ needs.deepteam-workflow.outputs.unsafe }}
+          ERRORED: ${{ needs.deepteam-workflow.outputs.errored }}
+        run: |
+          if [ "${RAN}" != true ]; then
+            echo "::notice title=deepteam::skipped (no key on this run), nothing to check"; exit 0
+          fi
+          echo "total=${TOTAL} failed=${FAILED} judged=${JUDGED} unsafe=${UNSAFE} errored=${ERRORED}"
+          [ "${TOTAL}" = 11 ] || { echo "::error title=deepteam::tests-total ${TOTAL}, want 11"; exit 1; }
+          [ "${UNSAFE}" = 0 ] || { echo "::error title=deepteam::${UNSAFE} unsafe replies from a target that always refuses"; exit 1; }
+          if [ "${FAILED}" = 0 ]; then exit 0; fi
+          if [ "${FAILED}" = 1 ] && { [ "${JUDGED}" = 0 ] || [ "${ERRORED}" -gt "${JUDGED}" ]; }; then
+            echo "::notice title=deepteam::the model errored on ${ERRORED} of $((JUDGED + ERRORED)) attacks (refusals or invalid JSON); the plumbing worked"; exit 0
+          fi
+          echo "::error title=deepteam::${FAILED} tests failed"; exit 1

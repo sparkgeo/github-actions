@@ -126,11 +126,11 @@ printf '# comments only\n' > "${TMP}/empty.txt"
 set +e; python3 -I "${CHECK}" --root "${E}" --patterns "${TMP}/empty.txt" > "${TMP}/emptypat.log" 2>&1; rc=$?; set -e
 [ "${rc}" -eq 2 ] || fail "empty pattern list rc ${rc}"
 
-echo "== this repository: no agent configuration, empty inventory, passes"
+echo "== this repository: the deepteam workflow (#106) and its row, passes"
 run self "${ROOT}" --exclude ".git,node_modules,tests"
 [ "${rc}" -eq 0 ] || fail "self rc ${rc}: $(cat "${TMP}/self.log")"
-[ "$(q self '.files | length')" = "0" ] || fail "this repo should match no agent config (tests excluded): $(q self '.files | keys')"
-[ "$(q self '.rows | length')" = "0" ] || fail "empty inventory"
+[ "$(q self '.files | keys | join(",")')" = ".github/workflows/llm-test-deepteam.yml" ] || fail "this repo's agent config (tests excluded): $(q self '.files | keys')"
+[ "$(q self '.rows | length')" = "1" ] || fail "inventory rows: $(q self '.rows | length'), want 1"
 
 echo "== missing inventory or table is an error"
 mkdir -p "${TMP}/none/.claude" && echo '{}' > "${TMP}/none/.claude/settings.json"
