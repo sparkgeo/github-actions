@@ -60,10 +60,15 @@ def rank(severity):
 
 
 def copy_reports(run_dir, out_dir, secrets):
+    # Symlinks are never followed: one could point at a file on the runner and copy it into the artefact.
     for name in KEEP:
         src = run_dir / name
+        if src.is_symlink():
+            continue
         if src.is_dir():
-            shutil.copytree(src, out_dir / name, dirs_exist_ok=True)
+            shutil.copytree(src, out_dir / name, symlinks=True, dirs_exist_ok=True)
+            for link in [p for p in (out_dir / name).rglob("*") if p.is_symlink()]:
+                link.unlink()
         elif src.is_file():
             shutil.copy2(src, out_dir / name)
     if not secrets:

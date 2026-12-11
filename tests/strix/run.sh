@@ -60,6 +60,13 @@ rm -rf "${WORK}/out"
 STRIX_REDACT=$'p"w/d+x&y\nmock-key-not-a-secret' python3 -I "${DIR}/report.py" --run-dir "${WORK}/esc" --out-dir "${WORK}/out" --target "${T}" --fail-on-severity critical > /dev/null
 check "JSON-escaped, URL-encoded and HTML-escaped secrets and the key are redacted" \
   "$(grep -rlE 'p\\"w/d|p%22w|p&quot;w|mock-key-not-a-secret' "${WORK}/out" | wc -l | tr -d ' ')/$(grep -o '\[redacted\]' "${WORK}/out/vulnerabilities.json" | wc -l | tr -d ' ')" "0/4"
+# Symlinks in the run directory are not followed into the artefact.
+printf 'runner secret\n' > "${WORK}/outside.txt"
+ln -s "${WORK}/outside.txt" "${WORK}/esc/vulnerabilities/vuln-0009.md"
+ln -s "${WORK}/outside.txt" "${WORK}/esc/vulnerabilities.csv.tmp" && rm "${WORK}/esc/vulnerabilities.csv" && mv "${WORK}/esc/vulnerabilities.csv.tmp" "${WORK}/esc/vulnerabilities.csv"
+rm -rf "${WORK}/out"
+python3 -I "${DIR}/report.py" --run-dir "${WORK}/esc" --out-dir "${WORK}/out" --target "${T}" --fail-on-severity critical > /dev/null
+check "symlinked files are left out" "$(grep -rl 'runner secret' "${WORK}/out" | wc -l | tr -d ' ')/$([ -e "${WORK}/out/vulnerabilities.csv" ] && echo kept || echo dropped)" "0/dropped"
 # The model words the title afresh each run; the key does not follow it.
 python3 -I -c 'import json,sys; v=json.load(open(sys.argv[1])); v[0]["title"]="Union-based SQLi on /api/items"; json.dump(v, open(sys.argv[2], "w"))' \
   "${HERE}/fixtures/run/vulnerabilities.json" "${WORK}/retitled.json"
