@@ -17,6 +17,9 @@ inputs:
   register:
     description: "Asset register (assets[].repo, assets[].tags.exposure and .owner), JSON; optional. Records without a repo are ignored."
     default: ""
+  sboms-dir:
+    description: "Directory of each repository's latest-release SBOMs, laid out <owner>/<repo>/*.json (CycloneDX or SPDX JSON); optional. New KEV entries are also matched against their components (docs/examples/kev-trigger.yml downloads them)."
+    default: ""
   window-days:
     description: "How far back a KEV dateAdded or advisory publication time may be to count as new."
     default: "7"
@@ -39,6 +42,7 @@ runs:
         FEEDS_DIR: ${{ inputs.feeds-dir }}
         PRODUCTS: ${{ inputs.products }}
         REGISTER: ${{ inputs.register }}
+        SBOMS_DIR: ${{ inputs.sboms-dir }}
         WINDOW: ${{ inputs.window-days }}
         OUTPUT: ${{ inputs.output }}
       run: |
@@ -47,5 +51,6 @@ runs:
         mkdir -p "$(dirname "${OUTPUT}")"
         args=(--feeds-dir "${FEEDS_DIR}" --products "${PRODUCTS}" --window-days "${WINDOW}" --output "${OUTPUT}")
         [ -n "${REGISTER}" ] && args+=(--register "${REGISTER}")
+        [ -n "${SBOMS_DIR}" ] && args+=(--sboms-dir "${SBOMS_DIR}")
         python3 -I "${GITHUB_ACTION_PATH}/match.py" "${args[@]}"
         { echo "path=${OUTPUT}"; echo "count=$(jq '.matches | length' "${OUTPUT}")"; } >> "${GITHUB_OUTPUT}"

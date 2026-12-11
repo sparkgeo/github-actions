@@ -11,13 +11,26 @@
 #   2. Create the labels with the script in docs/findings-labels.md. This
 #      workflow does not create or change labels.
 #   3. Replace <SHA> with a sparkgeo/github-actions commit.
+#   4. Optional, SBOM matching (#324): create a GitHub App with Repository
+#      permissions > Contents: Read and nothing else, install it on the repos
+#      to cover, then set the repo variable KEV_TRIGGER_APP_ID and the secret
+#      KEV_TRIGGER_APP_PRIVATE_KEY. Without the variable the step is skipped.
+#      Each covered repo's latest release must carry SBOM assets
+#      (*.cyclonedx.json or *.spdx.json, as sbom-generate.yml attaches them).
+#      Put the key in an environment that only the default branch can use
+#      (Settings > Environments > Deployment branches) and add
+#      `environment: <name>` to the job. The token step already runs only on
+#      the default branch; the environment also keeps the key from a branch
+#      that edits this workflow.
 #
 # Daily, after the mirror (05:17 UTC): one issue per (signal, product) match,
 # titled "[validation] <CVE>: <product>", with the 72-hour deadline, the SLA
 # label and, for a public product with total technical impact or CISA's
 # forensicTriage flag, `forensic-triage`. An issue with the same title, open
 # or closed, is never opened again; it only gains `forensic-triage` if a later
-# snapshot meets that rule.
+# snapshot meets that rule. A KEV entry whose package or product appears only
+# in a repo's SBOM opens an issue marked as SBOM-only, for the owner to confirm
+# and add to the product list.
 
 name: KEV Trigger
 
@@ -46,10 +59,18 @@ jobs:
       contents: read
       issues: write
     steps:
-      - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+      # GitHub only: the API, the snapshot and SBOM release assets (served from the two githubusercontent hosts).
+      # The Actions cache hosts are not listed: the threat-feeds cache then misses (a warning, not
+      # a failure) and the snapshot is downloaded fresh, which a daily run can afford.
+      - name: Harden the runner (block egress)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
-          egress-policy: audit
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            github.com:443
+            objects.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
 
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
@@ -62,12 +83,58 @@ jobs:
           feeds: kev,advisories,vulnrichment
           max-age-days: '1'  # warn when the mirror has not published today
 
+      - name: Mint a read-only App token
+        id: app
+        # Default branch only: a dispatch from another branch does not mint the token.
+        if: vars.KEV_TRIGGER_APP_ID != '' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1  # v3.2.0
+        with:
+          app-id: ${{ vars.KEV_TRIGGER_APP_ID }}
+          private-key: ${{ secrets.KEV_TRIGGER_APP_PRIVATE_KEY }}
+          # Every repo the App is installed on; the token is limited to the permission below.
+          owner: ${{ github.repository_owner }}  # zizmor: ignore[github-app]
+          permission-contents: read
+
+      # One directory per repo; a repo with no release or no SBOM asset is skipped.
+      - name: Download latest-release SBOMs
+        id: sboms
+        if: steps.app.outputs.token != ''
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          set -euo pipefail
+          dir="${RUNNER_TEMP}/sboms"
+          mkdir -p "${dir}"
+          repos="$(gh api --paginate /installation/repositories --jq '.repositories[] | select(.archived | not) | .full_name')"
+          got=0 none=0 failed=0
+          for repo in ${repos}; do
+            mkdir -p "${dir}/${repo}"
+            if err="$(gh release download -R "${repo}" -D "${dir}/${repo}" -p '*.cyclonedx.json' -p '*.spdx.json' 2>&1)"; then
+              got=$((got + 1))
+              continue
+            fi
+            rm -rf "${dir:?}/${repo}"
+            case "${err}" in
+              *"release not found"* | *"no assets match"* | *"no assets to download"*) none=$((none + 1)) ;;
+              # Token, rate limit or egress block: this repo goes unmatched, so say so.
+              *) failed=$((failed + 1)); echo "::warning title=kev-trigger::${repo}: SBOM download failed: ${err//$'\n'/ }" ;;
+            esac
+          done
+          echo "SBOMs from ${got} repositories; ${none} have no release or no SBOM asset; ${failed} failed." >> "${GITHUB_STEP_SUMMARY}"
+          echo "dir=${dir}" >> "${GITHUB_OUTPUT}"
+          # Every download failing means the token or egress is broken, not that no repo has SBOMs.
+          if [ "${failed}" -gt 0 ] && [ "${got}" -eq 0 ]; then
+            echo "::error title=kev-trigger::every SBOM download failed"
+            exit 1
+          fi
+
       - id: match
         uses: sparkgeo/github-actions/.github/actions/kev-trigger@<SHA>
         with:
           feeds-dir: ${{ steps.feeds.outputs.feeds-dir }}
           products: .github/kev-trigger/products.json
           window-days: ${{ inputs.window-days || '7' }}
+          sboms-dir: ${{ steps.sboms.outputs.dir }}
           # register: path to an asset register JSON (assets[].repo, tags.exposure, tags.owner), once one is published
 
       # Only the default branch opens issues; a dispatch from another branch stops after the match counts.
@@ -96,7 +163,7 @@ jobs:
               echo "match ${i}: already tracked by #${existing}"
               # Vulnrichment can raise technical impact to total days after the issue opened: escalate once.
               if [ "$(jq -r ".matches[${i}].forensic_triage" "${MATCHES}")" = "true" ] \
-                && ! gh issue view "${existing}" -R "${REPO}" --json labels --jq '.labels[].name' | grep -qx forensic-triage; then
+                && ! grep -qx forensic-triage <<< "$(gh issue view "${existing}" -R "${REPO}" --json labels --jq '.labels[].name')"; then
                 if ! { gh issue edit "${existing}" -R "${REPO}" --add-label forensic-triage > /dev/null \
                   && gh issue comment "${existing}" -R "${REPO}" --body "Now meets the forensic-triage rule (snapshot ${SNAPSHOT}): follow the BOD 26-04 sequence before patching. ${RUN_URL}" > /dev/null; }; then
                   echo "::error title=kev-trigger::#${existing}: forensic-triage escalation failed"; errors=$((errors + 1))

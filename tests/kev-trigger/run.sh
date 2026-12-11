@@ -90,14 +90,14 @@ a='.matches[] | select(.kind == "advisory") | .issue'
 [ "$(q "${a}.labels | join(\",\")")" = "validation:high,security-finding,sla:high" ] || fail "advisory labels"
 for want in "**Tier**: High (validate within 72 hours)" "**Validation deadline**: 2026-10-10T00:00:00Z" "### Forensic triage (BOD 26-04)" \
             "SSVC (Vulnrichment): exploitation" "owners: team-api, team-edge" "### Techniques to run" "### Outcome per technique" "### Closure"; do
-  q "${k}.body" | grep -qF -- "${want}" || fail "kev body lacks: ${want}"
+  grep -qF -- "${want}" <<< "$(q "${k}.body")" || fail "kev body lacks: ${want}"
 done
-! q "${a}.body" | grep -qF "Forensic triage" || fail "advisory body has a forensic section"
-q "${a}.body" | grep -qF -- "- CVEs named: CVE-2026-55555" || fail "advisory body lists its CVEs"
+! grep -qF "Forensic triage" <<< "$(q "${a}.body")" || fail "advisory body has a forensic section"
+grep -qF -- "- CVEs named: CVE-2026-55555" <<< "$(q "${a}.body")" || fail "advisory body lists its CVEs"
 # Template drift: every section of the issue form appears as a heading or bold field in the body.
 for label in "Signal source" "Tier" "Validation deadline" "Signal" "Techniques to run" "Outcome per technique" "Closure"; do
   grep -qF "label: ${label}" "${ROOT}/docs/templates/validation-trigger.yml" || fail "form no longer has ${label}"
-  q "${k}.body" | grep -qE "^(### ${label}|\*\*${label}\*\*:)" || fail "body lacks the form section ${label}"
+  grep -qE "^(### ${label}|\*\*${label}\*\*:)" <<< "$(q "${k}.body")" || fail "body lacks the form section ${label}"
 done
 
 echo "== forensic triage from SSVC total technical impact alone"
@@ -123,5 +123,90 @@ echo '{"products": [{"name": "Partial", "match": ["netscal", "citrix netscaler a
 python3 -I "${MATCH}" --feeds-dir "${TMP}/feeds" --products "${TMP}/partial.json" \
   --window-days 7 --now "${NOW}" --output "${TMP}/matches.json" > /dev/null
 [ "$(q '.matches | length')" = "0" ] || fail "partial-word alias matched: $(q '[.matches[].id] | join(",")')"
+
+echo "== SBOM components (#324): name, package and CPE hits; near-miss; SBOM-only matches"
+mkdir -p "${TMP}/sbomfeeds"
+jq '.entries += [
+  {"value": "CVE-2026-90001", "type": "cve", "confidence": 100, "first_seen": "2026-10-05T00:00:00Z",
+   "meta": {"vendor": "PostgreSQL", "product": "PostgreSQL", "name": "PostgreSQL SQL injection"}},
+  {"value": "CVE-2026-90002", "type": "cve", "confidence": 100, "first_seen": "2026-10-05T00:00:00Z",
+   "meta": {"vendor": "Apache", "product": "Log4j2", "name": "Apache Log4j2 JNDI injection"}},
+  {"value": "CVE-2026-90003", "type": "cve", "confidence": 100, "first_seen": "2026-10-05T00:00:00Z",
+   "meta": {"vendor": "OSGeo", "product": "Web Map Server", "name": "OSGeo Web Map Server code injection"}},
+  {"value": "CVE-2026-90004", "type": "cve", "confidence": 100, "first_seen": "2026-10-05T00:00:00Z",
+   "meta": {"vendor": "Acme", "product": "Widget", "name": "Acme Widget overflow"}},
+  {"value": "CVE-2026-90005", "type": "cve", "confidence": 100, "first_seen": "2026-10-05T00:00:00Z",
+   "meta": {"vendor": "Postgres Tools", "product": "Multiple Products", "name": "postgresql multiple products"}}]' \
+  "${TMP}/feeds/kev.json" > "${TMP}/sbomfeeds/kev.json"
+jq '.entries += [
+  {"value": "CVE-2026-90002", "type": "cve", "confidence": 100, "meta": {"packages": ["org.apache.logging.log4j:log4j-core"], "cpes": []}},
+  {"value": "CVE-2026-90003", "type": "cve", "confidence": 100, "meta": {"packages": [], "cpes": ["geoserver:geoserver"]}}]' \
+  "${TMP}/feeds/vulnrichment.json" > "${TMP}/sbomfeeds/vulnrichment.json"
+cp -R "${FIX}/sboms" "${TMP}/sboms" && mkdir -p "${TMP}/sboms/sparkgeo/tiles" && echo 'not json' > "${TMP}/sboms/sparkgeo/tiles/tiles.cyclonedx.json"
+python3 -I "${MATCH}" --feeds-dir "${TMP}/sbomfeeds" --products "${FIX}/products.json" --register "${FIX}/assets.json" \
+  --sboms-dir "${TMP}/sboms" --window-days 7 --now "${NOW}" --output "${TMP}/matches.json" > "${TMP}/stdout"
+s() { q ".matches[] | select(.id == \"$1\") | $2"; }
+[ "$(q '[.matches[] | select(.kind == "kev") | .id] | sort | join(",")')" = "CVE-2026-88779,CVE-2026-90001,CVE-2026-90002,CVE-2026-90003" ] \
+  || fail "kev matches with SBOMs: $(q '[.matches[] | select(.kind == "kev") | .id] | sort | join(",")')"
+[ "$(s CVE-2026-90001 '[.sbom_hits[] | "\(.repo) \(.component) \(.via)"] | join(",")')" = "sparkgeo/geo-api postgresql name" ] \
+  || fail "KEV product as a whole word; postgresql-jdbc is a near-miss: $(s CVE-2026-90001 '.sbom_hits')"
+[ "$(s CVE-2026-90002 '[.sbom_hits[] | "\(.component) \(.via)"] | join(",")')" = "log4j-core package" ] || fail "Vulnrichment packageName = Maven group:artifact"
+[ "$(s CVE-2026-90003 '[.sbom_hits[] | "\(.component) \(.via)"] | join(",")')" = "gs-main cpe" ] || fail "CPE vendor:product of a nested component"
+[ "$(s CVE-2026-90001 '"\(.sbom_only) \(.product) \(.repos | join(",")) \(.exposure) \(.owners | join(","))"')" = "true PostgreSQL sparkgeo/geo-api public team-api" ] \
+  || fail "an SBOM-only match takes exposure and owners from the register: $(s CVE-2026-90001 '[.sbom_only, .product, .repos, .exposure, .owners]')"
+[ "$(s CVE-2026-88779 '"\(.sbom_only) \(.repos | join(",")) \([.sbom_hits[].repo] | join(","))"')" = "false sparkgeo/geo-api,sparkgeo/prescient-infra sparkgeo/prescient-infra" ] \
+  || fail "a product-list match gains the SBOM repositories: $(s CVE-2026-88779 '[.repos, .sbom_hits]')"
+[ "$(q '[.unmatched_kev[] | split(" ")[0]] | sort | join(",")')" = "CVE-2026-102489,CVE-2026-102490,CVE-2026-90004,CVE-2026-90005" ] \
+  || fail "no hit and a generic product stay unmatched: $(q '.unmatched_kev')"
+grep -qF "Found only in the SBOMs" <<< "$(s CVE-2026-90001 .issue.body)" || fail "SBOM-only issue body says so"
+grep -qF -- "- sparkgeo/geo-api: \`postgresql\` \`16.4\` (by name)" <<< "$(s CVE-2026-90001 .issue.body)" || fail "SBOM hit line in the body"
+! grep -qF "Found only in the SBOMs" <<< "$(s CVE-2026-88779 .issue.body)" || fail "a product-list match is not SBOM-only"
+grep -qF "::warning title=kev-trigger::1 SBOM file(s) could not be read" "${TMP}/stdout" || fail "a broken SBOM is a warning with a count"
+! grep -qF "sparkgeo/" "${TMP}/stdout" || fail "the log names a repository"
+grep -qF "3 from SBOMs only, 2 repositories' SBOMs read" "${TMP}/stdout" || fail "summary counts: $(cat "${TMP}/stdout")"
+
+echo "== SBOM exposure: never lowers a product's exposure; unknown for an SBOM-only hit outside the register"
+# Without a register: the NetScaler product says internal, an SBOM-only PostgreSQL hit is unknown.
+python3 -I "${MATCH}" --feeds-dir "${TMP}/sbomfeeds" --products "${FIX}/products.json" \
+  --sboms-dir "${FIX}/sboms" --window-days 7 --now "${NOW}" --output "${TMP}/matches.json" > /dev/null
+[ "$(s CVE-2026-90001 .exposure)" = "unknown" ] || fail "SBOM-only with no register: $(s CVE-2026-90001 .exposure)"
+# A register that makes prescient-infra (an SBOM-only repo of NetScaler) internal must not lower a public product entry.
+jq '.products[0].exposure = "public"' "${FIX}/products.json" > "${TMP}/pub.json"
+jq '.assets = [{"repo": "sparkgeo/prescient-infra", "tags": {"owner": "team-old", "exposure": "internal"}}]' "${FIX}/assets.json" > "${TMP}/reg.json"
+python3 -I "${MATCH}" --feeds-dir "${TMP}/sbomfeeds" --products "${TMP}/pub.json" --register "${TMP}/reg.json" \
+  --sboms-dir "${FIX}/sboms" --window-days 7 --now "${NOW}" --output "${TMP}/matches.json" > /dev/null
+[ "$(s CVE-2026-88779 '"\(.exposure) \(.forensic_triage) \(.owners | join(","))"')" = "public true team-edge,team-old" ] \
+  || fail "SBOM repo lowered exposure: $(s CVE-2026-88779 '[.exposure, .forensic_triage, .owners]')"
+# A public register record on an SBOM repo raises an internal product to public.
+jq '.assets[0].tags.exposure = "public"' "${TMP}/reg.json" > "${TMP}/regpub.json"
+python3 -I "${MATCH}" --feeds-dir "${TMP}/sbomfeeds" --products "${FIX}/products.json" --register "${TMP}/regpub.json" \
+  --sboms-dir "${FIX}/sboms" --window-days 7 --now "${NOW}" --output "${TMP}/matches.json" > /dev/null
+[ "$(s CVE-2026-88779 .exposure)" = "public" ] || fail "a public SBOM repo raises exposure"
+
+echo "== SBOM parsing: CPE 2.2 URIs, CycloneDX and SPDX copies merged, a bad shape skipped, the hit cap"
+mkdir -p "${TMP}/sb2/acme/app" "${TMP}/sb2/acme/odd"
+cat > "${TMP}/sb2/acme/app/app.cyclonedx.json" <<'JSON'
+{"bomFormat": "CycloneDX", "components": [{"name": "gs-main", "version": "2.24.0"}]}
+JSON
+cat > "${TMP}/sb2/acme/app/app.spdx.json" <<'JSON'
+{"spdxVersion": "SPDX-2.3", "packages": [{"name": "gs-main", "versionInfo": "2.24.0",
+ "externalRefs": [{"referenceType": "cpe22Type", "referenceLocator": "cpe:/a:geoserver:geoserver:2.24.0"}]}]}
+JSON
+echo '{"bomFormat": "CycloneDX", "components": 5}' > "${TMP}/sb2/acme/odd/odd.cyclonedx.json"
+for i in $(seq 1 60); do echo "{\"name\": \"postgresql\", \"version\": \"${i}\"}"; done \
+  | jq -s '{bomFormat: "CycloneDX", components: .}' > "${TMP}/sb2/acme/app/many.cyclonedx.json"
+python3 -I "${MATCH}" --feeds-dir "${TMP}/sbomfeeds" --products "${FIX}/products.json" \
+  --sboms-dir "${TMP}/sb2" --window-days 7 --now "${NOW}" --output "${TMP}/matches.json" > "${TMP}/stdout"
+[ "$(s CVE-2026-90003 '[.sbom_hits[] | "\(.component) \(.via)"] | join(",")')" = "gs-main cpe" ] || fail "CPE 2.2 from the SPDX copy of a CycloneDX component"
+grep -qF "1 SBOM file(s) could not be read" "${TMP}/stdout" || fail "components: 5 is skipped, not fatal"
+[ "$(s CVE-2026-90001 '"\(.sbom_hits | length) \(.sbom_hit_count)"')" = "50 60" ] || fail "hit cap: $(s CVE-2026-90001 '[(.sbom_hits | length), .sbom_hit_count]')"
+grep -qF -- "- and 10 more (the list stops at 50)" <<< "$(s CVE-2026-90001 .issue.body)" || fail "body says the list is capped"
+
+echo "== threat-feeds normalize: Vulnrichment keeps affected package names and CPE vendor:product"
+jq '.records[0].containers.cna.affected = [{"vendor": "Apache", "product": "Log4j", "packageName": "org.apache.logging.log4j:log4j-core",
+     "cpes": ["cpe:2.3:a:apache:log4j:*:*:*:*:*:*:*:*", "cpe:2.3:a:*:*:*", "cpe:/a:apache:log4j2:2.0"]}]' "${ROOT}/tests/threat-feeds/fixtures/vulnrichment.json" > "${TMP}/vr.json"
+python3 -I "${NORM}" --feed vulnrichment --input "${TMP}/vr.json" --output "${TMP}/vr.out.json" --now "${NOW}" > /dev/null
+[ "$(jq -c '.entries[] | select(.value == "CVE-2026-102490") | [.meta.packages, .meta.cpes]' "${TMP}/vr.out.json")" = '[["org.apache.logging.log4j:log4j-core"],["apache:log4j","apache:log4j2"]]' ] \
+  || fail "vulnrichment affected: $(jq -c '.entries[0].meta' "${TMP}/vr.out.json")"
 
 echo "all kev-trigger checks passed"

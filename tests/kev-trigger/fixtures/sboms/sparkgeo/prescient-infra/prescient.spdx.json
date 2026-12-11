@@ -1,0 +1,8 @@
+{
+  "spdxVersion": "SPDX-2.3",
+  "packages": [
+    {"name": "netscaler", "versionInfo": "14.1", "externalRefs": []},
+    {"name": "postgresql-jdbc", "versionInfo": "42.7.4",
+     "externalRefs": [{"referenceCategory": "PACKAGE-MANAGER", "referenceType": "purl", "referenceLocator": "pkg:maven/org.postgresql/postgresql-jdbc@42.7.4"}]}
+  ]
+}

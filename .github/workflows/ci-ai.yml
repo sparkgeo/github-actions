@@ -405,6 +405,8 @@ jobs:
           S=.github/actions/e2e-ai/sandbox.sh
           bash "${S}" setup e2eai-ci https://example.com/ https://api.anthropic.com/v1 example.org
           python3 -m http.server 8097 --bind 0.0.0.0 > /dev/null 2>&1 &
+          # Wait for the listener: otherwise the loopback check races it, and the own-address check passes for nothing.
+          for _ in $(seq 1 50); do timeout 1 bash -c 'exec 3<>/dev/tcp/127.0.0.1/8097' 2> /dev/null && break; sleep 0.2; done
           own="$(hostname -I | awk '{print $1}')"
           printf 'export PATH=/usr/bin:/bin\nexport GIVEN=yes\n' > "${RUNNER_TEMP}/ci.env"
           sudo install -m 600 -o e2eai-ci -g e2eai-ci "${RUNNER_TEMP}/ci.env" /home/e2eai-ci/ci.env
