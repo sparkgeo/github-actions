@@ -236,4 +236,25 @@ for hostile in '../escape' '/abs' 'a/../../b'; do
   { [ "${rc}" -eq 2 ] && grep -q '^::error title=infracost::stack path must be relative' "${TMP}/hostile.log"; } || fail "plan.sh must reject '${hostile}' (rc ${rc})"
 done
 
+echo "== removed.sh: a stack the head ref deleted gets an empty head plan (#287)"
+REMOVED="${HERE}/../../.github/actions/infracost/removed.sh"
+R="${TMP}/removed"; mkdir -p "${R}/head/keep" "${R}/base/keep" "${R}/base/gone" "${R}/base/nested/gone" "${R}/head-plans"
+for s in keep gone nested/gone; do mkdir -p "${R}/base-plans/${s}"; echo '{"terraform_version": "1.10.0"}' > "${R}/base-plans/${s}/plan.json"; done
+mkdir -p "${R}/head-plans/keep"; echo '{}' > "${R}/head-plans/keep/plan.json"
+# new: on the head ref only, no base plan. failed: missing on the head ref but never planned on the base ref.
+printf 'keep\ngone\nnested/gone\nnew\nfailed\n' > "${R}/stacks.txt"
+bash "${REMOVED}" "${R}/head" "${R}/stacks.txt" "${R}/base-plans" "${R}/head-plans" > "${R}/log"
+[ "$(cd "${R}/head-plans" && find . -name plan.json | sort | tr '\n' ' ')" = "./gone/plan.json ./keep/plan.json ./nested/gone/plan.json " ] \
+  || fail "removed.sh wrote: $(cd "${R}/head-plans" && find . -name plan.json | sort)"
+[ "$(jq -c . "${R}/head-plans/keep/plan.json")" = "{}" ] || fail "removed.sh overwrote a stack the head ref still has"
+[ "$(jq -c '[.format_version, .terraform_version, .planned_values, (.resource_changes | length)]' "${R}/head-plans/gone/plan.json")" = '["1.2","1.10.0",{"root_module":{}},0]' ] \
+  || fail "empty plan shape: $(cat "${R}/head-plans/gone/plan.json")"
+grep -qF "removed stacks priced: 2" "${R}/log" || fail "removed.sh count: $(cat "${R}/log")"
+set +e
+printf '../escape\n' > "${R}/bad.txt"
+bash "${REMOVED}" "${R}/head" "${R}/bad.txt" "${R}/base-plans" "${R}/head-plans" > "${R}/bad.log" 2>&1
+rc=$?
+set -e
+{ [ "${rc}" -eq 2 ] && grep -q "stack path must be relative" "${R}/bad.log"; } || fail "removed.sh must reject ../escape (rc ${rc})"
+
 echo "all infracost gate checks passed"
