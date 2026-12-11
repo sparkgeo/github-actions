@@ -14,7 +14,8 @@
   "resource_changes": [{"address": "aws_db_instance.db", "change": {
     "before": {"password": "SECRET-before", "instance_class": "db.t3.micro"},
     "after": {"password": "SECRET-after", "instance_class": "db.t3.small", "list": ["ok", "SECRET-list"]},
-    "before_sensitive": {"password": true}, "after_sensitive": {"password": true, "list": [false, true]}}}],
+    "before_sensitive": {"password": true}, "after_sensitive": {"password": true, "list": [false, true]},
+    "generated_config": "resource \"aws_db_instance\" \"db\" { password = \"SECRET-generated\" }"}}],
   "resource_drift": [{"address": "aws_db_instance.db", "change": {"before": {"password": "SECRET-drift"}, "after": null, "before_sensitive": {"password": true}, "after_sensitive": false}}],
   "output_changes": {"conn": {"before": null, "after": "SECRET-oc", "before_sensitive": false, "after_sensitive": true}},
   "prior_state": {"values": {"outputs": {"conn": {"sensitive": true, "value": "SECRET-prior-out"}},

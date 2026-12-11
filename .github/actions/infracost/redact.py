@@ -6,8 +6,11 @@ Usage: redact.py <plans-dir>
 Rewrites every <plans-dir>/**/plan.json in place, so the price job and the
 artefact between the two jobs never hold a sensitive value:
 
-- resource_changes, resource_drift and output_changes: every value under a
-  before_sensitive or after_sensitive mark becomes null;
+- resource_drift (Infracost does not read it) and each change's
+  generated_config (HCL that tofu writes for an import, literals included)
+  are dropped whole;
+- resource_changes and output_changes: every value under a before_sensitive
+  or after_sensitive mark becomes null;
 - planned_values and prior_state: every value under a resource's
   sensitive_values mark, and every output marked sensitive, becomes null;
 - variables: the value of a variable the configuration declares sensitive
@@ -129,10 +132,14 @@ def config_module(mod):
 
 def redact(plan):
     n = 0
-    for key in ("resource_changes", "resource_drift"):
-        for rc in plan.get(key) or []:
-            if isinstance(rc, dict):
-                n += change(rc.get("change"))
+    if plan.pop("resource_drift", None):
+        n += 1
+    for rc in plan.get("resource_changes") or []:
+        if isinstance(rc, dict):
+            ch = rc.get("change")
+            if isinstance(ch, dict) and ch.pop("generated_config", None):
+                n += 1
+            n += change(ch)
     for oc in (plan.get("output_changes") or {}).values():
         n += change(oc)
     pv = plan.get("planned_values") or {}
