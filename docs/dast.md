@@ -15,7 +15,7 @@ The DAST workflows are listed in the [README](../README.md#dast-baseline-zap). T
   - DNS through the runner's resolver stays open, and a resolver answers for any name, so DNS can still carry data out;
   - a `localhost` target is reached on the runner itself, which then stays reachable.
 - Strix's own process, with the model key, runs on the runner and reaches the model endpoint, PyPI and ghcr.io. It does not run in the sandbox, and its egress is not limited.
-- **Security-agent rule 8** names `harden-runner` with `egress-policy: block` or an egress proxy. This workflow meets its intent for the agent's tools with the iptables allowlist above, below the tool and around the sandbox, not with either of those: `harden-runner` sends telemetry to a third party, which the DAST workflows avoid in private repositories, and no egress proxy exists yet. Use a runner whose own egress goes through a proxy for stronger isolation.
+- **Security-agent rule 8** accepts firewall rules around an agent's container network, which is what this workflow uses, alongside `harden-runner` block and an egress proxy. `harden-runner` sends telemetry to a third party, which the DAST workflows avoid in private repositories. For stronger isolation, also run on a runner whose own egress goes through a proxy: that limits the Strix process too.
 - Identity and network paths (Active Directory, VPN, cloud IAM) are out of scope: #174.
 
 ### State changes
