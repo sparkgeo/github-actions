@@ -3242,8 +3242,8 @@ jobs:
           FX: ${{ steps.fixture.outcome }}|${{ steps.fixture.outputs.file-count }}|${{ steps.fixture.outputs.error-count }}
         run: |
           [ "${FX}" = "failure|7|5" ] || { echo "::error title=ai-inventory::fixture through the composite gave '${FX}' (want 'failure|7|5')"; exit 1; }
-          # One agent: llm-test-deepteam.yml and its row (#106).
-          [ "${FILES}" = "1" ] || { echo "::error title=ai-inventory::this repository carries ${FILES} agent configuration file(s), want 1; add rows to docs/ai-agents.md"; exit 1; }
+          # Two agents: llm-test-deepteam.yml (#106) and sast-llm-review.yml (#181).
+          [ "${FILES}" = "2" ] || { echo "::error title=ai-inventory::this repository carries ${FILES} agent configuration file(s), want 2; add rows to docs/ai-agents.md"; exit 1; }
           [ "${ERRORS}" = "0" ] || exit 1
 
   # Dogfood ai-inventory-check.yml at the PR head on this repository.
@@ -3274,9 +3274,9 @@ jobs:
           ROWS: ${{ needs.ai-inventory-workflow.outputs.row-count }}
           ERRORS: ${{ needs.ai-inventory-workflow.outputs.error-count }}
         run: |
-          # One agent: llm-test-deepteam.yml and its row (#106).
-          if [ "${FILES}|${ROWS}|${ERRORS}" != "1|1|0" ]; then
-            echo "::error title=ai-inventory::workflow outputs '${FILES}|${ROWS}|${ERRORS}' (want '1|1|0')"; exit 1
+          # Two agents: llm-test-deepteam.yml (#106) and sast-llm-review.yml (#181).
+          if [ "${FILES}|${ROWS}|${ERRORS}" != "2|2|0" ]; then
+            echo "::error title=ai-inventory::workflow outputs '${FILES}|${ROWS}|${ERRORS}' (want '2|2|0')"; exit 1
           fi
 
   # MCP scan (#103): check.py against the fixture repository (live stdio and
@@ -3427,8 +3427,8 @@ jobs:
           ERRORS: ${{ steps.self.outputs.error-count }}
         run: |
           [ "${ERRORS}" = "0" ] || exit 1
-          # No models; one agent, the deepteam row in docs/ai-agents.md (#106).
-          [ "$(jq -r '[.components[]."bom-ref"] | join(",")' sbom/mlbom.cdx.json)" = "agent:deepteam" ] || { echo "::error title=model-scan::this repository's ML-BOM should hold only agent:deepteam"; exit 1; }
+          # No models; two agents, the rows in docs/ai-agents.md (#106, #181).
+          [ "$(jq -r '[.components[]."bom-ref"] | sort | join(",")' sbom/mlbom.cdx.json)" = "agent:deepteam,agent:llm-review" ] || { echo "::error title=model-scan::this repository's ML-BOM should hold only agent:deepteam and agent:llm-review"; exit 1; }
           echo "models=${MODELS}"
 
       # A pull request can add ./modelscan-settings.toml; the composite must
@@ -6824,6 +6824,40 @@ jobs:
   # (tests/deepteam/project). Real attacker and judge calls on
   # claude-haiku-5-5 with one OWASP category, so a run costs well under a
   # cent. Fork and Dependabot PRs get no LLM_API_KEY and skip with a warning.
+  # LLM diff review scripts (#181): recorded API responses, no API call.
+  llm-review:
+    name: LLM review scripts
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: review.py and post.py fixtures
+        run: tests/llm-review/run.sh
+
+  # Dogfood (#181): Claude reviews this repository's own PRs. Advisory: never
+  # make it a required check.
+  llm-review-workflow:
+    name: LLM diff review (advisory)
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: ./.github/workflows/sast-llm-review.yml
+    with:
+      actions-ref: ${{ github.event.pull_request.head.sha }}
+    secrets:
+      LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+
   deepteam-workflow:
     name: DeepTeam workflow (mock target)
     if: github.event_name != 'schedule'

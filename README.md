@@ -69,6 +69,7 @@ Every reusable workflow takes a required `actions-ref` input: the commit its com
 | SBOM Generate | [`sbom-generate.yml`](.github/workflows/sbom-generate.yml) | `workflow_call` | Reusable syft build step — generates CycloneDX and SPDX SBOMs, uploads them as a workflow artefact, attaches them to the GitHub release on `release` events; `runs-on` defaults to Blacksmith x64 (#62) |
 | SBOM Scan | [`sbom-scan.yml`](.github/workflows/sbom-scan.yml) | `workflow_call` | Reusable grype gate — downloads the SBOM artefact, matches it against the vulnerability database, blocks at or above `fail-on-severity` via the shared severity gate, uploads SARIF to the Security tab; `runs-on` defaults to Blacksmith x64 (#63) |
 | SAST Pre-commit | [`sast-precommit.yml`](.github/workflows/sast-precommit.yml) | `workflow_call` | Reusable semgrep gate — fast pattern-based SAST for any language via registry packs, or Opengrep with pinned GitLab sast-rules (`engine: opengrep`, #314); inline PR annotations; SARIF to Security tab; blocks on `fail-on-severity`. Outputs `max-severity`, `error-count`. `runs-on` defaults to Blacksmith x64 (use `ubuntu-latest` without the Blacksmith app); `actions-ref` is required: pin it to the same SHA as the workflow (#282) |
+| LLM Diff Review | [`sast-llm-review.yml`](.github/workflows/sast-llm-review.yml) | `workflow_call` (from `pull_request`) | Non-gating security review of a same-repository PR's changed files by Claude; posts `COMMENT` reviews on the changed lines from a separate job without the key; advisory, do not make it a required check (#181). Inputs: `model` (default `claude-haiku-5-5`), `custom-instructions-path` (default `.github/llm-review.md`, read from the base commit), `max-findings` (default 10), `max-diff-chars` (default 150000), `environment` (default `llm-review`: its `LLM_API_KEY` secret wins), `require-key` (default `false`), `runs-on` (default Blacksmith x64), `timeout-minutes` (default 15), `actions-ref` (required). Secret `LLM_API_KEY` (Anthropic). Outputs `status`, `findings`. See [LLM Diff Review](#llm-diff-review) |
 | SAST Scan | [`sast-scan.yml`](.github/workflows/sast-scan.yml) | `workflow_call` | Reusable CodeQL gate — data-flow and taint analysis, one job per language, auto-detected; alerts to Code Scanning; blocks on `fail-on-severity` via the SARIF. Outputs `max-severity` and per-severity counts; fails closed when an analysis fails or produces no SARIF. `runs-on` defaults to Blacksmith x64 (use `ubuntu-latest` without the Blacksmith app); `actions-ref` is required: pin it to the same SHA as the workflow (#282) |
 | VEX | [`vex.yml`](.github/workflows/vex.yml) | `workflow_call` | Reusable VEX publisher: checks the reviewed OpenVEX statements under `vex/`, merges them into `vex.openvex.json`, writes a CycloneDX VEX copy for Dependency-Track, uploads both as an artefact and attaches them to the release beside the SBOM; `sbom-scan.yml` takes the artefact as `vex-artifact` (#232) |
 | Build Provenance | [`build-provenance.yml`](.github/workflows/build-provenance.yml) | `workflow_call` | Reusable release step (#64) — signed SLSA build provenance (Build L2) for release files or an image digest via GitHub artifact attestations, plus an optional SBOM attestation; verified at deploy with `gh attestation verify` |
@@ -1624,6 +1625,35 @@ jobs:
 **Private repositories.** CodeQL's licence allows automated analysis (CI) only on open-source codebases (an OSI-approved licence); a private, non-open-source repository needs GitHub Code Security (GitHub Advanced Security), which also covers the Code Scanning upload. Without it, use `sast-precommit.yml` for SAST; #314 tracks Opengrep as the open-source option.
 
 **DefectDojo (#20).** `defectdojo: true` re-imports each language's SARIF from default-branch runs as its own DefectDojo test, `codeql <language>` (scan type `SARIF`), so one language's import never closes another's findings. A separate job imports one language at a time, because parallel first imports would race to create the DefectDojo product and engagement; a language whose analysis failed imports nothing. Call `sast-scan.yml` once per repository: two calls would share the `codeql <language>` tests and close each other's findings. Same secrets as the other gates (see [Dependency Scan (App)](#dependency-scan--app-osv-scanner)).
+
+### LLM Diff Review
+
+`sast-llm-review.yml` (#181) has Claude read a pull request's changed files and comment on security defects that pattern matching misses: a missing authorization check, a deserialization path reachable from a request body. It never gates: semgrep, CodeQL and the tests do. **Do not make this a required check.** It is the worked example of the [security-agent rule](docs/ai-security-agent-rule.md); the PR that added it ticks each row.
+
+```yaml
+# .github/workflows/ci.yml
+on: pull_request
+jobs:
+  llm-review:
+    permissions:
+      contents: read
+      pull-requests: write   # the posting job only; the model job has read access
+    uses: sparkgeo/github-actions/.github/workflows/sast-llm-review.yml@<SHA>
+    with:
+      actions-ref: <SHA>
+    secrets:
+      LLM_API_KEY: ${{ secrets.LLM_API_KEY }}   # Anthropic API key
+```
+
+- **What it reads.** The changed files' diff only, never the PR title, body or comments, and the review rules in `.github/llm-review.md` at the base commit, so a PR cannot change the rules it is reviewed by. Copy [this repository's file](.github/llm-review.md) and edit its project section. Files without a text diff, or past `max-diff-chars`, are listed in the job summary as skipped.
+- **Who it runs for.** Pull requests from branches of the same repository. Fork PRs and other events skip with a summary line; `pull_request_target` is refused. Dependabot PRs get no key and skip with a warning.
+- **Own key.** Create an `llm-review` environment in the calling repository with its own `LLM_API_KEY` and a spend limit on the Anthropic side; the environment's secret wins over the one the caller passes. Add no required reviewer to it (every PR run would wait).
+- **What it posts.** One `COMMENT` review per run, with each finding on its changed line. A finding without a traced path from input to sink says "informational". The posting job holds `pull-requests: write` and no key; it escapes the model's text (no mentions, images, HTML or link syntax) and takes severity and category from fixed lists. A finding already posted on the PR (same file and category) is not repeated after a new push.
+- **Precision.** React 👍 on a finding you confirm and 👎 on one you dismiss. Count them each quarter; recalibrate the rules or drop the reviewer after two quarters below 70 percent.
+- **Cost.** One model call per run on `claude-haiku-5-5`; `max-diff-chars` caps the input. A refusal or a cut-off reply posts nothing and warns.
+- **Data.** The diff goes to Anthropic. In a private repository, confirm the data processing agreement first (the `DPA on file` column in `docs/ai-agents.md`). In a public repository the review comments are public, like the diff.
+
+The `anthropics/claude-code-security-review` action and `qodo-ai/pr-agent` are not on the org allowlist, so the workflow calls the API from a short Python script instead. pr-agent through a model gateway waits for that gateway (Step 26). CodeRabbit is the commercial equivalent.
 
 ### SAST deployment-branch gate (#20)
 

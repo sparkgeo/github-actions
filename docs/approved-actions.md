@@ -68,6 +68,10 @@ This is enforced at: **Org Settings → Actions → General → Allow selected a
 
 There is no mode that suppresses telemetry while keeping the dashboard — if data leaving GitHub is unacceptable, remove `harden-runner` entirely and enforce egress via network-level controls instead.
 
+### Decision: AI review actions (#181)
+
+`anthropics/claude-code-security-review` and `qodo-ai/pr-agent` are not added to the allowlist. `sast-llm-review.yml` calls the Anthropic Messages API from a Python standard-library script in `.github/actions/llm-review/`, so no third-party code runs with the model key or the write token. pr-agent (any model through LiteLLM) is deferred until the Step 26 model gateway exists. Revisit if the review needs features the script lacks.
+
 ### Decision: private repo usage
 
 For private repos, the recommendation is to **omit `harden-runner` entirely** from consuming workflows. There is no configuration option that suppresses telemetry while keeping monitoring — the two are inseparable.
