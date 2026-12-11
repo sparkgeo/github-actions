@@ -314,8 +314,12 @@ jobs:
           cp "${STACKS}" "${BUNDLE}/stacks.txt"
           cp -R "${PLANS}" "${BUNDLE}/plans"
           if [ -n "${USAGE}" ]; then
-            [ ! -f "${BASE_DIR}/${USAGE}" ] || cp "${BASE_DIR}/${USAGE}" "${BUNDLE}/usage/base.yml"
-            [ ! -f "${USAGE}" ] || cp "${USAGE}" "${BUNDLE}/usage/head.yml"
+            # A symlink could point at any file on the runner: never follow it.
+            for pair in "base:${BASE_DIR}/${USAGE}" "head:${USAGE}"; do
+              ref="${pair%%:*}"; f="${pair#*:}"
+              if [ -L "${f}" ]; then echo "::warning title=infracost::usage file on the ${ref} ref is a symlink; not used"
+              elif [ -f "${f}" ]; then cp "${f}" "${BUNDLE}/usage/${ref}.yml"; fi
+            done
           fi
 
       - name: Upload the redacted plans
