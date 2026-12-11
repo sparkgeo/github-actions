@@ -1,0 +1,254 @@
+name: LLM Diff Review
+
+# Reusable non-gating security review of a pull request diff by Claude
+# (issue #181, parent #22). It reads the changed files only, never the PR
+# title, body or comments, and posts a COMMENT review with its findings on
+# the changed lines. The deterministic scanners (sast-scan.yml: CodeQL,
+# semgrep) and the tests gate the merge; this never does.
+#
+# Built to the security-agent rule (docs/ai-security-agent-rule.md), the
+# worked example it names:
+#   1  registered: the llm-review row in docs/ai-agents.md
+#   2  own key: the job runs in `environment` (default llm-review); an
+#      LLM_API_KEY secret there is used instead of the caller's
+#   3  read-only: the model job has contents: read and pull-requests: read
+#   4  pull_request from a branch of the same repository only; forks and
+#      other events skip, pull_request_target is refused
+#   5  continue-on-error on the model step; COMMENT reviews only. Do not
+#      make this a required check
+#   6  a finding without a traced path from input to sink is marked
+#      informational; this workflow opens no tickets
+#   9  people react 👍 or 👎 on each finding; the counts measure precision
+#   11 two jobs: the model job (key, no write token) writes a findings file;
+#      the posting job (pull-requests: write, no key) escapes the model's
+#      text, takes severity and category from fixed lists, and posts with a
+#      fixed API call
+#
+# The review rules (custom-instructions-path, first 20000 characters) are
+# read from the base commit, so a PR cannot rewrite the rules it is
+# reviewed by. Changing a PR's base branch takes effect on the next push.
+#
+# Calls the Anthropic API from Python (standard library) instead of the
+# anthropics/claude-code-security-review action, which is not on the org
+# allowlist (decision in docs/approved-actions.md). No harden-runner: like
+# test-python.yml it runs in the caller's context; the model has no tools.
+
+on:
+  workflow_call:
+    inputs:
+      model:
+        description: 'Claude model that reviews the diff'
+        default: 'claude-haiku-5-5'
+        type: string
+      custom-instructions-path:
+        description: 'Review rules and project context, read from the base commit; missing is fine'
+        default: '.github/llm-review.md'
+        type: string
+      max-findings:
+        description: 'Most findings to post per run (1-50)'
+        default: 10
+        type: number
+      max-diff-chars:
+        description: 'Diff size sent to the model; files past it are listed as skipped (cost control)'
+        default: 150000
+        type: number
+      artifact-name:
+        description: 'Name of the findings artifact passed to the posting job; give each call in one run its own'
+        default: 'llm-review-findings'
+        type: string
+      environment:
+        description: 'GitHub environment for the model job; an LLM_API_KEY secret there wins over the one the caller passes. Create it in the calling repository with its own key'
+        default: 'llm-review'
+        type: string
+      require-key:
+        description: 'Fail, instead of skipping, when LLM_API_KEY is not available (fork PRs always skip)'
+        default: false
+        type: boolean
+      runs-on:
+        description: 'Runner label. Default: Blacksmith x64. Use ubuntu-latest in repos without the Blacksmith GitHub App'
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      timeout-minutes:
+        description: 'Timeout for each job'
+        default: 15
+        type: number
+      actions-ref:
+        description: 'Ref or commit SHA of sparkgeo/github-actions to load the review scripts from; pin it to the SHA this workflow is pinned to'
+        required: true
+        type: string
+    secrets:
+      LLM_API_KEY:
+        description: 'Anthropic API key for the reviewer'
+        required: false
+    outputs:
+      status:
+        description: 'ok, empty (no text diff), refused, truncated, failed, or skipped'
+        value: ${{ jobs.review.outputs.status }}
+      findings-count:
+        description: 'Number of findings the model returned and the checks kept (empty when skipped)'
+        value: ${{ jobs.review.outputs.findings-count }}
+
+permissions: {}
+
+jobs:
+  review:
+    name: review
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      status: ${{ steps.result.outputs.status || 'skipped' }}
+      findings-count: ${{ steps.result.outputs.findings-count }}
+    steps:
+      - name: Check the trigger, inputs and the API key
+        id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+          HAS_KEY: ${{ secrets.LLM_API_KEY != '' }}
+          REQUIRE_KEY: ${{ inputs.require-key }}
+          MODEL: ${{ inputs.model }}
+        run: |
+          set -euo pipefail
+          [[ "${MODEL}" =~ ^claude-[a-z0-9-]+$ ]] || { echo "::error title=llm-review::model must be a Claude model id (claude-…)"; exit 1; }
+          if [ "${EVENT}" = pull_request_target ]; then
+            echo "::error title=llm-review::pull_request_target would give fork code the key; call this workflow from pull_request"; exit 1
+          fi
+          skip() { echo "llm-review: skipped, $1" >> "${GITHUB_STEP_SUMMARY}"; echo "run=false" >> "${GITHUB_OUTPUT}"; exit 0; }
+          [ "${EVENT}" = pull_request ] || skip "event ${EVENT} is not pull_request"
+          [ "${HEAD_REPO}" = "${REPO}" ] || skip "the pull request comes from a fork (${HEAD_REPO})"
+          if [ "${HAS_KEY}" != true ]; then
+            if [ "${REQUIRE_KEY}" = true ]; then echo "::error title=llm-review::LLM_API_KEY is not available to this run"; exit 1; fi
+            echo "::warning title=llm-review::LLM_API_KEY is not available (Dependabot PR, or the caller did not pass it): review skipped"
+            skip "no LLM_API_KEY"
+          fi
+          echo "run=true" >> "${GITHUB_OUTPUT}"
+
+      - name: Checkout the review scripts
+        if: steps.gate.outputs.run == 'true'
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref || 'actions-ref is empty' }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: .github/actions/llm-review
+          persist-credentials: false
+
+      - name: Fetch the changed files and the review rules
+        if: steps.gate.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          RULES: ${{ inputs.custom-instructions-path }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/llm-review"
+          gh api --paginate "repos/${REPO}/pulls/${PR}/files" | jq -s 'add // []' > "${RUNNER_TEMP}/llm-review/files.json"
+          if gh api -H "Accept: application/vnd.github.raw+json" "repos/${REPO}/contents/${RULES}?ref=${BASE_SHA}" > "${RUNNER_TEMP}/llm-review/rules.md" 2>/dev/null; then
+            echo "Review rules: ${RULES} at the base commit"
+          else
+            rm -f "${RUNNER_TEMP}/llm-review/rules.md"
+            echo "No ${RULES} at the base commit; reviewing without project rules"
+          fi
+
+      # continue-on-error: advisory, never a gate (rule 5).
+      - name: Review the diff
+        if: steps.gate.outputs.run == 'true'
+        continue-on-error: true
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.LLM_API_KEY }}
+          MODEL: ${{ inputs.model }}
+          MAX_FINDINGS: ${{ inputs.max-findings }}
+          MAX_DIFF: ${{ inputs.max-diff-chars }}
+        run: |
+          set -euo pipefail
+          D="${RUNNER_TEMP}/llm-review"
+          python3 -I .sparkgeo-github-actions/.github/actions/llm-review/review.py \
+            --files "${D}/files.json" --instructions "${D}/rules.md" --model "${MODEL}" \
+            --max-findings "${MAX_FINDINGS}" --max-diff-chars "${MAX_DIFF}" --out "${D}/findings.json"
+
+      # always(): a failed checkout or fetch reports `failed`, not `skipped`.
+      - name: Result
+        id: result
+        if: always() && steps.gate.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          F="${RUNNER_TEMP}/llm-review/findings.json"
+          if [ ! -s "${F}" ]; then
+            echo "status=failed" >> "${GITHUB_OUTPUT}"
+            echo "::warning title=llm-review::the review did not finish; see the Review the diff step. Advisory: nothing blocks the merge"
+            echo "llm-review: the review did not finish" >> "${GITHUB_STEP_SUMMARY}"
+            exit 0
+          fi
+          status=$(jq -r '.status' "${F}")
+          case "${status}" in ok|empty|refused|truncated) ;; *) status=failed ;; esac
+          n=$(jq '(.findings | length) + (.unplaced | length)' "${F}")
+          printf 'status=%s\nfindings-count=%s\n' "${status}" "${n}" >> "${GITHUB_OUTPUT}"
+          {
+            echo "llm-review: status ${status}, ${n} findings; $(jq -r '"\(.usage.input_tokens // 0) input and \(.usage.output_tokens // 0) output tokens"' "${F}")"
+            # File names come from the PR: backticks removed so each stays in its code span.
+            jq -r '.skipped[] | "- skipped `\(.path | gsub("`"; ""))`: \(.reason)"' "${F}"
+          } >> "${GITHUB_STEP_SUMMARY}"
+          if [ "${status}" = refused ] || [ "${status}" = truncated ]; then
+            echo "::warning title=llm-review::the model stopped early (${status}); no findings posted"
+          fi
+
+      - name: Upload the findings
+        if: steps.result.outputs.status == 'ok'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ runner.temp }}/llm-review/findings.json
+          retention-days: 7
+
+  # No model key here (rule 11): the write token and the key never share a job.
+  post:
+    name: post
+    needs: review
+    if: needs.review.outputs.status == 'ok' && needs.review.outputs.findings-count != '0'
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Checkout the review scripts
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref || 'actions-ref is empty' }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: .github/actions/llm-review
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ runner.temp }}/llm-review
+
+      - name: Post a COMMENT review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          D="${RUNNER_TEMP}/llm-review"
+          S=.sparkgeo-github-actions/.github/actions/llm-review
+          # Only this workflow's own earlier posts count: a marker anyone else
+          # writes must not hide a finding.
+          { gh api --paginate "repos/${REPO}/pulls/${PR}/comments"; gh api --paginate "repos/${REPO}/pulls/${PR}/reviews"; } \
+            | jq -s 'add // [] | map(select(.user.login == "github-actions[bot]"))' > "${D}/existing.json"
+          python3 -I "${S}/post.py" --findings "${D}/findings.json" --existing "${D}/existing.json" --head-sha "${HEAD_SHA}" --out "${D}/payload.json"
+          [ -s "${D}/payload.json" ] || { echo "Nothing new to post"; exit 0; }
+          if ! gh api --method POST "repos/${REPO}/pulls/${PR}/reviews" --input "${D}/payload.json" > /dev/null; then
+            # A comment GitHub cannot place (the head moved on): post everything in the body.
+            python3 -I "${S}/post.py" --findings "${D}/findings.json" --existing "${D}/existing.json" --head-sha "${HEAD_SHA}" --no-inline --out "${D}/payload.json"
+            gh api --method POST "repos/${REPO}/pulls/${PR}/reviews" --input "${D}/payload.json" > /dev/null
+          fi

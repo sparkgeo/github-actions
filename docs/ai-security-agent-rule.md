@@ -28,7 +28,7 @@ An agent holds a credential and acts. The models behind it read untrusted conten
 
 Before adding a workflow that calls a model, copy the table into the PR description with each row ticked and the satisfying input named. The reviewer checks the row in `docs/ai-agents.md` and the `permissions:` block first; those two catch most mistakes. A workflow that cannot satisfy a row does not ship; a row that does not apply (a non-browsing agent and rule 7) is marked not applicable with the reason.
 
-The `gemini-*` workflows this rule was first written against were removed from this repository in #133. The first reviewer that lands (#181) is the worked example and links back here from its README section.
+The `gemini-*` workflows this rule was first written against were removed from this repository in #133. The first reviewer, `sast-llm-review.yml` (#181), is the worked example: see its [README section](../README.md#llm-diff-review) and the header of the workflow. For review comments on a pull request, rule 9's labels become reactions: 👍 for a confirmed finding, 👎 for a dismissed one.
 
 ## Why each rule exists
 
