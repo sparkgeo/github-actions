@@ -8,8 +8,9 @@ name: Stratus Red Team
 #
 # The account guard: the job fails before any detonation unless the role's
 # account and the identity OIDC returns are both in allowed-account-ids.
-# Clean-up (`stratus cleanup --all`) runs in an always() step with fresh
-# credentials, so a failed or cancelled run leaves nothing behind.
+# Clean-up (`stratus cleanup --all`, retried once) runs in an always() step
+# with fresh credentials, also when the run fails or is cancelled; if it still
+# fails, the job fails and names the manual step.
 #
 # Results map what the controls miss: the workflow refuses to run in a public
 # repository unless allow-public-repo is set. Follow the rules of engagement
@@ -53,8 +54,12 @@ on:
         default: ''
         type: string
       alert-window-minutes:
-        description: 'Minutes to wait after the last detonation before the alert checks run (0-240)'
+        description: 'Minutes to wait after the last detonation before the alert checks run (0-240); timeout-minutes must leave 30 minutes more'
         default: 30
+        type: number
+      role-duration-seconds:
+        description: 'Credential lifetime for each of the three OIDC logins (detonation, alert checks, clean-up); above 3600 the role must allow it'
+        default: 3600
         type: number
       open-issues-on-miss:
         description: 'Open one issue per missed technique, or comment on its open issue (private repositories only)'
@@ -112,9 +117,10 @@ jobs:
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     # Two runs against the same account would share Stratus-created resource
-    # names; the second queues. Cancelling still runs the clean-up step.
+    # names; the second queues. Cancelling still runs the clean-up step. A dry
+    # run touches no account, so each one gets its own group.
     concurrency:
-      group: stratus-red-team-${{ github.repository }}-${{ inputs.role-arn }}
+      group: stratus-red-team-${{ github.repository }}-${{ inputs.dry-run && github.run_id || inputs.role-arn }}
       cancel-in-progress: false
     outputs:
       detected-count: ${{ steps.check.outputs.detected-count }}
@@ -133,12 +139,21 @@ jobs:
           ALLOW_PUBLIC: ${{ inputs.allow-public-repo }}
           PLATFORM: ${{ inputs.platform }}
           WINDOW: ${{ inputs.alert-window-minutes }}
+          TIMEOUT: ${{ inputs.timeout-minutes }}
+          SCRIPT: ${{ inputs.alert-check-script }}
+          DRY_RUN: ${{ inputs.dry-run }}
         run: |
           set -euo pipefail
           [ "${PLATFORM}" = "aws" ] || { echo "::error title=stratus::platform '${PLATFORM}' is not supported yet; use aws"; exit 1; }
           if ! [[ "${WINDOW}" =~ ^[0-9]+$ ]] || [ "${WINDOW}" -gt 240 ]; then
             echo "::error title=stratus::alert-window-minutes must be 0-240"; exit 1
           fi
+          if [ "${DRY_RUN}" != "true" ] && [ $(( WINDOW + 30 )) -gt "${TIMEOUT}" ]; then
+            echo "::error title=stratus::timeout-minutes (${TIMEOUT}) must be at least alert-window-minutes + 30 ($(( WINDOW + 30 ))): the job would time out before the alert checks"; exit 1
+          fi
+          case "${SCRIPT}" in
+            /*|../*|*/../*) echo "::error title=stratus::alert-check-script must be a path inside the repository, relative to its root"; exit 1 ;;
+          esac
           visibility="$(gh api "repos/${REPO}" --jq .visibility)"
           private=false
           if [ "${visibility}" = private ]; then private=true; fi
@@ -184,6 +199,7 @@ jobs:
 
       - name: Plan the techniques
         env:
+          SCRIPT: ${{ inputs.alert-check-script }}
           PLATFORM: ${{ inputs.platform }}
           TECHNIQUES: ${{ inputs.techniques-file }}
           TESTS: ${{ inputs.tests-dir }}
@@ -191,6 +207,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "${OUT}"
+          # Checked before any detonation, not after the alert window.
+          if [ -n "${SCRIPT}" ] && { [ ! -f "${SCRIPT}" ] || [ ! -x "${SCRIPT}" ]; }; then
+            echo "::error title=stratus::alert-check-script ${SCRIPT} is not an executable file in the repository"; exit 1
+          fi
           stratus list --platform "${PLATFORM}" > "${OUT}/known.txt"
           python3 -I .sparkgeo-github-actions/.github/actions/stratus/stratus.py plan --platform "${PLATFORM}" \
             --techniques-file "${TECHNIQUES}" --tests-dir "${TESTS}" --known "${OUT}/known.txt" --out "${OUT}/plan.json"
@@ -201,6 +221,7 @@ jobs:
         with:
           role-arn: ${{ inputs.role-arn }}
           aws-region: ${{ inputs.aws-region }}
+          role-duration-seconds: ${{ inputs.role-duration-seconds }}
 
       # Second guard: the account the credentials actually belong to.
       - name: Account guard (caller identity)
@@ -246,6 +267,7 @@ jobs:
         with:
           role-arn: ${{ inputs.role-arn }}
           aws-region: ${{ inputs.aws-region }}
+          role-duration-seconds: ${{ inputs.role-duration-seconds }}
 
       - name: Alert checks and summary
         id: check
@@ -256,23 +278,20 @@ jobs:
         run: |
           set -euo pipefail
           args=()
-          if [ -n "${SCRIPT}" ]; then
-            if [ ! -f "${SCRIPT}" ] || [ ! -x "${SCRIPT}" ]; then
-              echo "::error title=stratus::alert-check-script ${SCRIPT} is not an executable file in the repository"; exit 1
-            fi
-            args+=(--alert-check "${GITHUB_WORKSPACE}/${SCRIPT}")
-          fi
+          if [ -n "${SCRIPT}" ]; then args+=(--alert-check "${GITHUB_WORKSPACE}/${SCRIPT}"); fi
           [ "${DRY_RUN}" = "true" ] && args+=(--dry-run)
           python3 -I .sparkgeo-github-actions/.github/actions/stratus/stratus.py check --results "${OUT}/validation-results.json" \
             --summary "${GITHUB_STEP_SUMMARY}" --github-output "${GITHUB_OUTPUT}" "${args[@]}"
 
+      # always(): a cancelled or timed-out run keeps what it detonated.
       - name: Keep the results
-        if: ${{ !cancelled() && steps.detonate.outcome == 'success' }}
+        if: ${{ always() && steps.detonate.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: stratus-red-team-results
           path: ${{ runner.temp }}/stratus/validation-results.json
           retention-days: ${{ inputs.retention-days }}
+          if-no-files-found: ignore
 
       - name: Open issues for missed techniques
         if: ${{ !cancelled() && inputs.open-issues-on-miss && !inputs.dry-run && steps.check.outputs.missed-count != '0' && steps.check.outputs.missed-count != '' }}
@@ -291,10 +310,11 @@ jobs:
         with:
           role-arn: ${{ inputs.role-arn }}
           aws-region: ${{ inputs.aws-region }}
+          role-duration-seconds: ${{ inputs.role-duration-seconds }}
 
       - name: Clean up
         if: ${{ always() && !inputs.dry-run && steps.account.outcome == 'success' }}
         run: |
           set -euo pipefail
-          stratus cleanup --all || { echo "::error title=stratus::clean-up failed: Stratus resources may be left in the account; run 'stratus cleanup --all' by hand"; exit 1; }
+          stratus cleanup --all || stratus cleanup --all || { echo "::error title=stratus::clean-up failed: Stratus resources may be left in the account; run 'stratus cleanup --all' by hand"; exit 1; }
           stratus status

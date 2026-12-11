@@ -17,7 +17,8 @@ SINCE_MS="$(date -u -d "$2" +%s)000"
 # The *AnomalousBehavior types come from GuardDuty's anomaly model and may not fire in a quiet sandbox.
 case "${TECHNIQUE}" in
   aws.credential-access.ec2-steal-instance-credentials)
-    TYPES="UnauthorizedAccess:IAMUser/InstanceCredentialExfiltration.OutsideAWS" ;;
+    # OutsideAWS when the runner is outside AWS; InsideAWS from another AWS account
+    TYPES="UnauthorizedAccess:IAMUser/InstanceCredentialExfiltration.OutsideAWS UnauthorizedAccess:IAMUser/InstanceCredentialExfiltration.InsideAWS" ;;
   aws.defense-evasion.cloudtrail-stop|aws.defense-evasion.cloudtrail-delete)
     TYPES="Stealth:IAMUser/CloudTrailLoggingDisabled" ;;
   aws.persistence.iam-create-admin-user)

@@ -25,8 +25,15 @@ import sys
 PLATFORMS = ("aws",)  # gcp, azure and kubernetes: add with their auth step
 ID_RE = r"(?:aws|gcp|azure|eks|k8s|entra-id)\.[a-z-]+\.[a-z0-9-]+"
 OUTCOMES = ("prevented", "detected", "logged", "missed", "error")
-# A detonation the cloud refused counts as prevented (docs/validation.md section 4).
-DENIED = re.compile(r"AccessDenied|UnauthorizedOperation|not authorized to perform|explicit deny|PERMISSION_DENIED|Permission denied", re.I)
+# A detonation a guardrail refused (an SCP, permission boundary or deny
+# statement) counts as prevented (docs/validation.md section 4). An implicit
+# deny is the run's own role lacking the permission: an error, not a control.
+EXPLICIT_DENY = re.compile(r"explicit deny", re.I)
+ACCESS_DENIED = re.compile(r"AccessDenied|UnauthorizedOperation|not authorized to perform", re.I)
+JUDGED = ("prevented", "detected", "missed")
+# Access key ids and secret-looking values in Stratus output (the
+# credential-access techniques handle keys) are masked before the log.
+SECRETS = re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|(?<![A-Za-z0-9/+=])[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])")
 
 
 def fail(msg, code=2):
@@ -67,7 +74,8 @@ def plan(a):
                 continue
             tid = tc["source"][len("stratus:"):]
             entry = techniques.setdefault(tid, {"source": os.path.join(a.tests_dir, name)})
-            entry.update({"rule": os.path.splitext(name)[0], "attack": tc.get("technique", ""), "expect": tc.get("expect", "")})
+            entry.setdefault("rules", []).append({"rule": os.path.splitext(name)[0], "expect": tc.get("expect", "")})
+            entry["attack"] = entry.get("attack") or tc.get("technique", "")
     if not techniques:
         fail(f"no techniques: {a.techniques_file or '(no techniques file)'} and {a.tests_dir or '(no tests dir)'} name none")
 
@@ -83,7 +91,7 @@ def plan(a):
             errors.append(f"{entry['source']}: {tid} is not in `stratus list` for this Stratus version")
         else:
             out.append({"technique": tid, "tactic": tid.split(".")[1], "attack": entry.get("attack", ""),
-                        "rule": entry.get("rule", ""), "expect": entry.get("expect", ""), "source": entry["source"]})
+                        "rules": entry.get("rules", []), "source": entry["source"]})
     for e in errors:
         print(f"::error title=stratus::{e}")
     if errors:
@@ -111,7 +119,7 @@ def stratus(binary, verb, tid, dry):
     except subprocess.TimeoutExpired:
         return -1, ""
     out = (p.stdout or "") + (p.stderr or "")
-    print(f"--- stratus {verb} {tid} (exit {p.returncode})\n{out[-4000:]}")
+    print(f"--- stratus {verb} {tid} (exit {p.returncode})\n{SECRETS.sub('[masked]', out[-4000:])}")
     return p.returncode, out
 
 
@@ -131,14 +139,16 @@ def detonate(a):
         else:
             r["detonated_at"] = now()
             rc, out = stratus(a.stratus, "detonate", t["technique"], a.dry_run)
-            denied = DENIED.search(out)
             if rc == 0:
                 r["outcome"] = "detonated"
-            elif denied:
-                r["outcome"], r["evidence"] = "prevented", "detonation refused: " + denied.group(0)
+            elif EXPLICIT_DENY.search(out):
+                r["outcome"], r["evidence"] = "prevented", "detonation refused by an explicit deny"
+            elif ACCESS_DENIED.search(out):
+                r["evidence"] = f"access denied without an explicit deny: the run's role lacks the permission (exit {rc})"
             else:
                 r["evidence"] = f"detonation failed (exit {rc})"
         results.append(r)
+        write(a.out, results)  # after each technique: a cancelled run keeps what it detonated
     write(a.out, results)
     print(f"stratus: {sum(r['outcome'] == 'detonated' for r in results)} of {len(results)} techniques detonated")
 
@@ -159,8 +169,11 @@ def check(a):
             rc, lines = -1, [f"alert check could not run: {type(e).__name__}"]
         r["outcome"] = {0: "detected", 1: "missed"}.get(rc, "error")
         r["evidence"] = (lines[-1] if lines else f"alert check exited {rc}")[:300]
+    # A rule is stale when the run judged its technique and recorded another
+    # outcome than the test case expects; error and logged judge nothing.
     for r in results:
-        r["stale"] = bool(r.get("expect")) and r["outcome"] != r["expect"]
+        r["stale_rules"] = [x["rule"] for x in r["rules"]
+                            if r["outcome"] in JUDGED and x["expect"] and x["expect"] != r["outcome"]]
     write(a.results, results)
     summary(results, a)
     if a.github_output:
@@ -189,15 +202,16 @@ def summary(results, a):
     ]
     for r in results:
         ev = r["evidence"].replace("|", "\\|").replace("`", "")
-        lines.append(f"| `{r['technique']}` | {r['tactic']} | {r['attack'] or '-'} | {r['rule'] or '-'} | "
+        rules = ", ".join(x["rule"] for x in r["rules"])
+        lines.append(f"| `{r['technique']}` | {r['tactic']} | {r['attack'] or '-'} | {rules or '-'} | "
                      f"{r['detonated_at'] or '-'} | **{r['outcome']}** | {ev or '-'} |")
     unchecked = [r["technique"] for r in results if r["outcome"] == "logged"]
     if unchecked and not a.alert_check and not a.dry_run:
         lines += ["", "No alert check is configured, so every detonated technique is `logged`: set `alert-check-script`."]
-    stale = [r for r in results if r["stale"]]
+    stale = [(x, r) for r in results for x in r["rules"] if x["rule"] in r["stale_rules"]]
     if stale:
         lines += ["", "Stale detection rules (the test case expects another outcome):"]
-        lines += [f"- {r['rule']}: expects {r['expect']}, recorded {r['outcome']} (`{r['technique']}`)" for r in stale]
+        lines += [f"- {x['rule']}: expects {x['expect']}, recorded {r['outcome']} (`{r['technique']}`)" for x, r in stale]
     text = "\n".join(lines) + "\n"
     print(text)
     if a.summary:
