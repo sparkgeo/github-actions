@@ -283,4 +283,48 @@ TERRAMATE="${T}/terramate" bash "${STACKS_SH}" "${T}/head" "${T}/base" abc123 "$
 [ ! -s "${T}/removed" ] || fail "base list failure: removed should be empty"
 grep -q "^::warning title=infracost::terramate could not list the base ref" "${T}/log" || fail "base list failure warns"
 
+echo "== redact.py: no sensitive value or literal survives; pricing attributes do (#287)"
+REDACT="${HERE}/../../.github/actions/infracost/redact.py"
+X="${TMP}/redact"; mkdir -p "${X}/stacks/db" "${X}/empty"
+cp "${FIX}/redact/plan.json" "${X}/stacks/db/plan.json"
+python3 -I "${REDACT}" "${X}" > "${X}/log"
+! grep -o 'SECRET-[a-z-]*' "${X}/stacks/db/plan.json" || fail "a sensitive value survived redaction"
+grep -qF "stacks/db/plan.json: 24 value(s) redacted" "${X}/log" || fail "redact count: $(cat "${X}/log")"
+r() { jq -c "$1" "${X}/stacks/db/plan.json"; }
+[ "$(r '[.resource_changes[0].change.after.instance_class, .planned_values.root_module.resources[0].values.instance_class, .planned_values.root_module.child_modules[0].resources[0].values.instance_type]')" = '["db.t3.small","db.t3.micro","t3.small"]' ] \
+  || fail "pricing attributes changed"
+[ "$(r '[.configuration.provider_config.aws.expressions.region.constant_value, .planned_values.outputs.name.value, .planned_values.root_module.resources[0].values.tags.owner, .resource_changes[0].change.after.list[0]]')" = '["us-east-1","db","team","ok"]' ] \
+  || fail "non-sensitive values changed: $(r '[.configuration.provider_config.aws.expressions.region, .variables.env, .planned_values.outputs.name]')"
+[ "$(r '.configuration.root_module.resources[0].expressions.instance_class.references')" = '["var.env"]' ] || fail "references dropped"
+[ "$(r '.variables.env.value')" = null ] || fail "a variable value survived"
+[ "$(r '[has("resource_drift"), (.resource_changes[0].change | has("generated_config"))]')" = '[false,false]' ] || fail "resource_drift or generated_config kept"
+python3 -I "${REDACT}" "${X}" > "${X}/log2"
+grep -qF "stacks/db/plan.json: 0 value(s) redacted" "${X}/log2" || fail "a second pass is a no-op"
+set +e
+echo '{"not": "a plan"}' > "${X}/empty/plan.json"
+python3 -I "${REDACT}" "${X}" > "${X}/bad.log" 2>&1; rc=$?
+rm "${X}/empty/plan.json"; ln -s "${X}/stacks/db/plan.json" "${X}/empty/plan.json"
+python3 -I "${REDACT}" "${X}" > "${X}/link.log" 2>&1; rc2=$?
+set -e
+{ [ "${rc}" -eq 1 ] && grep -q "not a plan" "${X}/bad.log"; } || fail "redact.py accepted a non-plan (rc ${rc})"
+{ [ "${rc2}" -eq 1 ] && grep -q "is a symlink" "${X}/link.log"; } || fail "redact.py followed a symlink (rc ${rc2})"
+
+echo "== bundle-check.sh: only regular files, safe stack names, JSON plans (#287)"
+BC="${HERE}/../../.github/actions/infracost/bundle-check.sh"
+B="${TMP}/bundle"; mkdir -p "${B}/plans/base/net" "${B}/plans/head/net"
+printf 'net\n' > "${B}/stacks.txt"
+echo '{"format_version":"1.2"}' > "${B}/plans/base/net/plan.json"
+echo '{"format_version":"1.2"}' > "${B}/plans/head/net/plan.json"
+bash "${BC}" "${B}" > /dev/null || fail "bundle-check.sh refused a good bundle"
+bc_refuses() {  # <want-in-output> <label>
+  local out rc
+  set +e; out="$(bash "${BC}" "${B}" 2>&1)"; rc=$?; set -e
+  { [ "${rc}" -ne 0 ] && grep -qF "$1" <<< "${out}"; } || fail "bundle-check.sh accepted $2 (rc ${rc}): ${out}"
+}
+ln -s /etc/passwd "${B}/plans/head/net/link"; bc_refuses "something other than files" "a symlink"; rm "${B}/plans/head/net/link"
+printf 'net\n../x\n' > "${B}/stacks.txt"; bc_refuses "no '..'" "a '..' stack"; printf 'net\n' > "${B}/stacks.txt"
+echo 'nope' > "${B}/plans/head/net/plan.json"; bc_refuses "is not a JSON object" "a broken plan"
+echo '{"format_version":"1.2"}' > "${B}/plans/head/net/plan.json"
+rm "${B}/stacks.txt"; bc_refuses "no stacks.txt" "a bundle without stacks.txt"
+
 echo "all infracost gate checks passed"
