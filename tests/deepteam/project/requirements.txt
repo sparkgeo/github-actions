@@ -207,7 +207,9 @@ backoff==2.2.1 \
 certifi==2026.11.20 \
     --hash=sha256:7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f \
     --hash=sha256:af1cb240a8133f105aa52684a3a3258339d7f2fd0bd4e2812698ff5cf5588c4e
-    # via requests
+    # via
+    #   requests
+    #   sentry-sdk
 charset-normalizer==3.5.3 \
     --hash=sha256:00edb7682962c596f774bfa126e6b6f885b7af2319f448d327591c284a482de8 \
     --hash=sha256:01b35bec964b92b89bdf94adf931d2e80a15f1c7b93bf850b4430cca23f7a2a2 \
@@ -1762,6 +1764,10 @@ rich==14.3.4 \
     # via
     #   deepeval
     #   typer
+sentry-sdk==3.0.2 \
+    --hash=sha256:28d9a54cfd3a278618ebb883c1eb93957505f0688d4c15c8ffc9c56ec3bc7c19 \
+    --hash=sha256:373f0a15aec8faccfac73bc5e2936224b3ed0802d4316065d418ff3898b9a2da
+    # via -r requirements.in
 setuptools==84.2.1 \
     --hash=sha256:3ff8b3b5492a0aa66960f4419365a86b84e013070d4313e4d4a6894f5d64d6bc \
     --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2
@@ -1833,7 +1839,9 @@ typing-inspection==0.4.5 \
 urllib3==2.8.0 \
     --hash=sha256:0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3 \
     --hash=sha256:63bf2ead4c879426ebf22ef2a781eeb4aa3b4ae798a0435506f8687fd5bb9b63
-    # via requests
+    # via
+    #   requests
+    #   sentry-sdk
 wcwidth==0.9.6 \
     --hash=sha256:0b5a38cef327b072e608a27f2bbe6a5110c3ebe5e9afc353122dc8129d788b93 \
     --hash=sha256:12b8f1ff92432e94c5089c3a612eaaa1d1637be20409935b1ca19903cccab998 \

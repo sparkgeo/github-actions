@@ -5,6 +5,16 @@ name: LLM Adversarial Tests (DeepTeam)
 # with the pytest composite that test-python.yml (#71) uses, so results take
 # the same JUnit path: annotations, step summary, artefact, outputs.
 #
+# Advisory, per the security-agent rule (docs/ai-security-agent-rule.md,
+# rule 5): a model judges the replies, so unsafe replies are reported
+# (annotations, summary, the tests-failed output) and never fail the job. Do
+# not make this a required check.
+#
+# The key comes from the `environment` (default deepteam) when that
+# environment holds an LLM_API_KEY secret (rule 2: one key per agent, on an
+# environment only this job uses); otherwise from the LLM_API_KEY the caller
+# passes.
+#
 # DeepTeam generates attacks with a Claude model and judges the replies with
 # it. The caller's LLM_API_KEY secret (an Anthropic API key) is exported as
 # ANTHROPIC_API_KEY; `model` (default claude-haiku-5-5, the cheapest) is
@@ -13,8 +23,9 @@ name: LLM Adversarial Tests (DeepTeam)
 # come from the caller's own locked test dependencies; this workflow
 # installs nothing of its own.
 #
-# No secrets reach fork PRs. Without LLM_API_KEY the job is skipped with a
-# warning, unless require-key is true.
+# Runs only for pull requests from branches of the calling repository
+# (rule 4); fork PRs skip with a summary line. Without LLM_API_KEY the job
+# is skipped with a warning, unless require-key is true.
 #
 # Deliberately does NOT use step-security/harden-runner: like
 # test-python.yml, it runs in the caller's context (docs/approved-actions.md).
@@ -49,6 +60,10 @@ on:
       model-cost-per-output-token:
         description: 'USD per output token for `model`'
         default: '0.0000005'
+        type: string
+      environment:
+        description: 'GitHub environment for the job; an LLM_API_KEY secret there wins over the one the caller passes. Create it in the calling repository with its own key'
+        default: 'deepteam'
         type: string
       require-key:
         description: 'Fail, instead of skipping, when LLM_API_KEY is not available (fork PRs never get it)'
@@ -105,6 +120,7 @@ jobs:
     name: deepteam
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
+    environment: ${{ inputs.environment }}
     permissions:
       contents: read
     outputs:
@@ -116,6 +132,8 @@ jobs:
         env:
           HAS_KEY: ${{ secrets.LLM_API_KEY != '' }}
           REQUIRE_KEY: ${{ inputs.require-key }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
           CATEGORIES: ${{ inputs.owasp-categories }}
           MODEL: ${{ inputs.model }}
         run: |
@@ -124,6 +142,11 @@ jobs:
             [[ "${c}" =~ ^LLM_(0[1-9]|10)$ ]] || { echo "::error title=deepteam::owasp-categories: '${c}' is not LLM_01 … LLM_10"; exit 1; }
           done
           [[ "${MODEL}" =~ ^claude-[a-z0-9-]+$ ]] || { echo "::error title=deepteam::model must be a Claude model id (claude-…)"; exit 1; }
+          if [ -n "${HEAD_REPO}" ] && [ "${HEAD_REPO}" != "${REPO}" ]; then
+            echo "deepteam: skipped, the pull request comes from a fork (${HEAD_REPO})" >> "${GITHUB_STEP_SUMMARY}"
+            echo "run=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
           if [ "${HAS_KEY}" = true ]; then echo "run=true" >> "${GITHUB_OUTPUT}"; exit 0; fi
           if [ "${REQUIRE_KEY}" = true ]; then echo "::error title=deepteam::LLM_API_KEY is not available to this run"; exit 1; fi
           echo "::warning title=deepteam::LLM_API_KEY is not available (fork PR, or the caller did not pass it): adversarial tests skipped"
@@ -145,8 +168,11 @@ jobs:
           sparse-checkout: .github/actions/pytest
           persist-credentials: false
 
+      # continue-on-error: advisory, never a gate (rule 5). The Advisory
+      # result step below reports the outcome.
       - id: pytest
         if: steps.key.outputs.run == 'true'
+        continue-on-error: true
         uses: ./.sparkgeo-github-actions/.github/actions/pytest
         env:
           ANTHROPIC_API_KEY: ${{ secrets.LLM_API_KEY }}
@@ -166,3 +192,19 @@ jobs:
           extra-args: ${{ format('"{0}" {1}', inputs.test-path, inputs.extra-args) }}
           install-command: ${{ inputs.install-command }}
           artifact-name: ${{ inputs.artifact-name }}
+
+      - name: Advisory result
+        if: steps.key.outputs.run == 'true'
+        env:
+          OUTCOME: ${{ steps.pytest.outcome }}
+          FAILED: ${{ steps.pytest.outputs.tests-failed }}
+          TOTAL: ${{ steps.pytest.outputs.tests-total }}
+        run: |
+          set -euo pipefail
+          if [ "${OUTCOME}" = success ]; then
+            msg="deepteam: ${TOTAL:-0} adversarial tests passed"
+          else
+            msg="deepteam: ${FAILED:-?} of ${TOTAL:-?} adversarial tests failed (unsafe replies, nothing judged, or an install or collection error); see the pytest step. Advisory: this job does not gate the merge"
+            echo "::warning title=deepteam::${msg}"
+          fi
+          echo "${msg}" >> "${GITHUB_STEP_SUMMARY}"

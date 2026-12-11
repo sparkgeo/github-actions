@@ -24,8 +24,9 @@ The agent registry for this repository (SecOps plan Step 26, issue #102). Every 
 
 | Name | Config path | Provider | Class | Risk tier | Lifecycle state | Credential | Permitted tools and data classes | Write access to production | Human approval required | Owner | Kill switch | DPA on file |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
+| deepteam | `.github/workflows/llm-test-deepteam.yml` | Anthropic (`claude-haiku-5-5` by default) | `guardian` | `low` | `proposed` | API key `LLM_API_KEY`, an environment secret on the `deepteam` environment (the repository secret until that exists) | Writes attacks and judges replies; no tools. Reads the test suite's prompts and the replies of the service under test (the mock target in this repository's CI); internal data at most | `no` | `no` | `team-security` | Revoke the `deepteam` environment's `LLM_API_KEY` in the Anthropic console, or delete the secret; any security-team admin. Not drilled yet | not recorded: confirm before the service under test sends customer data |
 
-This repository runs no AI agent today. The Gemini CLI review, triage and plan-execute workflows were removed in #133; their rows went with them. Add a row before adding a configuration file.
+The Gemini CLI review, triage and plan-execute workflows were removed in #133; their rows went with them. Add a row before adding a configuration file.
 
 ## Adding an agent
 

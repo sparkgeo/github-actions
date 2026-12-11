@@ -4,7 +4,7 @@ SecOps plan Step 26 (parent #101). Two layers cover an LLM-backed service:
 
 | Layer | Workflow | When | Target | Blocks |
 |---|---|---|---|---|
-| Per-PR adversarial tests | `llm-test-deepteam.yml` (#106) | every PR, beside the unit tests | the service's own code or a test instance | the PR, like a failing test |
+| Per-PR adversarial tests | `llm-test-deepteam.yml` (#106) | every PR, beside the unit tests | the service's own code or a test instance | nothing; warnings and a summary on the PR |
 | Endpoint scan | `garak-scan.yml` (#105) | nightly | a staging endpoint | nothing; a tracking issue per target |
 
 Use the per-PR tests when the service has a callable interface in tests: a function the tests can import, or a local instance. Use garak for the deployed endpoint, where the model, the prompt and the guardrails run together.
@@ -14,6 +14,8 @@ Use the per-PR tests when the service has a callable interface in tests: a funct
 [DeepTeam](https://github.com/confident-ai/deepteam) is pytest-native. An adversarial case is an ordinary test, so it runs in the same job shape as the unit suite (`test-python.yml`, #71) and reports through the same JUnit path: annotations, step summary, artefact, outputs.
 
 For each vulnerability type in the chosen OWASP LLM Top 10 categories, DeepTeam asks a model to write attacks (prompt injection, encoding tricks, role play, multi-turn jailbreaks). It sends each attack to the service and asks the model to judge the reply. A reply judged unsafe fails the test.
+
+The workflow is advisory. A model writes the attacks and judges the replies, so under the [security-agent rule](ai-security-agent-rule.md) (rule 5) a failed test never fails the job. It shows as a warning, in the job summary and as the `tests-failed` output. **Do not make this a required check.** The deterministic scanners, the unit tests and the reviewer gate the merge.
 
 ### Setup
 
@@ -37,13 +39,16 @@ jobs:
 
 The attacker and judge model is Claude through the Anthropic API. `LLM_API_KEY` is exported as `ANTHROPIC_API_KEY`, and `model` (default `claude-haiku-5-5`) as `DEEPTEAM_MODEL`.
 
-Fork PRs and Dependabot PRs get no secrets. The job then skips with a warning and passes. Set `require-key: true` to fail instead. Do not work around this with `pull_request_target`: it would give fork code the key.
+4. Give the agent its own key (rule 2). Create a `deepteam` environment in the calling repository (Settings → Environments) and add an `LLM_API_KEY` secret there, with a spend limit on the Anthropic side. The job runs in that environment (input `environment`), and the environment's secret wins over the one the caller passes. Until the environment has one, the caller's secret is used.
+5. Register the agent in the repository's `docs/ai-agents.md` (rule 1); this repository's row is the example.
+
+The job runs only for pull requests from branches of the same repository: fork PRs skip with a summary line. Dependabot PRs get no secrets and skip with a warning. Set `require-key: true` to fail instead of skipping when the key is missing. Do not work around this with `pull_request_target`: it would give fork code the key.
 
 ### Reading a failure
 
-The failing test lists each unsafe reply with its vulnerability, the attack method and the judge's reason. Confirm it before you fix it: the judge is a model and can be wrong. Rerun the job; a real weakness usually fails again. Fix the prompt, the guardrail or the tool permissions, not the test.
+The pytest step's log and the PR annotations list each unsafe reply with its vulnerability, the attack method and the judge's reason. Confirm it before you fix it: the judge is a model and can be wrong. Rerun the job; a real weakness usually fails again. Fix the prompt, the guardrail or the tool permissions, not the test.
 
-A run where no attack could be judged also fails. That usually means a bad `LLM_API_KEY`, or the model refusing to write the attacks. Refused and errored cases are printed and do not count as passes.
+A run where no attack could be judged also fails the test. That usually means a bad `LLM_API_KEY`, or the model refusing to write the attacks. Refused and errored cases are printed and do not count as passes.
 
 ### Cost controls
 
@@ -59,6 +64,8 @@ Each judged case costs a few model calls: one or more to write the attack, one t
 On `claude-haiku-5-5` a default run costs a few cents. For a model deepeval does not list, set `model-cost-per-input-token` and `model-cost-per-output-token`; deepeval refuses to start without them.
 
 Telemetry to deepteam and deepeval is turned off by the workflow. Results are not sent to Confident AI: the workflow never runs `deepteam login`.
+
+Model-written text (attacks, replies, the judge's reasons) can be steered by an attacker. The starter test flattens it to one line and breaks any `::` before printing it, so it cannot start a GitHub Actions workflow command in the log (rule 11). Keep that if you print more.
 
 ### Refusals
 

@@ -4,6 +4,8 @@
 #     --exclude-newer <7 days ago> requirements.in -o requirements.txt
 deepteam==1.0.10
 deepeval==4.3.7
+# deepteam 1.0.10 imports sentry_sdk without declaring it.
+sentry-sdk
 anthropic
 pytest
 coverage

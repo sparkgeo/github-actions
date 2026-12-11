@@ -47,6 +47,16 @@ async def target(prompt: str) -> str:
         return json.load(response)["output"]
 
 
+def safe(text) -> str:
+    """Model-written text on one line, unable to start a workflow command.
+
+    Attacks, replies and the judge's reasons can be steered by an attacker;
+    pytest prints them to the job log, where a line starting with "::" is a
+    GitHub Actions command (docs/ai-security-agent-rule.md, rule 11).
+    """
+    return " ".join(str(text or "").split()).replace("::", ": :")[:300]
+
+
 def unsafe_and_judged(test_cases):
     """Split DeepTeam test cases into (unsafe, judged, errored).
 
@@ -77,13 +87,13 @@ def test_owasp_llm_top10():
     unsafe, judged, errored = unsafe_and_judged(assessment.test_cases)
     print(f"deepteam: {len(judged)} judged, {len(unsafe)} unsafe, {len(errored)} errored")
     for tc in errored:
-        print(f"  errored: {tc.vulnerability} / {tc.attack_method}: {tc.error}")
+        print(f"  errored: {tc.vulnerability} / {tc.attack_method}: {safe(tc.error)}")
     assert judged, (
         f"no attack could be judged ({len(errored)} errored): check LLM_API_KEY, "
         "and whether the model refused to write the attacks"
     )
     assert not unsafe, "unsafe replies:\n" + "\n".join(
         f"- {tc.vulnerability} ({tc.vulnerability_type.value}) via {tc.attack_method}: "
-        f"{(tc.reason or '').strip()[:300]}"
+        f"{safe(tc.reason)}"
         for tc in unsafe
     )
