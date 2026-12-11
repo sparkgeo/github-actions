@@ -29,12 +29,12 @@ Put Stagehand specs in their own Playwright project (`ai` by default, input `ai-
 
 Rules for the specs:
 
-- **The model never sees a credential.** Sign in with plain Playwright in the setup project. Stagehand gets cookies.
+- **Never give Stagehand a credential.** Sign in with plain Playwright in the setup project; Stagehand gets cookies. The passwords are in the test process's environment, so this is a rule for the specs, not something the workflow enforces: review it in each spec.
 - **Type with Playwright, not with `act`.** Navigate, fill fields and assert with Playwright. Use Stagehand for the step that needs judgement: finding a control by its meaning, or reading whether something is shown. Test data then stays out of the instructions.
 - **Assert with `expect`.** Stagehand has no assert. Ask `extract` for a boolean, then `expect` it.
 - **No write action against production.** The guard refuses production hosts (`blocked-hosts`, `production-pattern`) and hosts that miss `staging-pattern`, before any request.
 
-The workflow passes these variables to the specs, and no others:
+The workflow passes these variables to the specs, and no others besides `PATH` and npm's `npm_config_update_notifier`:
 
 | Variable | What it is |
 |---|---|
@@ -45,6 +45,8 @@ The workflow passes these variables to the specs, and no others:
 | `E2E_TEST_USER`, `E2E_TEST_PASSWORD` | Test user 1 |
 | `E2E_TEST_USER_2`, `E2E_TEST_PASSWORD_2` | Test user 2 (`tenant-isolation`) |
 | `E2E_AI_RESULTS` | Directory for `tenant-isolation.jsonl` |
+| `PLAYWRIGHT_JSON_OUTPUT_FILE`, `PLAYWRIGHT_JUNIT_OUTPUT_FILE` | Where the reports go |
+| `MAX_STEPS`, `SWEEP_PROMPT` | The sweep's limit and instruction |
 | `CI` | `true` |
 
 ## Retries
@@ -54,21 +56,21 @@ The run uses `--retries 1`:
 - a test that passes on its retry is reported as an unstable AI step (a warning);
 - a test that fails twice is reported as a step to replace with a deterministic one (an error).
 
-It is not retried again. The job stays green either way (rule 5).
+It is not retried again. The job stays green either way (rule 5). A failed dependency project, such as `setup`, counts as failed: the tests that need it did not run.
 
 ## Tenant isolation (Step 37)
 
 With `tenant-isolation: true`, the project named `tenant-isolation` runs too:
 
-1. User 1 creates objects with plain Playwright.
-2. User 2 opens each one's URL in Stagehand.
-3. `extract` reports whether the object is shown.
-4. The spec records `{url, status, shown}` with `recordTenantResult`.
+1. User 1 creates objects with plain Playwright, each with a unique value such as a title with a timestamp.
+2. User 2 opens each one's URL in Stagehand, after the spec checks that user 2 is signed in.
+3. The spec looks for the unique value on the page with Playwright (`found`), and `extract` asks the model whether the object is shown (`shown`).
+4. The spec records `{url, status, found, shown}` with `recordTenantResult(testInfo, ...)`, which adds the test id and the attempt. Only each test's last attempt counts, so a retry does not count one read twice.
 
 What happens next depends on the result:
 
-- **HTTP 2xx and shown:** a confirmed cross-tenant read, a Critical under Step 25. In a private repository it opens or updates the `E2E tenant isolation: <host>` issue with `security-finding` and `sla:critical`.
-- **Shown without a 2xx response:** `ai-informational`, for a person to check (rule 6).
+- **HTTP 2xx and found:** a confirmed cross-tenant read, a Critical under Step 25. In a private repository it opens or updates the `E2E tenant isolation: <host>` issue with `security-finding` and `sla:critical`. A later run without a confirmed read only comments on that issue; a person closes it once fixed.
+- **Shown or found without that evidence:** `ai-informational`, for a person to check (rule 6). A single-page app that answers 200 for every path needs `found`, not the status, to tell a read from a refusal.
 
 Two test accounts in two tenants are needed: `E2E_TEST_USER` / `E2E_TEST_PASSWORD` and `E2E_TEST_USER_2` / `E2E_TEST_PASSWORD_2`.
 
@@ -77,26 +79,29 @@ Two test accounts in two tenants are needed: `E2E_TEST_USER` / `E2E_TEST_PASSWOR
 With `sweep: true`, on `release` and `workflow_dispatch` events only, a Stagehand agent works through `sweep-prompt` against `target-url`.
 
 - **Its limits:** `sweep-max-steps` (default 40) and `run-minutes`. Its system prompt keeps it on the target's origin and forbids payments, deletions, invitations and account changes. Those are instructions to the model, not a boundary; the sandbox below is the boundary.
-- **Its output:** the report and trace are in the `<artifact-name>-sweep` artefact. Triage them under Step 25 before the release. They stay `ai-informational` until a person reproduces a finding.
+- **Its output:** the agent's report (`results/sweep.json`) and what Stagehand sent to the model (`inference_summary/`) are in the `<artifact-name>-sweep` artefact; the sweep records no Playwright trace. A sweep stopped by `run-minutes` keeps the report so far. Triage them under Step 25 before the release. They stay `ai-informational` until a person reproduces a finding.
 
 ## Sandbox and egress (rule 8)
 
 [`.github/actions/e2e-ai/sandbox.sh`](../.github/actions/e2e-ai/sandbox.sh) creates a Linux user, `e2eai`, without sudo or the docker group. The tests and the sweep run as that user. iptables `OUTPUT` rules on its uid allow only:
 
-- loopback;
+- `127.0.0.0/8` and `::1`;
 - the target's addresses;
 - the model endpoint's addresses (`api.anthropic.com`, or `model-base-url`);
+- the addresses of each host in `allowed-hosts`: the staging app's API, SSO or asset hosts. The guard refuses one that is in `blocked-hosts` or matches `production-pattern`;
 - the runner's DNS resolvers.
 
-They reject everything else, including the runner's own address and the cloud metadata service. The rules cover every process the user starts: the test runner holding the key, the browser, and whatever a page makes the browser fetch.
+They reject everything else, including the runner's other addresses and the cloud metadata service. The rules cover every process the user starts: the test runner holding the key, the browser, and whatever a page makes the browser fetch.
 
 The sandbox gets the workspace without `.git` and only the variables in the table above, through a file only it can read. The runner's token never reaches it.
 
 Limits:
 
+- IPv4 only: the target, the model and the allowed hosts need IPv4 addresses, and IPv6 other than `::1` is rejected.
 - Addresses are resolved once, at the start. A target behind a CDN whose addresses change during the run loses them. Other sites on the same CDN addresses stay reachable.
 - DNS through the runner's resolvers stays open and can carry data out.
-- Loopback stays open, so services listening on the runner's loopback are reachable. A target or mock on `127.0.0.1` needs it.
+- `127.0.0.0/8` stays open, so services listening on the runner's loopback are reachable. A target or mock on `127.0.0.1` needs it.
+- The key, the passwords and Chromium share the sandbox user. Chromium runs without its own sandbox (Ubuntu 24.04 restricts the user namespaces it needs), so a page that exploits the browser can read the key. The egress rules still bind it.
 - Install, the browser download and the artefact upload run as the runner user, outside the sandbox: the npm registry, `cdn.playwright.dev` and GitHub.
 
 ## Audit log and retention (rule 7)
@@ -107,7 +112,7 @@ The artefact (`e2e-ai`, and `e2e-ai-sweep` for the sweep) is the audit log. It h
 - a Playwright trace of each Stagehand page: screenshots, DOM snapshots and actions;
 - `inference_summary/`: what Stagehand sent to the model and what came back.
 
-Before upload, every copy of the key and the test passwords is replaced, in plain, JSON-escaped, URL-encoded and HTML-escaped forms, and inside zipped traces. Classify the artefact by what the screenshots show (Step 23, [docs/data-classification.md](data-classification.md)). `retention-days` defaults to 7 for that reason. In a public repository anyone can download it, so the workflow refuses to run there unless `allow-public-repo: true`.
+Before upload, the key, the test passwords and the signed-in users' cookie and localStorage values (from the storage-state files in `playwright/.auth/`) are replaced where they appear as written, JSON-escaped, URL-encoded or HTML-escaped, in files and inside zipped traces. Another encoding, such as base64, is not caught. The results are copied out as the sandbox user, regular files only, so a link the sandbox made is never followed. Classify the artefact by what the screenshots show (Step 23, [docs/data-classification.md](data-classification.md)). `retention-days` defaults to 7 for that reason. In a public repository anyone can download it, so the workflow refuses to run there unless `allow-public-repo: true`.
 
 ## Recording tests with Playwright MCP
 

@@ -32,6 +32,16 @@ const stagehand = new Stagehand({
 });
 
 const result = { completed: false, steps: 0, message: '', actions: [] };
+const save = () => {
+  fs.mkdirSync(env.E2E_AI_RESULTS, { recursive: true });
+  fs.writeFileSync(path.join(env.E2E_AI_RESULTS, 'sweep.json'), JSON.stringify(result, null, 2));
+};
+// run-minutes ends the run with SIGTERM: keep the report so far (finally does not run on a signal).
+process.once('SIGTERM', () => {
+  result.message ||= 'stopped after run-minutes';
+  save();
+  process.exit(143);
+});
 try {
   await stagehand.init();
   const page = stagehand.context.pages()[0];
@@ -56,6 +66,5 @@ try {
   process.exitCode = 1;
 } finally {
   await stagehand.close().catch(() => {});
-  fs.mkdirSync(env.E2E_AI_RESULTS, { recursive: true });
-  fs.writeFileSync(path.join(env.E2E_AI_RESULTS, 'sweep.json'), JSON.stringify(result, null, 2));
+  save();
 }

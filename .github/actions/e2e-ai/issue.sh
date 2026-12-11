@@ -11,6 +11,8 @@
 # object is confirmed: security-finding and sla:critical (a cross-tenant
 # read is a Critical under Step 25). A read the model reported without a 2xx
 # response is ai-informational (rule 6). Labels come from this fixed list.
+# A confirmed issue is never downgraded: a later run without a confirmed
+# read only comments, and a person closes the issue once it is fixed.
 # The URLs are the ones the tests opened; they go into code spans.
 set -euo pipefail
 FINDINGS="$1"
@@ -21,7 +23,8 @@ if [ "$(gh api "repos/${REPO}" --jq .private)" != "true" ]; then
 fi
 HOST="$(python3 -I -c 'import sys, urllib.parse; print(urllib.parse.urlsplit(sys.argv[1]).netloc)' "${TARGET}")"
 TITLE="E2E tenant isolation: ${HOST}"
-if [ "$(jq '[.[] | select(.confirmed)] | length' "${FINDINGS}")" -gt 0 ]; then
+CONFIRMED="$(jq '[.[] | select(.confirmed)] | length' "${FINDINGS}")"
+if [ "${CONFIRMED}" -gt 0 ]; then
   LABELS="e2e-tenant-isolation,security-finding,sla:critical"
 else
   LABELS="e2e-tenant-isolation,ai-informational"
@@ -31,9 +34,9 @@ BODY="$(jq -r --arg host "${HOST}" --arg run "${RUN_URL}" '
   def table: if length == 0 then "None.\n"
     else "| Object | HTTP status |\n|---|---|\n" + (map("| \(.url | cell) | \(.status) |") | join("\n")) + "\n" end;
   "The tenant-isolation tests on **\($host)** (staging) signed in as test user 2 and opened objects test user 1 had just created.\n\n" +
-  "### Confirmed cross-tenant reads\n\nHTTP 2xx, and the model read the object on the page. Fix under the Step 25 SLA (Critical).\n\n" +
+  "### Confirmed cross-tenant reads\n\nHTTP 2xx, and the test found user 1'"'"'s data on the page. Fix under the Step 25 SLA (Critical).\n\n" +
   (map(select(.confirmed)) | table) +
-  "\n### AI-informational\n\nThe model read the object as shown, without a 2xx response: check by hand (docs/ai-security-agent-rule.md, rule 6).\n\n" +
+  "\n### AI-informational\n\nThe model or the test saw the object without the evidence above: check by hand (docs/ai-security-agent-rule.md, rule 6).\n\n" +
   (map(select(.confirmed | not)) | table) +
   "\nScreenshots, the Playwright trace and what the model was sent are in the artefact of the run: \($run)\n\n" +
   "Label this issue `ai-review:true-positive` or `ai-review:false-positive` once a person has checked it (rule 9)."' "${FINDINGS}")"
@@ -57,10 +60,18 @@ if [ -z "${existing}" ]; then
   gh issue create -R "${REPO}" --title "${TITLE}" --label "${LABELS}" --body "${BODY}"
 else
   number="$(jq -r .number <<< "${existing}")"
-  # Managed labels that no longer apply come off (only ones the issue has, so the label exists).
-  stale="$(jq -r --arg keep "${LABELS}" '[.labels[]?.name] - ($keep | split(","))
-    | map(select(. == "security-finding" or . == "ai-informational" or . == "sla:critical")) | join(",")' <<< "${existing}")"
-  gh issue edit "${number}" -R "${REPO}" --body "${BODY}" --add-label "${LABELS}" ${stale:+--remove-label "${stale}"} > /dev/null
-  gh issue comment "${number}" -R "${REPO}" --body "Seen again in ${RUN_URL}." > /dev/null
+  was_confirmed="$(jq '[.labels[]?.name] | index("security-finding") != null' <<< "${existing}")"
+  if [ "${CONFIRMED}" -gt 0 ]; then
+    # Now confirmed: ai-informational comes off (only if the issue has it, so the label exists).
+    stale="$(jq -r '[.labels[]?.name] | map(select(. == "ai-informational")) | join(",")' <<< "${existing}")"
+    gh issue edit "${number}" -R "${REPO}" --body "${BODY}" --add-label "${LABELS}" ${stale:+--remove-label "${stale}"} > /dev/null
+    gh issue comment "${number}" -R "${REPO}" --body "Seen again in ${RUN_URL}." > /dev/null
+  elif [ "${was_confirmed}" = true ]; then
+    # The body keeps the confirmed evidence; this run's reads are in its artefact.
+    gh issue comment "${number}" -R "${REPO}" --body "No confirmed read in ${RUN_URL}; ai-informational reads are in its summary. The confirmed reads above stand until a person closes this issue." > /dev/null
+  else
+    gh issue edit "${number}" -R "${REPO}" --body "${BODY}" --add-label "${LABELS}" > /dev/null
+    gh issue comment "${number}" -R "${REPO}" --body "Seen again in ${RUN_URL}." > /dev/null
+  fi
   echo "Updated #${number}."
 fi

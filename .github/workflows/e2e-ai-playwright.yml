@@ -51,6 +51,10 @@ on:
         description: 'Space-separated hosts that are refused, with their subdomains (your production hosts)'
         default: ''
         type: string
+      allowed-hosts:
+        description: 'Space-separated hosts the browser may also reach besides target-url and the model (the staging API, SSO or asset hosts); checked against blocked-hosts and production-pattern'
+        default: ''
+        type: string
       staging-pattern:
         description: 'Regular expression; the target host must match it, or the run is refused'
         default: '(^|[.-])(staging|stage|stg|dev|test|qa|uat|preview|sandbox)([.-]|$)|^localhost$|^127\.'
@@ -207,6 +211,7 @@ jobs:
           ALLOW: ${{ inputs.staging-pattern }}
           PATTERN: ${{ inputs.production-pattern }}
           BLOCKED: ${{ inputs.blocked-hosts }}
+          ALLOWED: ${{ inputs.allowed-hosts }}
           MINUTES: ${{ inputs.run-minutes }}
           TIMEOUT: ${{ inputs.timeout-minutes }}
         run: |
@@ -214,10 +219,18 @@ jobs:
           python3 -I .sparkgeo-github-actions/.github/actions/dast-report/guard.py --target "${TARGET}" --allow "${ALLOW}" --pattern "${PATTERN}"
           host="$(python3 -I -c 'import sys, urllib.parse; print((urllib.parse.urlsplit(sys.argv[1]).hostname or "").lower())' "${TARGET}")"
           read -ra blocked <<< "${BLOCKED,,}"
-          for b in "${blocked[@]}"; do
-            b="${b%.}"
-            if [ "${host}" = "${b}" ] || [[ "${host}" == *".${b}" ]]; then
-              echo "::error title=e2e-ai::${host} is in blocked-hosts (${b}): refused before any request"; exit 1
+          read -ra allowed <<< "${ALLOWED,,}"
+          for h in "${host}" "${allowed[@]}"; do
+            h="${h%.}"
+            for b in "${blocked[@]}"; do
+              b="${b%.}"
+              if [ "${h}" = "${b}" ] || [[ "${h}" == *".${b}" ]]; then
+                echo "::error title=e2e-ai::${h} is in blocked-hosts (${b}): refused before any request"; exit 1
+              fi
+            done
+            # The sandbox may reach an allowed host: production stays out of it as it does for the target.
+            if [ "${h}" != "${host}" ] && python3 -I -c 'import re, sys; sys.exit(0 if re.search(sys.argv[2], sys.argv[1]) else 1)' "${h}" "${PATTERN}"; then
+              echo "::error title=e2e-ai::allowed-hosts entry ${h} matches production-pattern: refused"; exit 1
             fi
           done
           # Install and the browser download come first, the report after.
@@ -338,6 +351,7 @@ jobs:
           target-url: ${{ inputs.target-url }}
           model: ${{ inputs.model }}
           model-base-url: ${{ inputs.model-base-url }}
+          allowed-hosts: ${{ inputs.allowed-hosts }}
           llm-api-key: ${{ secrets.LLM_API_KEY }}
           test-user: ${{ secrets.E2E_TEST_USER }}
           test-password: ${{ secrets.E2E_TEST_PASSWORD }}
@@ -392,6 +406,7 @@ jobs:
           target-url: ${{ inputs.target-url }}
           model: ${{ inputs.model }}
           model-base-url: ${{ inputs.model-base-url }}
+          allowed-hosts: ${{ inputs.allowed-hosts }}
           llm-api-key: ${{ secrets.LLM_API_KEY }}
           run-minutes: ${{ inputs.run-minutes }}
           max-steps: ${{ inputs.sweep-max-steps }}

@@ -403,21 +403,30 @@ jobs:
         run: |
           set -euo pipefail
           S=.github/actions/e2e-ai/sandbox.sh
-          bash "${S}" setup e2eai-ci https://example.com/ https://api.anthropic.com/v1
-          python3 -m http.server 8097 --bind 127.0.0.1 > /dev/null 2>&1 &
+          bash "${S}" setup e2eai-ci https://example.com/ https://api.anthropic.com/v1 example.org
+          python3 -m http.server 8097 --bind 0.0.0.0 > /dev/null 2>&1 &
+          own="$(hostname -I | awk '{print $1}')"
           printf 'export PATH=/usr/bin:/bin\nexport GIVEN=yes\n' > "${RUNNER_TEMP}/ci.env"
           sudo install -m 600 -o e2eai-ci -g e2eai-ci "${RUNNER_TEMP}/ci.env" /home/e2eai-ci/ci.env
           try() { bash "${S}" run e2eai-ci /home/e2eai-ci/ci.env /tmp timeout 5 bash -c "exec 3<>/dev/tcp/$1/$2" 2> /dev/null; }
           fail=0
           try example.com 443 || { echo "::error title=e2e-ai::the sandbox user cannot reach the target"; fail=1; }
           try 127.0.0.1 8097 || { echo "::error title=e2e-ai::the sandbox user cannot reach loopback"; fail=1; }
+          try example.org 443 || { echo "::error title=e2e-ai::the sandbox user cannot reach a host in allowed-hosts"; fail=1; }
+          if try "${own}" 8097; then echo "::error title=e2e-ai::the sandbox user reaches the runner's own address ${own}"; fail=1; fi
+          uid="$(id -u e2eai-ci)"
+          grep -q -- "--uid-owner ${uid} -j REJECT" <<< "$(sudo ip6tables -S OUTPUT)" \
+            || { echo "::error title=e2e-ai::no IPv6 REJECT rule for the sandbox user"; fail=1; }
+          # A second setup on a reused runner replaces the rules rather than stacking them.
+          bash "${S}" setup e2eai-ci https://example.com/ https://api.anthropic.com/v1 example.org > /dev/null
+          [ "$(sudo iptables -S OUTPUT | grep -c -- "--uid-owner ${uid} ")" = "$(grep -c '^iptables ' "${RUNNER_TEMP}/e2e-ai-egress-e2eai-ci.rules")" ] \
+            || { echo "::error title=e2e-ai::a second setup left the first setup's rules behind"; fail=1; }
           if try 1.1.1.1 80; then echo "::error title=e2e-ai::the sandbox user reaches 1.1.1.1"; fail=1; fi
           if try 169.254.169.254 80; then echo "::error title=e2e-ai::the sandbox user reaches the metadata address"; fail=1; fi
           timeout 5 bash -c 'exec 3<>/dev/tcp/1.1.1.1/80' || { echo "::error title=e2e-ai::the rules block the runner user too"; fail=1; }
           seen="$(bash "${S}" run e2eai-ci /home/e2eai-ci/ci.env /tmp bash -c 'echo "${GIVEN:-}|${SECRET_ON_RUNNER:-}|${GITHUB_TOKEN:-}|$(id -un)"')"
           [ "${seen}" = "yes|||e2eai-ci" ] || { echo "::error title=e2e-ai::the sandbox saw '${seen}' (want 'yes|||e2eai-ci')"; fail=1; }
           if bash "${S}" run e2eai-ci /home/e2eai-ci/ci.env /tmp sudo -n true 2> /dev/null; then echo "::error title=e2e-ai::the sandbox user has sudo"; fail=1; fi
-          uid="$(id -u e2eai-ci)"
           bash "${S}" remove e2eai-ci
           if id e2eai-ci > /dev/null 2>&1; then echo "::error title=e2e-ai::remove left the user"; fail=1; fi
           if grep -q -- "--uid-owner ${uid} " <<< "$(sudo iptables -S OUTPUT; sudo ip6tables -S OUTPUT)"; then echo "::error title=e2e-ai::remove left rules behind"; fail=1; fi
@@ -480,6 +489,76 @@ jobs:
           if grep -rq 'mock-key-not-a-secret' "${OUT}"; then echo "::error title=e2e-ai::the key is in the results"; exit 1; fi
           grep -q '"x-api-key": "mock-key-not-a-secret"' "${MOCK_LOG}" || { echo "::error title=e2e-ai::the key did not reach the model endpoint"; exit 1; }
 
+  # The tenant-isolation project against the fixture app with LEAKY=1, which
+  # drops its owner check (#182): the composite must report one confirmed
+  # cross-tenant read, from the retry's last attempt only. The app runs
+  # outside the sandbox; the fixture's playwright.config reuses it.
+  e2e-ai-leaky:
+    name: E2E AI tenant isolation (leaky app)
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Start the leaky fixture app
+        env:
+          LEAKY: "1"
+          E2E_TEST_USER: ci-user
+          E2E_TEST_PASSWORD: fixture-password-not-a-secret
+          E2E_TEST_USER_2: ci-user-2
+          E2E_TEST_PASSWORD_2: fixture-password-2-not-a-secret
+        run: |
+          set -euo pipefail
+          (cd tests/e2e-ai/fixtures/project && nohup node server.js > "${RUNNER_TEMP}/app.log" 2>&1 &)
+          for _ in $(seq 50); do curl -sf http://127.0.0.1:4173/ > /dev/null && exit 0; sleep 0.2; done
+          echo "::error title=e2e-ai::the fixture app did not start"; exit 1
+
+      - id: pw
+        uses: ./.github/actions/playwright
+        with:
+          working-directory: tests/e2e-ai/fixtures/project
+          install-command: npm ci --ignore-scripts
+          install-only: 'true'
+
+      - id: ai
+        uses: ./.github/actions/e2e-ai
+        with:
+          mode: tests
+          working-directory: tests/e2e-ai/fixtures/project
+          playwright-bin: ${{ steps.pw.outputs.playwright-bin }}
+          projects: tenant-isolation
+          target-url: http://127.0.0.1:4173
+          model-base-url: http://127.0.0.1:4174/v1
+          llm-api-key: mock-key-not-a-secret
+          test-user: ci-user
+          test-password: fixture-password-not-a-secret
+          test-user-2: ci-user-2
+          test-password-2: fixture-password-2-not-a-secret
+          run-minutes: 10
+          artifact-name: e2e-ai-leaky-ci
+          retention-days: 1
+
+      - name: Check the outputs
+        env:
+          GOT: ${{ steps.ai.outputs.total }}|${{ steps.ai.outputs.failed }}|${{ steps.ai.outputs.cross-tenant }}|${{ steps.ai.outputs.cross-tenant-informational }}
+          OUT: ${{ steps.ai.outputs.out }}
+        run: |
+          set -euo pipefail
+          [ "${GOT}" = "1|1|1|0" ] || { echo "::error title=e2e-ai::leaky app outputs '${GOT}' (want '1|1|1|0': one test failed twice, one confirmed read)"; exit 1; }
+          [ "$(jq 'length' "${OUT}/tenant-findings.json")" = 1 ] || { echo "::error title=e2e-ai::the retry counted the read twice"; exit 1; }
+          if grep -rqaE 'fixture-password(-2)?-not-a-secret|mock-key-not-a-secret' "${OUT}"; then
+            echo "::error title=e2e-ai::a test password or the key is in the results"; exit 1
+          fi
+
   # e2e-ai-playwright.yml end to end (#182) with the fixture project in
   # tests/e2e-ai/fixtures/project: the guard, the install, the ai and
   # tenant-isolation projects as the sandbox user, against the notes app and
@@ -496,6 +575,7 @@ jobs:
       working-directory: tests/e2e-ai/fixtures/project
       target-url: http://127.0.0.1:4173
       model-base-url: http://127.0.0.1:4174/v1
+      install-command: npm ci --ignore-scripts
       tenant-isolation: true
       environment: ''
       require-key: true

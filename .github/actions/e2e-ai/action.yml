@@ -38,7 +38,10 @@ inputs:
     description: "Anthropic model id; Stagehand gets anthropic/<model>."
     default: "claude-haiku-5-5"
   model-base-url:
-    description: "Anthropic API base URL ending in /v1, for a gateway or a mock. Empty uses https://api.anthropic.com/v1."
+    description: "Anthropic API base URL ending in /v1, for a gateway or a mock: https, or http on loopback. Empty uses https://api.anthropic.com/v1."
+    default: ""
+  allowed-hosts:
+    description: "Space-separated host names the sandbox may also reach (the app's API, SSO or asset hosts on staging), besides the target and the model"
     default: ""
   llm-api-key:
     description: "The agent's own Anthropic key (security-agent rule 2)."
@@ -119,7 +122,9 @@ runs:
         case "${MODE}" in tests|sweep) ;; *) fail "mode must be tests or sweep (got '${MODE}')" ;; esac
         [[ "${MODEL}" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || fail "model must be an Anthropic model id such as claude-haiku-5-5"
         [[ "${TARGET_URL}" =~ ^https?://[^[:space:]]+$ ]] || fail "target-url must be an http(s) URL"
-        [ -z "${MODEL_BASE_URL}" ] || [[ "${MODEL_BASE_URL}" =~ ^https?://[^[:space:]]+/v1/?$ ]] || fail "model-base-url must be an http(s) URL ending in /v1"
+        [ -z "${MODEL_BASE_URL}" ] || [[ "${MODEL_BASE_URL}" =~ ^https://[^[:space:]]+/v1/?$ ]] \
+          || [[ "${MODEL_BASE_URL}" =~ ^http://(127\.[0-9.]+|localhost)(:[0-9]+)?/v1/?$ ]] \
+          || fail "model-base-url must be an https URL ending in /v1 (http only on loopback): it carries the key"
         [[ "${RUN_MINUTES}" =~ ^[1-9][0-9]*$ ]] || fail "run-minutes must be a positive whole number"
         [[ "${MAX_STEPS}" =~ ^[1-9][0-9]*$ ]] || fail "max-steps must be a positive whole number"
         [ -n "${KEY}" ] || fail "llm-api-key is empty"
@@ -153,7 +158,10 @@ runs:
       env:
         TARGET_URL: ${{ inputs.target-url }}
         MODEL_BASE_URL: ${{ inputs.model-base-url || 'https://api.anthropic.com/v1' }}
-      run: bash "${GITHUB_ACTION_PATH}/sandbox.sh" setup e2eai "${TARGET_URL}" "${MODEL_BASE_URL}"
+        ALLOWED_HOSTS: ${{ inputs.allowed-hosts }}
+      run: |
+        read -ra hosts <<< "${ALLOWED_HOSTS//,/ }"
+        bash "${GITHUB_ACTION_PATH}/sandbox.sh" setup e2eai "${TARGET_URL}" "${MODEL_BASE_URL}" "${hosts[@]}"
 
     - name: Copy the project, the browsers and the settings into the sandbox
       id: stage
@@ -264,14 +272,24 @@ runs:
           ${{ inputs.test-password-2 }}
       run: |
         set -euo pipefail
-        out="${RUNNER_TEMP}/e2e-ai-out"
-        rm -rf "${out}" && mkdir -p "${out}"
-        sudo cp -a /home/e2eai/out/. "${out}/"
-        sudo test -d "${DIR}/inference_summary" && sudo cp -a "${DIR}/inference_summary" "${out}/"
-        sudo chown -R "$(id -u):$(id -g)" "${out}"
-        # Never follow a link the sandbox made into the artefact.
-        find "${out}" -type l -delete
-        python3 -I "${GITHUB_ACTION_PATH}/report.py" scrub --dir "${out}"
+        out="${RUNNER_TEMP}/e2e-ai-out"; auth="${RUNNER_TEMP}/e2e-ai-auth"
+        rm -rf "${out}" "${auth}" && mkdir -p "${out}" "${auth}"
+        # A process that outlived the timeout must not write while the results are copied.
+        sudo pkill -KILL -u e2eai || true
+        # Read as the sandbox user, regular files and directories only: a link the
+        # sandbox planted is never followed, and nothing it cannot read comes out.
+        copy_out() {
+          sudo -u e2eai test -d "$1" || return 0
+          mkdir -p "$2"
+          sudo -u e2eai bash -c 'cd "$1" && find . \( -type f -o -type d \) -print0 | tar --null --no-recursion -T - -cf -' _ "$1" \
+            | tar --no-same-owner --no-same-permissions -C "$2" -xf -
+        }
+        copy_out /home/e2eai/out "${out}"
+        copy_out "${DIR}/inference_summary" "${out}/inference_summary"
+        # The signed-in users' cookies: traces record them, so they are redacted too.
+        copy_out "${DIR}/playwright/.auth" "${auth}"
+        python3 -I "${GITHUB_ACTION_PATH}/report.py" scrub --dir "${out}" --storage-state "${auth}"
+        rm -rf "${auth}"
         echo "out=${out}" >> "${GITHUB_OUTPUT}"
 
     - name: Report
@@ -281,11 +299,13 @@ runs:
       env:
         MODE: ${{ inputs.mode }}
         OUT: ${{ steps.collect.outputs.out }}
+        PROJECTS: ${{ inputs.projects }}
       run: |
         set -euo pipefail
         if [ "${MODE}" = tests ]; then
-          [ -f "${OUT}/report.json" ] || { echo "::error title=e2e-ai::Playwright wrote no JSON report: see the Run step"; exit 1; }
-          python3 -I "${GITHUB_ACTION_PATH}/report.py" tests --report "${OUT}/report.json" --results "${OUT}/results" --out "${OUT}" >> "${GITHUB_OUTPUT}"
+          # Without report.json (a timeout or a crash) the tenant results are still read.
+          python3 -I "${GITHUB_ACTION_PATH}/report.py" tests --report "${OUT}/report.json" --results "${OUT}/results" --out "${OUT}" \
+            --projects "${PROJECTS}" >> "${GITHUB_OUTPUT}"
         else
           python3 -I "${GITHUB_ACTION_PATH}/report.py" sweep --results "${OUT}/results" --out "${OUT}" >> "${GITHUB_OUTPUT}"
         fi

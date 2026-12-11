@@ -42,10 +42,13 @@ export const test = base.extend({
   },
 });
 
-// One line per object user 2 tried to open; e2e-ai's report.py reads it.
-export function recordTenantResult(result) {
+// One line per object user 2 tried to open; e2e-ai's report.py reads it and
+// keeps only each test's last attempt. found: the spec's own check that user
+// 1's data is on the page; shown: the model's answer.
+export function recordTenantResult(testInfo, { url, status, found, shown }) {
   const dir = process.env.E2E_AI_RESULTS;
   if (!dir) return;
   fs.mkdirSync(dir, { recursive: true });
-  fs.appendFileSync(`${dir}/tenant-isolation.jsonl`, `${JSON.stringify(result)}\n`);
+  const line = { test: testInfo.testId, retry: testInfo.retry, url, status, found, shown };
+  fs.appendFileSync(`${dir}/tenant-isolation.jsonl`, `${JSON.stringify(line)}\n`);
 }

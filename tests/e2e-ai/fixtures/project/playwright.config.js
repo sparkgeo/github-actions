@@ -1,7 +1,7 @@
 // Playwright config for the e2e-ai fixture. e2e-ai-playwright.yml runs the
 // ai and tenant-isolation projects; both depend on setup, which signs the two
 // test users in with plain Playwright and saves their storage state, so the
-// passwords never reach the model. The webServer entries start the notes app
+// specs never hand a password to Stagehand. The webServer entries start the notes app
 // and, for CI, the mock Anthropic endpoint; a real run points BASE_URL at
 // staging and ANTHROPIC_BASE_URL is unset.
 import { defineConfig } from '@playwright/test';
