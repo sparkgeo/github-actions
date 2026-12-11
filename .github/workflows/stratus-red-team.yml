@@ -142,8 +142,18 @@ jobs:
           TIMEOUT: ${{ inputs.timeout-minutes }}
           SCRIPT: ${{ inputs.alert-check-script }}
           DRY_RUN: ${{ inputs.dry-run }}
+          EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
+          # A real run executes the repository's alert check and test-case
+          # choices with the sandbox role: only from events whose code is on a
+          # branch already, never from a pull request's head.
+          if [ "${DRY_RUN}" != "true" ]; then
+            case "${EVENT}" in
+              schedule|workflow_dispatch|workflow_run|push|release) ;;
+              *) echo "::error title=stratus::a real run is not allowed on ${EVENT}: call it from schedule, workflow_dispatch, workflow_run, push or release (dry-run: true works on any event)"; exit 1 ;;
+            esac
+          fi
           [ "${PLATFORM}" = "aws" ] || { echo "::error title=stratus::platform '${PLATFORM}' is not supported yet; use aws"; exit 1; }
           if ! [[ "${WINDOW}" =~ ^[0-9]+$ ]] || [ "${WINDOW}" -gt 240 ]; then
             echo "::error title=stratus::alert-window-minutes must be 0-240"; exit 1
