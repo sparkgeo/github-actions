@@ -14,7 +14,8 @@ strict rule it does not count as acknowledged. Writes a Markdown summary to
 --comment (at most MAX_ROWS table rows; the job summary has them all) and
 prints violation-count, acknowledged-count, weak-count and blocking-count for
 GITHUB_OUTPUT. Exits 0, 1 (a strict rule blocks) or 2 (a rules file that does
-not exist, an unreadable report).
+not exist, an unreadable report, or STRICT set and no NIST 800-53 plugin
+report, so the strict rules were never evaluated).
 """
 
 import argparse
@@ -103,6 +104,10 @@ def main():
         fail(f"cannot read {args.report}: {err}")
     rows, counts = [], {"violation": 0, "acknowledged": 0, "weak": 0, "blocking": 0}
     nist = [p for p in report.get("pluginReports", []) if p.get("pluginName", "").startswith("NIST.800.53.R5")]
+    if not nist and strict:
+        # Clean and unregistered look the same here; a gate that cannot tell them apart must not pass.
+        fail("strict-rules are set but the validation report has no NIST.800.53.R5 plugin report, so they were not "
+             "checked. The app must add NIST80053R5Checks when CDK_NAG=1 (see docs/examples/dr/cdk).")
     if not nist:
         # aws-cdk-lib writes the report on every synth (its CloudFormation Validate plugin always runs) and leaves
         # out a plugin with nothing to say, so no NIST report means a fully clean app or cdk-nag not registered.

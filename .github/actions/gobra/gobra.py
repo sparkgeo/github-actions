@@ -33,6 +33,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 
 ERR = re.compile(r"Error at: <(?P<file>[^:>]+):(?P<line>\d+):(?P<col>\d+)> (?P<msg>.*)$")
 PARSE = re.compile(r"no viable alternative|mismatched input|extraneous input|token recognition error|missing '", re.I)
@@ -57,15 +58,27 @@ def cell(text):
     return text.replace("|", "\\|")
 
 
+def _contained(path, *roots):
+    """Resolve path and refuse it unless it sits under one of roots (default: workspace, runner temp, system temp)."""
+    roots = roots or (os.environ.get("GITHUB_WORKSPACE") or os.getcwd(), os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), tempfile.gettempdir())
+    p = os.path.realpath(path)
+    for r in roots:
+        r = os.path.realpath(r)
+        if p == r or p.startswith(r + os.sep):
+            return p
+    raise SystemExit(f"::error::path {path!r} is outside the workspace and runner temp")
+
+
 def in_annotation(paths, line):
     """A parse error on a `//@` line is an annotation mistake, not Go that
     Gobra cannot read. (A contract left open at the end of the file reports
     <EOF>; category() handles that.)"""
     for path in paths:
         try:
-            with open(path, encoding="utf-8", errors="ignore") as fh:
+            # the path comes from Gobra's output: only files in the checked-out tree
+            with open(_contained(path, os.getcwd()), encoding="utf-8", errors="ignore") as fh:
                 lines = fh.read().split("\n")
-        except OSError:
+        except (OSError, SystemExit):
             continue
         return 0 < line <= len(lines) and lines[line - 1].lstrip().startswith(("//@", "/*@"))
     return False
@@ -88,7 +101,7 @@ LOGLINE = re.compile(r"^\d\d:\d\d:\d\d\.\d+ \[")
 
 def parse(a):
     errors = []
-    with open(a.log, encoding="utf-8", errors="ignore") as fh:
+    with open(_contained(a.log), encoding="utf-8", errors="ignore") as fh:
         for l in fh:
             l = l.rstrip()
             m = ERR.search(l)
@@ -128,7 +141,7 @@ def brief(a):
     def jload(path):
         """Present but unparseable -> None, recorded so the gate fails closed."""
         try:
-            with open(path, encoding="utf-8") as fh:
+            with open(_contained(path, art), encoding="utf-8") as fh:
                 return json.load(fh)
         except (OSError, ValueError):
             unreadable.append(os.path.basename(path))
@@ -138,24 +151,24 @@ def brief(a):
                         if f.startswith("gobra-") and f.endswith(".json")) if x is not None]
     # every package in scope must have a result: a crashed verify step leaves none
     try:
-        with open(f"{art}/packages.txt", encoding="utf-8") as fh:
+        with open(_contained(f"{art}/packages.txt", art), encoding="utf-8") as fh:
             wanted = [l.strip() for l in fh if l.strip()]
     except FileNotFoundError:
         wanted = []
     done = {p["package"] for p in pkgs}
     skipped = set()
     try:
-        with open(f"{art}/skipped.txt", encoding="utf-8") as fh:
+        with open(_contained(f"{art}/skipped.txt", art), encoding="utf-8") as fh:
             skipped = {l.strip() for l in fh if l.strip()}
     except FileNotFoundError:
         pass
     no_result = [p for p in wanted if p not in done and p not in skipped]
     try:
-        with open(f"{art}/scope-error.txt", encoding="utf-8") as fh:
+        with open(_contained(f"{art}/scope-error.txt", art), encoding="utf-8") as fh:
             scope_errors = [l.strip() for l in fh if l.strip()]
     except FileNotFoundError:
         scope_errors = []
-    with open(f"{art}/gobra.json", "w") as fh:
+    with open(_contained(f"{art}/gobra.json", art), "w") as fh:
         json.dump(pkgs, fh, indent=1)
     errs = [dict(e, package=p["package"]) for p in pkgs for e in p["errors"]]
     by = {c: [e for e in errs if e["category"] == c] for c in ("verification", "unsupported", "typecheck")}
@@ -184,7 +197,7 @@ def brief(a):
                   "annotations (ghost code may only call `pure` functions) or the construct named.", ""]
     M += ["> Gobra proofs cover the annotated package only, under Gobra's model of Go; calls into unannotated "
           "packages are trusted.", "", "Rungs and verdicts: docs/verification.md."]
-    with open(f"{art}/verify-brief.md", "w", encoding="utf-8") as fh:
+    with open(_contained(f"{art}/verify-brief.md", art), "w", encoding="utf-8") as fh:
         fh.write("\n".join(M) + "\n")
     fail, warn = [], []
     if by["verification"]:
@@ -207,11 +220,11 @@ def brief(a):
     gobra = None if not pkgs and not no_result else (1 if fail else 0)
     summary = {"gobra": gobra, "gobra_unsupported": None if gobra is None else len(by["unsupported"]),
                "strict": True, "tool": "gobra"}
-    with open(f"{art}/summary.json", "w") as fh:
+    with open(_contained(f"{art}/summary.json", art), "w") as fh:
         json.dump(summary, fh, indent=2)
         fh.write("\n")
     # the workflow posts the brief first and gates on gate.json last
-    with open(f"{art}/gate.json", "w") as fh:
+    with open(_contained(f"{art}/gate.json", art), "w") as fh:
         json.dump({"tier": "standard", "fail": fail, "warn": warn}, fh, indent=2)
         fh.write("\n")
     gh_out = os.environ.get("GITHUB_OUTPUT")

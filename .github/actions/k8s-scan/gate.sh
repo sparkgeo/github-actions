@@ -13,7 +13,7 @@
 # CRITICAL; high -> HIGH+; medium -> MEDIUM+; low -> LOW, UNKNOWN and above.
 # Fails closed: a failed render or scan, or a result file that is not trivy
 # JSON, always fails; no result files fails unless the gate is none; a secret
-# fails unless the gate is none.
+# always fails (none is report-only for misconfigurations, never for secrets).
 #
 # Writes misconfiguration counts, secret-count and max-severity to
 # GITHUB_OUTPUT, a table to GITHUB_STEP_SUMMARY, and one annotation per
@@ -84,7 +84,7 @@ mapfile -t targets < <(jq -r '.Results[]?.Target // empty' "${files[@]}" | sort 
 present=()
 for t in "${targets[@]}"; do [ -f "${t}" ] && present+=("${t}"); done
 PRESENT="$(printf '%s\n' "${present[@]}" | jq -R . | jq -sc 'map(select(. != ""))')"
-SECRET_KIND=error; [ "${FAIL_ON}" = none ] && SECRET_KIND=warning
+SECRET_KIND=error
 
 jq -rn --argjson b "${BLOCK}" --argjson files "${PRESENT}" --arg sk "${SECRET_KIND}" "${JQ_DEFS}"'
   inputs
@@ -121,7 +121,7 @@ rc=0
 if [ "${SCAN_ERRORS}" -gt 0 ]; then
   echo "::error title=trivy::${SCAN_ERRORS} render or scan step(s) failed; see the errors above."; rc=1
 fi
-if [ "${FAIL_ON}" != none ] && [ "${SECRETS}" -gt 0 ]; then
+if [ "${SECRETS}" -gt 0 ]; then
   echo "::error title=trivy::${SECRETS} secret(s) found in chart sources or rendered overlays."; rc=1
 fi
 if [ "${BLOCKED}" -gt 0 ]; then

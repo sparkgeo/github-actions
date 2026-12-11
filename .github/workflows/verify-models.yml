@@ -109,6 +109,13 @@ jobs:
           # Blacksmith git mirror and leave this history unreadable.
           dissociate: true
 
+      - name: actions-ref is a commit SHA
+        shell: bash
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error title=actions-ref::actions-ref must be the 40-character commit SHA this workflow is pinned to, not a branch or tag"; exit 1; }
+
       # Load the composite actions at the caller-pinned ref into a fixed path,
       # then invoke them locally. Keeps the action reference immutable (no
       # mutable cross-repo @main) while honouring the repo's SHA-pin policy.
@@ -260,6 +267,7 @@ jobs:
         env:
           GATE: verify/gate.json
           MODELS: ${{ needs.models.result }}
+          BLOCKING: ${{ needs.models.outputs.blocking }}
         run: |
           # a violation never fails the models job (its composites run with gate
           # false), so a failed job means a step broke and some spec went unchecked
@@ -268,3 +276,5 @@ jobs:
           jq -r '.warn[] | "  warn: " + .' "${GATE}"
           jq -r '.fail[] | "  FAIL: " + .' "${GATE}"
           jq -e '.fail | length == 0' "${GATE}" > /dev/null
+          # gate.json comes from the job that ran the specs: its own output must agree.
+          [ "${BLOCKING}" = "0" ] || { echo "::error title=verify-models::verify job did not succeed with zero blocking (blocking '${BLOCKING}')"; exit 1; }

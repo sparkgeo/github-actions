@@ -36,6 +36,9 @@ Every PR that adds or modifies a workflow or composite action must satisfy all o
     an empty value (an unset variable) then fails the checkout instead of loading
     the default branch (#311). The fallback contains spaces, so git cannot create it
     as a branch or tag; never change it to a valid ref name. CI fails on any other form.
+    Before each such checkout, in the same job, add the step
+    `- name: actions-ref is a commit SHA` that fails unless `inputs.actions-ref`
+    matches `^[0-9a-f]{40}$`. CI fails on a checkout without it.
 [ ] A composite that downloads a binary verifies it against a SHA-256 committed in
     this repo, never only against a checksum file from the same release
     (see Bumping a pinned tool below)

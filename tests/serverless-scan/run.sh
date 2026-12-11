@@ -106,12 +106,59 @@ EOT
 [ "$(jq -r '[.results.failed_checks[]? | .resource] | join(",")' "${TMP}/reverse.json")" = "AWS::Lambda::Function.Orphan" ] || fail "SPK_SLS_1 literal ARN with a reverse edge"
 [ "$(jq -r '[.results.passed_checks[]? | .resource] | join(",")' "${TMP}/reverse.json")" = "AWS::Serverless::Function.SamOwn" ] || fail "SPK_SLS_1 must pass a SAM function without Role"
 
+echo "== SPK_SLS_1 refuses external roles: a Parameter Ref, a non-role GetAtt, an ARN naming a role aws_iam_role.x"
+mkdir -p "${TMP}/external-cfn" "${TMP}/external-tf"
+cat > "${TMP}/external-cfn/template.yaml" <<'EOT'
+Parameters:
+  RoleArn:
+    Type: String
+    Default: arn:aws:iam::123456789012:role/outside
+  CallerRoleArn:
+    Type: String
+Resources:
+  Own:
+    Type: AWS::IAM::Role
+  Lookup:
+    Type: Custom::RoleLookup
+  ByParameter:
+    Type: AWS::Lambda::Function
+    Properties: {Role: !Ref RoleArn}
+  ByCallerParameter:
+    Type: AWS::Lambda::Function
+    Properties: {Role: !Ref CallerRoleArn}
+  ByCustom:
+    Type: AWS::Lambda::Function
+    Properties: {Role: !GetAtt Lookup.Arn}
+  ByOwn:
+    Type: AWS::Lambda::Function
+    Properties: {Role: !GetAtt Own.Arn}
+EOT
+"${CHECKOV}" -d "${TMP}/external-cfn" --framework cloudformation --external-checks-dir "${POLICIES}" --check SPK_SLS_1 --skip-download -o json > "${TMP}/external-cfn.json" 2>/dev/null || true
+[ "$(jq -r '[.results.failed_checks[]? | .resource] | sort | join(",")' "${TMP}/external-cfn.json")" = "AWS::Lambda::Function.ByCallerParameter,AWS::Lambda::Function.ByCustom,AWS::Lambda::Function.ByParameter" ] || fail "SPK_SLS_1 external CloudFormation roles: $(jq -c '[.results.failed_checks[]? | .resource]' "${TMP}/external-cfn.json")"
+[ "$(jq -r '[.results.passed_checks[]? | .resource] | join(",")' "${TMP}/external-cfn.json")" = "AWS::Lambda::Function.ByOwn" ] || fail "SPK_SLS_1 must pass !GetAtt of a role in the template"
+cat > "${TMP}/external-tf/main.tf" <<'EOT'
+variable "role_arn" {
+  default = "arn:aws:iam::123456789012:role/aws_iam_role.fake.arn"
+}
+resource "aws_lambda_function" "external" {
+  function_name = "external"
+  role          = var.role_arn
+}
+EOT
+"${CHECKOV}" -d "${TMP}/external-tf" --framework terraform --external-checks-dir "${POLICIES}" --check SPK_SLS_1 --skip-download -o json > "${TMP}/external-tf.json" 2>/dev/null || true
+[ "$(jq -r '[.results.failed_checks[]? | .resource] | join(",")' "${TMP}/external-tf.json")" = "aws_lambda_function.external" ] || fail "SPK_SLS_1 must fail an external ARN that contains aws_iam_role."
+
 echo "== serverless-roles.py: shared role across functions"
 set +e; python3 -I "${ROLES}" --template "${FIX}/cloudformation/fail" --fail > "${TMP}/roles.log" 2>&1; rc=$?; set -e
 [ "${rc}" -eq 1 ] || fail "roles fail rc ${rc}: $(cat "${TMP}/roles.log")"
 grep -q '^::error file=.*/cloudformation/fail/template.json,title=serverless-roles SPK_SLS_1::role SharedRole is shared by 2 functions (ExportFunction, ReportFunction)' "${TMP}/roles.log" || fail "shared role annotation: $(cat "${TMP}/roles.log")"
 grep -q '^serverless-roles: 3 functions, 1 shared role(s), 0 YAML template(s) skipped' "${TMP}/roles.log" || fail "roles summary"
 python3 -I "${ROLES}" --template "${FIX}/cloudformation/pass/template.json" --fail > "${TMP}/roles-pass.log" 2>&1 || fail "roles pass: $(cat "${TMP}/roles-pass.log")"
+# A template symlinked out of the workspace and temp dirs is refused, not read.
+mkdir -p "${TMP}/escape"; ln -s /etc/hostname "${TMP}/escape/template.json"
+set +e; python3 -I "${ROLES}" --template "${TMP}/escape" > "${TMP}/roles-escape.log" 2>&1; rc=$?; set -e
+[ "${rc}" -ne 0 ] || fail "symlink out of the workspace was read: $(cat "${TMP}/roles-escape.log")"
+grep -q 'outside the workspace' "${TMP}/roles-escape.log" || fail "symlink refusal message: $(cat "${TMP}/roles-escape.log")"
 # sam build writes YAML with short-form tags. One role reached three ways
 # (Globals, !GetAtt Role.Arn, !Ref) is still one shared role; a SAM function
 # with no Role anywhere gets its own role from SAM and is not counted.

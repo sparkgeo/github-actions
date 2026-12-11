@@ -25,6 +25,10 @@ on:
         description: 'Read-only plan role to assume through OIDC (docs/oidc-trust-policies.md)'
         required: true
         type: string
+      environment:
+        description: "GitHub environment for the job: give it required reviewers and trust only its subject (repo:ORG/REPO:environment:NAME) in the plan role, so no pull request reads the state before a maintainer approves it. GitHub creates a missing environment with no protection rules. Empty: no environment, and the role must trust the pull_request subject (docs/oidc-trust-policies.md)"
+        default: ''
+        type: string
       aws-region:
         description: 'Region for the provider and the state backend'
         default: 'us-west-2'
@@ -94,12 +98,14 @@ on:
 # in this job, so code from the PR can reach every later step (it can write
 # $GITHUB_ENV or the composite files). Treat INFRACOST_API_KEY and the comment
 # token as visible to PR authors, and keep the plan role read-only with the
-# data-plane denies in docs/oidc-trust-policies.md.
+# data-plane denies in docs/oidc-trust-policies.md. The role reads the state,
+# secrets included, so gate it behind an environment with required reviewers.
 jobs:
   cost:
     name: Infracost
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
+    environment: ${{ inputs.environment }}
     # A newer push supersedes the running estimate for the same call.
     concurrency:
       group: ${{ github.workflow }}-${{ inputs.artifact-name }}-${{ github.event.pull_request.number || github.ref }}
@@ -109,7 +115,9 @@ jobs:
       gate: ${{ steps.diff.outputs.gate }}
     steps:
       # Fork and Dependabot PRs get no secrets and no OIDC token, so they skip
-      # with a notice instead of failing at the role assumption.
+      # with a notice instead of failing at the role assumption. Every bot PR
+      # (Renovate included) and every bot push skips too: its providers and
+      # modules come from upstream maintainers and would run with the role.
       - name: Check the event
         id: event
         env:
@@ -117,14 +125,16 @@ jobs:
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           REPO: ${{ github.repository }}
           ACTOR: ${{ github.actor }}
+          AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
         run: |
           set -euo pipefail
           if [ "${EVENT}" != pull_request ]; then
             echo "::error title=infracost::cost-diff-tofu.yml runs on pull_request events only (got ${EVENT})"
             exit 1
           fi
-          if [ "${HEAD_REPO}" != "${REPO}" ] || [ "${ACTOR}" = "dependabot[bot]" ]; then
-            echo "::notice title=infracost::no secrets or OIDC token for this pull request (fork or Dependabot); skipped"
+          # Anything but a User author (Bot, Organization, empty) skips.
+          if [ "${HEAD_REPO}" != "${REPO}" ] || [[ "${ACTOR}" == *"[bot]" ]] || [ "${AUTHOR_TYPE}" != "User" ]; then
+            echo "::notice title=infracost::fork, Dependabot or other bot pull request (no secrets, or untrusted provider code); skipped"
             echo "run=false" >> "${GITHUB_OUTPUT}"
           else
             echo "run=true" >> "${GITHUB_OUTPUT}"
@@ -136,6 +146,13 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0  # base worktree and Terramate change detection need the base commit
+
+      - name: actions-ref is a commit SHA
+        shell: bash
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error title=actions-ref::actions-ref must be the 40-character commit SHA this workflow is pinned to, not a branch or tag"; exit 1; }
 
       # Load the composite actions at the caller-pinned ref into a fixed path,
       # then invoke them locally. Immutable only when the caller pins

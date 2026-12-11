@@ -2,9 +2,10 @@
 """External attack-surface scan: scope check, targets and reconciliation (issue #184).
 
 Usage:
-  reconcile.py check-scope --scope FILE
+  reconcile.py check-scope --scope FILE --allowed-domains "a.example b.example"
   reconcile.py targets --scope FILE --out FILE [--register assets.json]
                        [--hosts FILE ...]
+  reconcile.py pin --scope FILE --dnsx FILE --out FILE --hosts-file FILE
   reconcile.py reconcile --scope FILE --out-dir DIR [--register assets.json]
                          [--dnsx FILE] [--httpx FILE] [--naabu FILE]
                          [--nuclei FILE] [--dnstwist FILE] [--status FILE]
@@ -13,12 +14,21 @@ Usage:
 check-scope: the file exists, lists at least one domain, and every domain and
 CIDR has an owner and an authorisation ('owned', or a reference for
 client-run infrastructure); known hosts sit inside a scoped domain; exclude
-entries are lower-case hostnames. Exit 1 otherwise.
+entries are lower-case hostnames; every domain is equal to or under one of
+--allowed-domains, which comes from a protected source (an organisation or
+repository variable), not from the scope file a branch can edit. An empty
+allowlist fails. Exit 1 otherwise.
 
 targets: the hosts the scan may probe. Scoped domains, known hosts, the
 register's expected-public hosts and any --hosts files (certificate
 transparency, subfinder), kept only when equal to or under a scoped domain and
 not excluded. Nothing outside the scope file reaches a scanner.
+
+pin: resolve once. From the dnsx answers, the in-scope hosts whose every A
+and AAAA address is public (no loopback, private, link-local, shared,
+multicast or reserved address), and an /etc/hosts block mapping each to
+those addresses, so later tools connect where the check looked even if the
+record changes mid-scan (DNS rebinding).
 
 reconcile: joins the discovery outputs (dnsx, httpx, naabu JSON lines; nuclei
 JSON lines; dnstwist JSON) with what we expect to be public: known_hosts from
@@ -34,10 +44,12 @@ Standard library only; run with python3 -I.
 """
 
 import argparse
+import ipaddress
 import json
 import os
 import re
 import sys
+import tempfile
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
@@ -46,6 +58,17 @@ DNS_TYPES = {"aws_route53_record", "AWS::Route53::RecordSet", "google_dns_record
              "cloudflare_record"}
 HOST_RE = re.compile(r"^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$")
 SEVERITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+
+
+def _contained(path, *roots):
+    """Resolve path and refuse it unless it sits under one of roots (default: workspace, runner temp, system temp)."""
+    roots = roots or (os.environ.get("GITHUB_WORKSPACE") or os.getcwd(), os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), tempfile.gettempdir())
+    p = os.path.realpath(path)
+    for r in roots:
+        r = os.path.realpath(r)
+        if p == r or p.startswith(r + os.sep):
+            return p
+    raise SystemExit(f"::error::path {path!r} is outside the workspace and runner temp")
 
 
 def norm(host):
@@ -83,7 +106,7 @@ def scoped_domains(scope):
     return [norm(d["domain"]) for d in scope.get("domains", []) if d.get("domain")]
 
 
-def check_scope(path):
+def check_scope(path, allowed):
     if not os.path.exists(path):
         print(f"::error title=easm scope::{path} does not exist")
         return 1
@@ -102,6 +125,16 @@ def check_scope(path):
         if not c.get("owner") or not c.get("authorisation"):
             errors.append(f"cidr {c.get('cidr')} needs owner and authorisation")
     domains = scoped_domains(scope)
+    allow = [norm(d) for d in re.split(r"[\s,]+", allowed or "") if d]
+    if not allow:
+        errors.append("allowed-domains is empty: pass the domains this repository may scan from a protected source "
+                      "(an organisation or repository variable), not from the scope file")
+    for a in allow:
+        if not HOST_RE.match(a):
+            errors.append(f"allowed domain {a!r} is not a hostname")
+    for d in domains:
+        if allow and not in_scope(d, allow):
+            errors.append(f"domain {d} is not under allowed-domains; the scope file cannot authorise a domain on its own")
     for h in scope.get("known_hosts", []):
         if not h.get("owner"):
             errors.append(f"known host {h.get('host')} has no owner")
@@ -153,15 +186,51 @@ def targets(args):
     candidates = set(domains) | set(expected_public(scope, register))
     for path in args.hosts or []:
         if os.path.exists(path):
-            with open(path) as f:
+            with open(_contained(path)) as f:
                 candidates |= {norm(line).removeprefix("*.") for line in f if line.strip()}
     keep = sorted(h for h in candidates if HOST_RE.match(h) and in_scope(h, domains) and h not in exclude)
     dropped = sum(1 for h in candidates if HOST_RE.match(h) and not in_scope(h, domains))
     if dropped:
         print(f"::notice title=easm::{dropped} candidate hosts are outside the scoped domains and are not probed")
-    with open(args.out, "w") as f:
+    with open(_contained(args.out), "w") as f:
         f.write("".join(h + "\n" for h in keep))
     print(f"targets: {len(keep)}")
+    return 0
+
+
+def public(addr):
+    """True for an address string a scan may reach: globally routable, not multicast (IPv4-mapped checked as IPv4)."""
+    try:
+        a = ipaddress.ip_address(addr) if isinstance(addr, str) else None
+    except ValueError:
+        return False
+    a = getattr(a, "ipv4_mapped", None) or a
+    return a is not None and a.is_global and not a.is_multicast
+
+
+def pin(args):
+    scope = read_json(args.scope, {})
+    domains = scoped_domains(scope)
+    exclude = {norm(h) for h in scope.get("exclude", [])}
+    addrs, refused = {}, set()
+    for r in read_jsonl(args.dnsx):
+        host = norm(r.get("host"))
+        if not HOST_RE.match(host) or host in exclude or not in_scope(host, domains):
+            continue
+        answers = (r.get("a") or []) + (r.get("aaaa") or [])
+        if not all(public(a) for a in answers):
+            refused.add(host)
+            continue
+        addrs.setdefault(host, set()).update(str(ipaddress.ip_address(a)) for a in answers)
+    keep = sorted(h for h in addrs if addrs[h] and h not in refused)
+    if refused:
+        # host names stay out of the log
+        print(f"::warning title=easm::{len(refused)} hosts resolve to a non-public address and are not probed")
+    with open(_contained(args.out), "w") as f:
+        f.write("".join(h + "\n" for h in keep))
+    with open(_contained(args.hosts_file), "w") as f:
+        f.write("".join(f"{a} {h}\n" for h in keep for a in sorted(addrs[h])))
+    print(f"pinned: {len(keep)}")
     return 0
 
 
@@ -325,7 +394,7 @@ def reconcile(args):
 
 
 def write(out_dir, name, text):
-    with open(os.path.join(out_dir, name), "w") as f:
+    with open(_contained(os.path.join(out_dir, name)), "w") as f:
         f.write(text)
 
 
@@ -334,11 +403,17 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("check-scope")
     c.add_argument("--scope", required=True)
+    c.add_argument("--allowed-domains", default="")
     t = sub.add_parser("targets")
     t.add_argument("--scope", required=True)
     t.add_argument("--out", required=True)
     t.add_argument("--register")
     t.add_argument("--hosts", action="append")
+    p = sub.add_parser("pin")
+    p.add_argument("--scope", required=True)
+    p.add_argument("--dnsx", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--hosts-file", required=True)
     r = sub.add_parser("reconcile")
     r.add_argument("--scope", required=True)
     r.add_argument("--out-dir", required=True)
@@ -349,9 +424,11 @@ def main():
     r.add_argument("--unknown-threshold", type=int, default=3)
     args = ap.parse_args()
     if args.cmd == "check-scope":
-        return check_scope(args.scope)
+        return check_scope(args.scope, args.allowed_domains)
     if args.cmd == "targets":
         return targets(args)
+    if args.cmd == "pin":
+        return pin(args)
     return reconcile(args)
 
 

@@ -196,6 +196,12 @@ jobs:
       sweep: ${{ steps.event.outputs.sweep }}
       private: ${{ steps.event.outputs.private }}
     steps:
+      - name: actions-ref is a commit SHA
+        shell: bash
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error title=actions-ref::actions-ref must be the 40-character commit SHA this workflow is pinned to, not a branch or tag"; exit 1; }
       - name: Checkout dast-report composite
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
@@ -316,6 +322,13 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: actions-ref is a commit SHA
+        shell: bash
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error title=actions-ref::actions-ref must be the 40-character commit SHA this workflow is pinned to, not a branch or tag"; exit 1; }
+
       - name: Checkout playwright and e2e-ai composites
         if: steps.key.outputs.run == 'true'
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -387,6 +400,13 @@ jobs:
           echo "::warning title=e2e-ai::LLM_API_KEY is not available: sweep skipped"
           echo "run=false" >> "${GITHUB_OUTPUT}"
 
+      - name: actions-ref is a commit SHA
+        shell: bash
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error title=actions-ref::actions-ref must be the 40-character commit SHA this workflow is pinned to, not a branch or tag"; exit 1; }
+
       - name: Checkout e2e-ai composite
         if: steps.key.outputs.run == 'true'
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -421,6 +441,12 @@ jobs:
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 10
     steps:
+      - name: actions-ref is a commit SHA
+        shell: bash
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error title=actions-ref::actions-ref must be the 40-character commit SHA this workflow is pinned to, not a branch or tag"; exit 1; }
       - name: Checkout e2e-ai composite
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:

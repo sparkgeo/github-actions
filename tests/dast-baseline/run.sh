@@ -104,6 +104,15 @@ check "--target: the target's High alert blocks; other hosts and the :80803 pref
 sessgate --fail-on-severity high
 check "without --target the whole session counts" "$(count high)/$(count blocking)" "3/3"
 
+# A site-level alert (no instances) on another host must not count against the target.
+python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); r["site"].append({"@name": "http://other.example", "alerts": [{"pluginid": "40018", "name": "SQL Injection", "riskcode": "3", "instances": []}, {"pluginid": "40012", "name": "XSS", "riskcode": "3"}]}); json.dump(r, open(sys.argv[2], "w"))' \
+  "${WORK}/high.json" "${WORK}/sitelevel.json"
+slgate() { status=0; python3 -I "${GATE}" --report "${WORK}/sitelevel.json" "$@" > "${WORK}/out" 2> "${WORK}/err" || status=$?; }
+slgate --fail-on-severity high --target http://127.0.0.1:8080
+check "--target: site-level alerts on another site do not count" "$(count high)/$(count blocking)/$(grep -c 'other.example' "${WORK}/err")" "1/1/0"
+slgate --fail-on-severity high
+check "without --target they count" "$(count high)/$(count blocking)" "3/3"
+
 GITHUB_STEP_SUMMARY="${WORK}/title-summary" sessgate --fail-on-severity medium --target http://127.0.0.1:8080 --title 'ZAP API scan, v1'
 check "--title names errors, warnings and the summary heading, escaped" \
   "$(grep -c '^::error title=ZAP API scan%2C v1::' "${WORK}/err")/$(grep -c '^::warning title=ZAP API scan%2C v1::' "${WORK}/err")/$(grep -c '^### ZAP API scan, v1 (fail-on-severity: medium)' "${WORK}/title-summary")" "4/6/1"

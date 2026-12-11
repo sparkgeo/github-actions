@@ -10,8 +10,12 @@ description: |
   only for entities in block-entities. A matched value is never printed,
   logged or written to the report.
 
-  On a pull_request only the files the PR adds or changes are scanned
-  (base...head); otherwise the whole tree. Needs fetch-depth: 0. presidio and
+  On a pull_request (or pull_request_target) only the files the PR adds or
+  changes are scanned (base...head), read from the PR head commit whatever is
+  checked out; otherwise the whole tree. On a PR the allowlist and a
+  repository recognizers file are read from the base commit, so a PR cannot
+  loosen its own scan, and the allowlist's paths do not exempt changed files.
+  A blocking entity with no recognizer fails the step. Needs fetch-depth: 0. presidio and
   spaCy come from the hash-locked requirements.txt next to this file; the
   model wheel is checked against the SHA-256 in the install step. Egress: PyPI
   and the spaCy model wheel on github.com/explosion/spacy-models releases.
@@ -115,32 +119,73 @@ runs:
         PR_BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
         PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
         ALLOWLIST: ${{ inputs.allowlist-path }}
+        RECOGNIZERS: ${{ inputs.recognizers-path }}
       run: |
         set -euo pipefail
+        for v in "${ALLOWLIST}" "${RECOGNIZERS}"; do
+          if [[ "${v}" == *[[:cntrl:]]* ]]; then echo "::error title=pii::allowlist-path and recognizers-path must not hold control characters"; exit 1; fi
+        done
         LIST="${RUNNER_TEMP}/pii-files.txt"
+        ROOT="."
+        IGNORE_PATHS=false
         # quotePath off: non-ASCII names stay as-is instead of C-quoted (and unscannable).
         if [ -n "${FILES_LIST}" ]; then
           [ -s "${FILES_LIST}" ] || { echo "::error title=pii::files-list ${FILES_LIST} is missing or empty"; exit 1; }
           cp "${FILES_LIST}" "${LIST}"
           echo "Scope: given list ($(wc -l < "${LIST}") candidate(s))"
         elif [ "${SCOPE}" = "changed" ] && [ -n "${PR_BASE_SHA}" ] && [ -n "${PR_HEAD_SHA}" ]; then
-          if ! git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
-            # A full fetch of the one commit: --depth would mark the repo shallow and break the merge base.
-            git fetch -q --no-tags origin "${PR_BASE_SHA}"
-          fi
+          for sha in "${PR_BASE_SHA}" "${PR_HEAD_SHA}"; do
+            if ! git cat-file -e "${sha}^{commit}" 2>/dev/null; then
+              # A full fetch of the one commit: --depth would mark the repo shallow and break the merge base.
+              git fetch -q --no-tags origin "${sha}" || { echo "::error title=pii::cannot fetch ${sha:0:7}; the PR head must be scanned, not the checkout"; exit 1; }
+            fi
+          done
           if ! git -c core.quotePath=false diff --name-only --diff-filter=ACMR "${PR_BASE_SHA}...${PR_HEAD_SHA}" > "${LIST}"; then
             echo "::error title=pii::no merge base for ${PR_BASE_SHA:0:7}...${PR_HEAD_SHA:0:7}; check out with fetch-depth: 0"
             exit 1
           fi
           echo "Scope: files changed in ${PR_BASE_SHA:0:7}...${PR_HEAD_SHA:0:7} ($(wc -l < "${LIST}") candidate(s))"
+          # Scan the PR head's blobs, not the checkout: pull_request_target checks out the base.
+          # A symlink is scanned as its target path, never followed.
           if grep -qxF "${ALLOWLIST}" "${LIST}"; then
-            echo "::warning file=${ALLOWLIST},title=pii::this PR changes the PII allowlist it is scanned with; a security reviewer must approve it (CODEOWNERS)"
+            echo "::warning file=${ALLOWLIST},title=pii::this PR changes the PII allowlist; it is scanned with the base branch's copy, and a security reviewer must approve the change (CODEOWNERS)"
           fi
+          ROOT="${RUNNER_TEMP}/pii-head"
+          rm -rf "${ROOT}" && mkdir -p "${ROOT}"
+          while IFS= read -r f; do
+            [ "$(git cat-file -t "${PR_HEAD_SHA}:${f}" 2>/dev/null)" = "blob" ] || continue  # submodules: reported missing
+            mkdir -p "${ROOT}/$(dirname "${f}")"
+            git cat-file blob "${PR_HEAD_SHA}:${f}" > "${ROOT}/${f}"
+          done < "${LIST}"
+          # The PR must not loosen its own scan: policy files tracked here come from the base commit.
+          base_copy() {  # <path> <copy>; prints the base copy, nothing when the base lacks the file, or <path> when it is not tracked here
+            local rel
+            rel="$(git --literal-pathspecs ls-files --full-name -- "$1" 2>/dev/null | head -n 1)"
+            if [ -z "${rel}" ]; then echo "$1"; return; fi
+            if git cat-file -e "${PR_BASE_SHA}:${rel}" 2>/dev/null; then git cat-file blob "${PR_BASE_SHA}:${rel}" > "$2" && echo "$2"; fi
+          }
+          a="$(base_copy "${ALLOWLIST}" "${RUNNER_TEMP}/pii-base-allowlist.yml")"
+          ALLOWLIST="${a:-${RUNNER_TEMP}/pii-no-allowlist.yml}"  # absent from the base: nothing is allowlisted
+          if [ -n "${RECOGNIZERS}" ]; then
+            r="$(base_copy "${RECOGNIZERS}" "${RUNNER_TEMP}/pii-base-recognizers.yml")"
+            [ -n "${r}" ] || echo "::warning file=${RECOGNIZERS},title=pii::recognizers file is not on the base branch; scanning with the bundled recognizers (merge it first)"
+            RECOGNIZERS="${r}"
+          fi
+          # A path glob is no proof that a new file under it is synthetic.
+          IGNORE_PATHS=true
         else
           git -c core.quotePath=false ls-files > "${LIST}"
           echo "Scope: whole tree ($(wc -l < "${LIST}") candidate(s))"
         fi
-        echo "list=${LIST}" >> "${GITHUB_OUTPUT}"
+        # scan.py joins the allowlist to --root, which on a PR holds the PR's own files.
+        case "${ALLOWLIST}" in /*) ;; *) ALLOWLIST="${GITHUB_WORKSPACE}/${ALLOWLIST}" ;; esac
+        {
+          echo "list=${LIST}"
+          echo "root=${ROOT}"
+          echo "allowlist=${ALLOWLIST}"
+          echo "recognizers=${RECOGNIZERS}"
+          echo "ignore-paths=${IGNORE_PATHS}"
+        } >> "${GITHUB_OUTPUT}"
 
     - id: scan
       shell: bash
@@ -151,14 +196,18 @@ runs:
         BLOCK: ${{ inputs.block-entities }}
         THRESHOLD: ${{ inputs.score-threshold }}
         MODEL: ${{ inputs.model }}
-        ALLOWLIST: ${{ inputs.allowlist-path }}
-        RECOGNIZERS: ${{ inputs.recognizers-path }}
+        ROOT: ${{ steps.files.outputs.root }}
+        ALLOWLIST: ${{ steps.files.outputs.allowlist }}
+        RECOGNIZERS: ${{ steps.files.outputs.recognizers }}
+        IGNORE_PATHS: ${{ steps.files.outputs.ignore-paths }}
         BUNDLED: ${{ github.action_path }}/../../../policies/pii/recognizers.yml
         SARIF: ${{ inputs.sarif-path }}
         MAX_BYTES: ${{ inputs.max-bytes }}
       run: |
         set -euo pipefail
-        "${RUNNER_TEMP}/presidio-env/bin/python" -I "${GITHUB_ACTION_PATH}/scan.py" --root . --files-from "${LIST}" \
+        ARGS=(--root "${ROOT}" --files-from "${LIST}" \
           --include-globs "${INCLUDE}" --entities "${ENTITIES}" --block-entities "${BLOCK}" --score-threshold "${THRESHOLD}" \
           --model "${MODEL}" --allowlist "${ALLOWLIST}" --recognizers "${RECOGNIZERS:-${BUNDLED}}" --sarif "${SARIF}" \
-          --max-bytes "${MAX_BYTES}" --output "${RUNNER_TEMP}/pii-scan.json"
+          --max-bytes "${MAX_BYTES}" --output "${RUNNER_TEMP}/pii-scan.json")
+        [ "${IGNORE_PATHS}" = "true" ] && ARGS+=(--ignore-allowlist-paths)
+        "${RUNNER_TEMP}/presidio-env/bin/python" -I "${GITHUB_ACTION_PATH}/scan.py" "${ARGS[@]}"

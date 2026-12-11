@@ -305,26 +305,31 @@ release good && echo "2026-10-11T00:00:00Z" > "${FAKE}/rel/good/head"
 release tampered && echo ' ' >> "${FAKE}/rel/tampered/inventory.json"
 release unlisted && echo "0000  other.json" > "${FAKE}/rel/unlisted/SHA256SUMS"
 release limited && touch "${FAKE}/rel/limited/view-error"
-printf 'sparkgeo/unlisted\nsparkgeo/good\nsparkgeo/norelease\nsparkgeo/tampered\nsparkgeo/limited\n' > "${FAKE}/repos"
+# Extra lines naming /dev/zero or another file must not block or fail the check: only inventory.json is hashed.
+release blocker && printf '%064d  /dev/zero\n%064d  ../../etc/passwd\n' 0 0 >> "${FAKE}/rel/blocker/SHA256SUMS"
+release twice && printf '%064d  inventory.json\n' 0 >> "${FAKE}/rel/twice/SHA256SUMS"
+printf 'sparkgeo/unlisted\nsparkgeo/good\nsparkgeo/norelease\nsparkgeo/tampered\nsparkgeo/limited\nsparkgeo/blocker\nsparkgeo/twice\n' > "${FAKE}/repos"
 collect() {  # <name>; sets rc; output in $TMP/collect-<name>/{inv,log}
   set +e
-  FAKE="${FAKE}" PATH="${TMP}/stub:${PATH}" bash "${COLLECT}" sparkgeo "${TMP}/collect-$1/inv" > "${TMP}/collect-$1.log" 2>&1
+  FAKE="${FAKE}" PATH="${TMP}/stub:${PATH}" COLLECT_TIMEOUT=10 bash "${COLLECT}" sparkgeo "${TMP}/collect-$1/inv" > "${TMP}/collect-$1.log" 2>&1
   rc=$?
   set -e
 }
 collect ok
 [ "${rc}" -eq 0 ] || fail "collect rc ${rc}: $(cat "${TMP}/collect-ok.log")"
 C="${TMP}/collect-ok/inv/collect.json"
-[ "$(jq -r '"\(.listed) \(.collected) \(.no_release)"' "${C}")" = "5 1 1" ] || fail "collect counts: $(cat "${C}")"
+[ "$(jq -r '"\(.listed) \(.collected) \(.no_release)"' "${C}")" = "7 2 1" ] || fail "collect counts: $(cat "${C}")"
 [ "$(jq -r '.skipped[] | "\(.repo): \(.reason)"' "${C}")" = "sparkgeo/limited: download failed: HTTP 403: rate limit exceeded
 sparkgeo/tampered: inventory.json does not match SHA256SUMS
+sparkgeo/twice: inventory.json does not match SHA256SUMS
 sparkgeo/unlisted: inventory.json does not match SHA256SUMS" ] || fail "collect skipped: $(jq .skipped "${C}")"
 [ -f "${TMP}/collect-ok/inv/good/inventory.json" ] || fail "good inventory collected"
+[ -f "${TMP}/collect-ok/inv/blocker/inventory.json" ] || fail "extra SHA256SUMS lines must not block or skip the inventory"
 [ ! -e "${TMP}/collect-ok/inv/tampered" ] || fail "tampered inventory removed"
 [ ! -e "${TMP}/collect-ok/inv/norelease" ] || fail "no directory for a repo without a release"
 [ "$(cat "${TMP}/collect-ok/inv/good/head.txt")" = "2026-10-11T00:00:00Z" ] || fail "head.txt"
 run collected "${TMP}/collect-ok/inv" --org sparkgeo
-[ "$(reg collected '.counts | "\(.repos) \(.skipped)"')" = "1 3" ] || fail "rollup over collect: $(reg collected .counts)"
+[ "$(reg collected '.counts | "\(.repos) \(.skipped)"')" = "2 4" ] || fail "rollup over collect: $(reg collected .counts)"
 touch "${FAKE}/list-fail"
 collect listfail
 [ "${rc}" -ne 0 ] || fail "a failed repo list must fail collect.sh"

@@ -61,14 +61,18 @@ on:
         description: 'Findings on strict-rules (they fail the job)'
         value: ${{ jobs.cdk-nag.outputs.blocking-count }}
 
-# No permissions block: a reusable workflow inherits the caller job's granted
-# permissions. The caller grants `contents: read` and `pull-requests: write`
-# (the PR comment). See README.
+# The caller grants `contents: read` and `pull-requests: write` (the PR
+# comment). See README. The cdk-nag job installs and synthesises the app, so
+# its token is lowered to contents: read. The comment job runs no app code and
+# declares no permissions on purpose: a called job that asks for more than the
+# caller grants fails the whole run at startup. A missing grant only warns.
 jobs:
   cdk-nag:
     name: cdk-nag resilience rules
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
     # A newer push to the same ref replaces a running check of the same app.
     concurrency:
       group: dr-check-cdk-${{ github.repository }}-${{ github.workflow }}-${{ github.ref }}-${{ inputs.working-directory }}
@@ -76,12 +80,20 @@ jobs:
     outputs:
       violation-count: ${{ steps.nag.outputs.violation-count }}
       blocking-count: ${{ steps.nag.outputs.blocking-count }}
+      comment-body: ${{ steps.nag.outputs.comment-body }}
     steps:
       - name: Checkout repository under test
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
           dissociate: true  # the composite checkout below shares the Blacksmith git mirror
+
+      - name: actions-ref is a commit SHA
+        shell: bash
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error title=actions-ref::actions-ref must be the 40-character commit SHA this workflow is pinned to, not a branch or tag"; exit 1; }
 
       # Load the composite action at the caller's actions-ref into a fixed
       # path, then invoke it locally. Immutable only when actions-ref is a
@@ -104,7 +116,6 @@ jobs:
           runtime: ${{ inputs.runtime }}
           rules: ${{ inputs.rules }}
           strict-rules: ${{ inputs.strict-rules }}
-          comment: ${{ inputs.comment }}
 
       - name: Outcome
         if: ${{ always() }}
@@ -114,3 +125,31 @@ jobs:
           if ! [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::warning title=dr-check-cdk::actions-ref ${ACTIONS_REF} is not a commit SHA, so the check code can change under this pin; set it to the SHA dr-check-cdk.yml is pinned to"
           fi
+
+  # Posts the comment body from a job that never checks out or runs the app's code.
+  comment:
+    name: cdk-nag PR comment
+    needs: cdk-nag
+    if: ${{ !cancelled() && inputs.comment && github.event_name == 'pull_request' && needs.cdk-nag.outputs.comment-body != '' }}
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
+    steps:
+      - name: actions-ref is a commit SHA
+        shell: bash
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error title=actions-ref::actions-ref must be the 40-character commit SHA this workflow is pinned to, not a branch or tag"; exit 1; }
+
+      - name: Checkout cdk-nag comment action
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref || 'actions-ref is empty' }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: .github/actions/cdk-nag/comment
+          persist-credentials: false
+
+      - uses: ./.sparkgeo-github-actions/.github/actions/cdk-nag/comment
+        with:
+          body: ${{ needs.cdk-nag.outputs.comment-body }}

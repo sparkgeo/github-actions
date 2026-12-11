@@ -95,6 +95,6 @@ Or run the composite in the plan job itself (`uses: sparkgeo/github-actions/.git
 | `comment` | `true` | one updating PR comment; a check that fails before it reports replaces it with a failure note |
 | `runs-on` | `blacksmith-2vcpu-ubuntu-2404` | `ubuntu-latest` in a repository without Blacksmith |
 | `timeout-minutes` | `10` | |
-| `actions-ref` | required | pin to the workflow's SHA; the job warns otherwise (#282) |
+| `actions-ref` | required | pin to the workflow's SHA; the job fails otherwise (#282) |
 
 Outputs: `store-count`, `finding-count`, `error-count`.

@@ -112,10 +112,12 @@ run manifest "${TMP}/manifest" "${TMP}/models.scan.json" --paths models --fail-o
 grep -q '^::error title=model-scan::models.json: runtime-embedder: no sha256; a model loaded at runtime is pinned by hash' "${TMP}/manifest.log" || fail "unpinned runtime model"
 grep -q '^::error title=model-scan::models.json: ghost: path models/ghost.pt is not in the repository' "${TMP}/manifest.log" || fail "ghost path"
 
-echo "== discovery limited to --paths (tf/), plus the manifest's pinned model, hashed where it is"
+echo "== discovery limited to --paths (tf/), plus the manifest's pinned model, hashed where it is and held to the coverage check"
 run paths "${FIX}" "" --paths tf --fail-on-severity critical
 [ "$(jq -r '.models | keys | join(",")' "${TMP}/paths.json")" = "models/signed.pkl,tf/savedmodel" ] || fail "paths discovery: $(jq -c '.models | keys' "${TMP}/paths.json")"
 [ "$(jq -r '[.errors[] | select(test("signed-demo"))] | length' "${TMP}/paths.json")" = "0" ] || fail "pinned model outside paths: $(jq -c .errors "${TMP}/paths.json")"
+grep -q '^::error title=model-scan::models/signed.pkl: modelscan did not scan it (not in any modelscan report) and the format can run code on load' "${TMP}/paths.log" \
+  || fail "an unscanned manifest-only pickle must fail: $(jq -c .errors "${TMP}/paths.json")"
 
 echo "== repository without models, manifest, lock or inventory passes with an empty ML-BOM"
 mkdir -p "${TMP}/empty"
@@ -186,6 +188,25 @@ grep -q '^::error title=model-scan::models/legacy.hdf5: modelscan did not scan i
 [ "$(jq -r '[.errors[] | select(test("vec.onnx|fw.bin"))] | length' "${TMP}/cover.json")" = "0" ] || fail "onnx and non-pickle .bin are not gated: $(jq -c .errors "${TMP}/cover.json")"
 [ "$(jq -r '.models | has("models/fw.bin")' "${TMP}/cover.json")" = "false" ] || fail "fw.bin listed as a model"
 [ "$(jq -r '.components[] | select(.name == "vec.onnx") | .properties[] | select(.name == "sparkgeo:modelscan") | .value' "${TMP}/cover.mlbom.json")" = "not-scanned" ] || fail "onnx labelled not-scanned"
+
+echo "== every pickle-capable extension modelscan opens is gated; a payload it cannot finish parsing fails"
+copy pickles
+python3 -I -c 'import sys; d = open(sys.argv[1], "rb").read(); open(sys.argv[2], "wb").write(d[:d.index(b"R") + 1] + b"\xff")' \
+  "${FIX}/models/evil.pkl" "${TMP}/pickles/models/trunc.dill"
+printf 'name,value\n' > "${TMP}/pickles/models/table.data"
+cp "${FIX}/models/safe.pkl" "${TMP}/pickles/models/model.dat"
+# not-a-pickle at position 0 is a data file only for an uncompressed .bin/.dat/.data
+printf 'name,value\n' > "${TMP}/pickles/models/text.pkl"
+gzip -c "${FIX}/models/evil.pkl" > "${TMP}/pickles/models/packed.dat"
+scan pickles "${TMP}/pickles" models
+run pickles "${TMP}/pickles" "${TMP}/pickles.scan.json" --paths models --fail-on-severity critical
+grep -q '^::error title=model-scan::models/trunc.dill: modelscan pickle_genops' "${TMP}/pickles.log" || fail "truncated .dill payload: $(grep trunc "${TMP}/pickles.log")"
+grep -q '^::error title=model-scan::models/trunc.dill: modelscan did not scan it' "${TMP}/pickles.log" || fail "unscanned .dill"
+[ "$(jq -r '.models | has("models/table.data")' "${TMP}/pickles.json")" = "false" ] || fail "a .data file that is not a pickle is not a model"
+[ "$(jq -r '[.errors[] | select(test("table.data"))] | length' "${TMP}/pickles.json")" = "0" ] || fail "table.data gated: $(jq -c .errors "${TMP}/pickles.json")"
+[ "$(jq -r '.models["models/model.dat"].format + " " + (.models["models/model.dat"].scanned | tostring)' "${TMP}/pickles.json")" = "pickle true" ] || fail ".dat pickle discovered and scanned"
+[ "$(jq -r '[.errors[] | select(test("text.pkl"))] | length' "${TMP}/pickles.json")" != "0" ] || fail "unreadable .pkl passed as a data file"
+[ "$(jq -r '[.errors[] | select(test("packed.dat"))] | length' "${TMP}/pickles.json")" != "0" ] || fail "gzip-packed .dat passed as a data file"
 
 echo "== annotations escape newlines in file names"
 copy nl

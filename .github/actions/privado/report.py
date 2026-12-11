@@ -2,7 +2,7 @@
 """privado data-flow report: summary, baseline diff, PR comment (issue #99).
 
 Usage: report.py --report .privado/privado.json [--baseline baseline/privado.json]
-                 [--fail-on-new-sinks] [--comment comment.md] [--output report.json]
+                 [--fail-on-new-sinks [--allow-no-baseline]] [--comment comment.md] [--output report.json]
 
 Reads privado's JSON (sources, dataFlow.{storages,leakages,third_parties,
 internal_apis,miscellaneous}, collections), lists the data elements, where
@@ -11,8 +11,10 @@ baseline (the default branch's report) it lists what the PR adds: new
 sources, new sinks per category, new third-party destinations, and data
 elements that reach a third-party sink they did not reach before. Writes
 the job summary, a PR comment body (first line MARKER) and a JSON report.
-Exit 1 with --fail-on-new-sinks when any third-party item is new. A report
-or baseline that is missing or not valid JSON is an error (exit 1), never a
+Exit 1 with --fail-on-new-sinks when any third-party item is new, or when
+no baseline is given (nothing could be diffed, so the gate cannot pass)
+unless --allow-no-baseline marks a deliberate bootstrap run. A report or
+baseline that is missing or not valid JSON is an error (exit 1), never a
 first run. Standard library only.
 """
 
@@ -20,6 +22,19 @@ import argparse
 import json
 import os
 import sys
+import tempfile
+
+
+def _contained(path, *roots):
+    """Resolve path and refuse it unless it sits under one of roots (default: workspace, runner temp, system temp)."""
+    roots = roots or (os.environ.get("GITHUB_WORKSPACE") or os.getcwd(), os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), tempfile.gettempdir())
+    p = os.path.realpath(path)
+    for r in roots:
+        r = os.path.realpath(r)
+        if p == r or p.startswith(r + os.sep):
+            return p
+    raise SystemExit(f"::error::path {path!r} is outside the workspace and runner temp")
+
 
 MARKER = "<!-- pii-dataflow -->"
 GATED = "third_parties"
@@ -36,7 +51,7 @@ def load(path, what):
     if not os.path.exists(path):
         raise ReportError(f"{what} {path} does not exist")
     try:
-        with open(path, encoding="utf-8") as fh:
+        with open(_contained(path), encoding="utf-8") as fh:
             data = json.load(fh)
     except (OSError, ValueError) as exc:
         raise ReportError(f"{what} {path} is not valid JSON ({exc.__class__.__name__})") from None
@@ -184,6 +199,7 @@ def main():
     ap.add_argument("--report", required=True)
     ap.add_argument("--baseline", default="")
     ap.add_argument("--fail-on-new-sinks", action="store_true")
+    ap.add_argument("--allow-no-baseline", action="store_true", help="bootstrap: --fail-on-new-sinks passes without a baseline")
     ap.add_argument("--comment", default="")
     ap.add_argument("--output", default="")
     args = ap.parse_args()
@@ -218,6 +234,10 @@ def main():
         with open(args.output, "w", encoding="utf-8") as fh:
             json.dump(as_json(cur, new, bool(base)), fh, indent=1)
             fh.write("\n")
+    if args.fail_on_new_sinks and not base and not args.allow_no_baseline:
+        print("::error title=pii-dataflow::fail-on-new-sinks has no baseline to diff against, so new third-party flows cannot be ruled out; "
+              "publish the default-branch baseline first, or set allow-missing-baseline for a one-off bootstrap run")
+        return 1
     return 1 if (args.fail_on_new_sinks and count) else 0
 
 

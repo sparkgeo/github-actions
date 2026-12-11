@@ -13,7 +13,9 @@ description: |
   critical, ERROR and HIGH = high, WARNING and MEDIUM = medium, INFO and LOW
   = low; `none` reports only. A scan that covers no files fails unless the
   threshold is `none`. `.sparkgeo-github-actions` (where the reusable
-  workflow checks this repo out) is always excluded.
+  workflow checks this repo out) is always excluded. On a pull request every
+  .semgrepignore in the work tree is reset to the base commit's copy (ones
+  the base lacks are deleted), so a PR cannot ignore its own files.
 
   Registry packs (p/...) are fetched at scan time and are not pinned: rule
   content can change between runs. For a reproducible gate, vendor the rules
@@ -163,6 +165,15 @@ runs:
         rm -f "${RULES}/csharp/crypto/rule-CertificateValidationDisabled.yml"
         echo "::notice title=opengrep::sast-rules csharp CertificateValidationDisabled left out: Opengrep ${OPENGREP_VERSION} cannot parse its pattern"
         echo "config=${RULES}/c,${RULES}/csharp,${RULES}/go,${RULES}/java,${RULES}/javascript,${RULES}/python,${RULES}/scala,${RULES}/rules/lgpl" >> "${GITHUB_OUTPUT}"
+
+    # A PR's own .semgrepignore could hide its files from the gate; scan with the base commit's.
+    - name: Reset .semgrepignore to the base commit
+      if: github.event.pull_request.base.sha != ''
+      shell: bash
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        GH_TOKEN: ${{ github.token }}
+      run: bash "${GITHUB_ACTION_PATH}/base-ignore.sh" "${BASE_SHA}"
 
     - name: Scan
       id: scan

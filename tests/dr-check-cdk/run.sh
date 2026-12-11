@@ -64,6 +64,8 @@ check "the PR comment is capped at 200 rows and says where the rest are" "$(grep
 echo '{"pluginReports":[{"pluginName":"CloudFormation Validate","violations":[]}]}' > "${WORK}/nonist.json"
 status=0; python3 -I .github/actions/cdk-nag/report.py --report "${WORK}/nonist.json" --rules RDSMultiAZSupport --comment "${WORK}/comment.md" > "${WORK}/out" 2> "${WORK}/err" || status=$?
 check "a report with no NIST plugin warns and says so in the comment" "${status}/$(grep -c 'no NIST.800.53.R5 plugin report' "${WORK}/err")/$(grep -c 'No NIST 800-53 plugin report' "${WORK}/comment.md")" "0/1/1"
+status=0; python3 -I .github/actions/cdk-nag/report.py --report "${WORK}/nonist.json" --rules RDSMultiAZSupport --strict RDSMultiAZSupport > "${WORK}/out" 2> "${WORK}/err" || status=$?
+check "strict-rules with no NIST plugin report fail closed with 2" "${status}/$(grep -c 'strict-rules are set but the validation report has no NIST.800.53.R5 plugin report' "${WORK}/err")" "2/1"
 report --rules RDSLoggingEnabled --strict RDSLoggingEnabled
 check "a rule named Rule[finding] matches rules and strict-rules on Rule" "$(count violation)/$(count blocking)" "2/2"
 check "the fixture's aws-cdk matches the composite's cdk-version default" "$(jq -r '.devDependencies["aws-cdk"] // .dependencies["aws-cdk"]' tests/dr-check-cdk/fixtures/app/package.json)" "$(sed -n '/^  cdk-version:/,/default:/s/^ *default: "\(.*\)"$/\1/p' .github/actions/cdk-nag/action.yml)"

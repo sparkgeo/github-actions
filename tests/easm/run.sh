@@ -13,9 +13,10 @@ trap 'rm -rf "${TMP}"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 q() { jq -r "$1" "${TMP}/out/findings.json"; }
 
+ALLOW=(--allowed-domains "example.com, client.example")
 echo "== check-scope: good scope passes, bad scope lists every problem"
-python3 -I "${REC}" check-scope --scope "${FIX}/scope.json" || fail "good scope rejected"
-set +e; python3 -I "${REC}" check-scope --scope "${FIX}/scope-bad.json" > "${TMP}/scope.log" 2>&1; rc=$?; set -e
+python3 -I "${REC}" check-scope --scope "${FIX}/scope.json" "${ALLOW[@]}" || fail "good scope rejected"
+set +e; python3 -I "${REC}" check-scope --scope "${FIX}/scope-bad.json" "${ALLOW[@]}" > "${TMP}/scope.log" 2>&1; rc=$?; set -e
 [ "${rc}" -eq 1 ] || fail "bad scope rc ${rc}"
 grep -qF "::error title=easm scope::" "${TMP}/scope.log" || fail "bad scope: no error annotations: $(cat "${TMP}/scope.log")"
 for want in "domain example.com has no authorisation" "is not a hostname" "domain noowner.example has no owner" \
@@ -25,12 +26,43 @@ for want in "domain example.com has no authorisation" "is not a hostname" "domai
     "exclude entry 'Legacy.example.com' is not a lower-case hostname" "exclude entry 'old.example.com.' is not a lower-case hostname"; do
   grep -qF "${want}" "${TMP}/scope.log" || fail "bad scope: missing '${want}': $(cat "${TMP}/scope.log")"
 done
-set +e; python3 -I "${REC}" check-scope --scope "${TMP}/nope.json" > "${TMP}/scope.log" 2>&1; rc=$?; set -e
+set +e; python3 -I "${REC}" check-scope --scope "${TMP}/nope.json" "${ALLOW[@]}" > "${TMP}/scope.log" 2>&1; rc=$?; set -e
 { [ "${rc}" -eq 1 ] && grep -qF "does not exist" "${TMP}/scope.log"; } || fail "a missing scope file must fail (rc ${rc})"
 echo '{"domains": [], "known_hosts": []}' > "${TMP}/empty-scope.json"
-set +e; python3 -I "${REC}" check-scope --scope "${TMP}/empty-scope.json" > "${TMP}/scope.log" 2>&1; rc=$?; set -e
+set +e; python3 -I "${REC}" check-scope --scope "${TMP}/empty-scope.json" "${ALLOW[@]}" > "${TMP}/scope.log" 2>&1; rc=$?; set -e
 { [ "${rc}" -eq 1 ] && grep -qF "no domains" "${TMP}/scope.log"; } || fail "a scope without domains must fail (rc ${rc})"
-python3 -I "${REC}" check-scope --scope "${HERE}/../../docs/examples/easm-scope.json" || fail "the example scope must pass its own check"
+python3 -I "${REC}" check-scope --scope "${HERE}/../../docs/examples/easm-scope.json" --allowed-domains sparkgeo.com || fail "the example scope must pass its own check"
+
+echo "== check-scope: the scope file cannot authorise a domain the protected allowlist does not name"
+set +e; python3 -I "${REC}" check-scope --scope "${FIX}/scope.json" --allowed-domains example.com > "${TMP}/scope.log" 2>&1; rc=$?; set -e
+{ [ "${rc}" -eq 1 ] && grep -qF "domain client.example is not under allowed-domains" "${TMP}/scope.log"; } || fail "a domain outside the allowlist must fail (rc ${rc}): $(cat "${TMP}/scope.log")"
+for allowed in "" "com"; do
+  set +e; python3 -I "${REC}" check-scope --scope "${FIX}/scope.json" --allowed-domains "${allowed}" > "${TMP}/scope.log" 2>&1; rc=$?; set -e
+  [ "${rc}" -eq 1 ] || fail "allowed-domains '${allowed}' must fail closed (rc ${rc})"
+done
+python3 -I "${REC}" check-scope --scope "${FIX}/scope.json" --allowed-domains "client.example
+example.com" > /dev/null || fail "a newline-separated allowlist naming both domains must pass"
+
+echo "== pin: only hosts whose every address is public go on, pinned in a hosts block"
+cat > "${TMP}/dnsx-pin.jsonl" <<'EOT'
+{"host":"www.example.com","a":["8.8.8.8"],"aaaa":["2001:4860:4860::8888"]}
+{"host":"rebind.example.com","a":["8.8.4.4","169.254.169.254"]}
+{"host":"loop.example.com","a":["127.0.0.1"]}
+{"host":"mapped.example.com","aaaa":["::ffff:10.0.0.1"]}
+{"host":"shared.example.com","a":["100.64.0.1"]}
+{"host":"mcast.example.com","a":["224.0.0.1"]}
+{"host":"bogus.example.com","a":["8.8.8.8 evil.example.com"]}
+{"host":"cname-only.example.com","cname":["x.example.net"]}
+{"host":"evil.test","a":["1.1.1.1"]}
+{"host":"donotscan.example.com","a":["1.1.1.1"]}
+EOT
+python3 -I "${REC}" pin --scope "${FIX}/scope.json" --dnsx "${TMP}/dnsx-pin.jsonl" --out "${TMP}/resolved.txt" \
+  --hosts-file "${TMP}/pinned-hosts" > "${TMP}/pin.log"
+[ "$(cat "${TMP}/resolved.txt")" = "www.example.com" ] || fail "pinned hosts: $(cat "${TMP}/resolved.txt")"
+[ "$(cat "${TMP}/pinned-hosts")" = "2001:4860:4860::8888 www.example.com
+8.8.8.8 www.example.com" ] || fail "hosts block: $(cat "${TMP}/pinned-hosts")"
+grep -qF "6 hosts resolve to a non-public address and are not probed" "${TMP}/pin.log" || fail "pin notice: $(cat "${TMP}/pin.log")"
+! grep -q 'example.com' "${TMP}/pin.log" || fail "the log must not name hosts"
 
 echo "== targets: only hosts under a scoped domain, minus exclusions"
 printf '%s\n' '*.example.com' 'x.example.com' 'example.com.evil.net' 'notexample.com' 'donotscan.example.com' 'WWW.Example.com.' > "${TMP}/crt.txt"

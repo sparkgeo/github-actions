@@ -26,7 +26,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 run() {  # <name> <changed> <map> [args]; sets rc
   : > "${TMP}/$1.out"
   set +e
-  GITHUB_OUTPUT="${TMP}/$1.out" GITHUB_STEP_SUMMARY="${TMP}/$1.summary" \
+  GITHUB_WORKSPACE="${ROOT}" GITHUB_OUTPUT="${TMP}/$1.out" GITHUB_STEP_SUMMARY="${TMP}/$1.summary" \
     "${VERIFY_PYTHON}" -I "${CHECK}" --changed "$2" --map "$3" --schema "${SCHEMA}" --output "${TMP}/$1.json" "${@:4}" > "${TMP}/$1.log" 2>&1
   rc=$?
   set -e
@@ -93,13 +93,33 @@ run ov "${FIX}/changed-overlap.txt" "${FIX}/overlap.yml"
 [ "$(j ov '.files["proofs/x.lean"].mapped')" = "true" ] || fail "**/ matches zero directories"
 [ "$(j ov '.files["verified/x.dfy"].mapped')" = "true" ] || fail "* within a segment"
 [ "$(j ov '.files["verified/sub/x.dfy"].mapped')" = "false" ] || fail "* must not cross /"
-[ "$(j ov '.bare_high_risk | join(",")')" = "docs/guide.md" ] || fail "map high_risk_globs replaces the fallback: $(j ov .bare_high_risk)"
+[ "$(j ov '.bare_high_risk | join(",")')" = "docs/guide.md,lib/auth/session.py" ] || fail "map high_risk_globs add to the fallback: $(j ov .bare_high_risk)"
 [ "$(j ov '.by_rung.lean | join(",")')" = "proofs/a/b/x.lean,proofs/x.lean" ] || fail "by_rung: $(j ov .by_rung)"
 [ "$(j ov '.version')" = "1" ] || fail "verify-map.json version"
 run ovs "${FIX}/changed-overlap.txt" "${FIX}/overlap.yml" --strict-high-risk
 { [ "${rc}" -eq 1 ] && grep -q "^::error title=verify-map::docs/guide.md: high-risk path with no rung in ${FIX}/overlap.yml" "${TMP}/ovs.log"; } || fail "strict in map mode: $(cat "${TMP}/ovs.log")"
 run nofb "${FIX}/changed-fallback.txt" "${FIX}/no-fallback.yml"
-[ "$(j nofb '.bare_high_risk | length')" = "0" ] || fail "high_risk_globs: [] turns the fallback off"
+[ "$(j nofb '.bare_high_risk | join(",")')" = "lib/auth/session.py" ] || fail "high_risk_globs: [] must not turn the trusted floor off: $(j nofb .bare_high_risk)"
+
+echo "== a pull request's verify.yml cannot downgrade a high-risk path"
+cat > "${TMP}/downgrade.yml" <<'YML'
+version: 1
+paths:
+  - glob: "lib/auth/**"
+    risk: low
+    rungs: [boundary-contracts]
+  - glob: "lib/**"
+    risk: medium
+YML
+printf '%s\n' lib/auth/session.py lib/billing/charge.py lib/api/x.py > "${TMP}/downgrade.txt"
+run dg "${TMP}/downgrade.txt" "${TMP}/downgrade.yml"
+[ "$(j dg '[.files["lib/auth/session.py"].risk, .files["lib/billing/charge.py"].risk, .files["lib/api/x.py"].risk] | join(",")')" = "high,high,medium" ] || fail "downgrade: $(j dg .files)"
+[ "$(j dg '.bare_high_risk | join(",")')" = "lib/billing/charge.py" ] || fail "downgraded path without a rung must be bare high risk: $(j dg .bare_high_risk)"
+run dgc "${TMP}/downgrade.txt" "${TMP}/downgrade.yml" --high-risk-globs "lib/api/**"
+[ "$(j dgc '[.files["lib/auth/session.py"].risk, .files["lib/api/x.py"].risk] | join(",")')" = "low,high" ] || fail "the caller's globs are the floor: $(j dgc .files)"
+ln -s /etc/hostname "${TMP}/outside.yml"
+run out "${FIX}/changed-mapped.txt" "${TMP}/outside.yml"
+{ [ "${rc}" -ne 0 ] && grep -q 'outside the workspace' "${TMP}/out.log"; } || fail "a map outside the workspace must be refused: $(cat "${TMP}/out.log")"
 
 echo "== glob directory semantics"
 "${VERIFY_PYTHON}" -I - "$(dirname "${CHECK}")" <<'PY' || fail "glob directory semantics"
@@ -135,7 +155,7 @@ run nyaml "${FIX}/changed-mapped.txt" "${FIX}/not-yaml.yml"
 run lst "${FIX}/changed-mapped.txt" "${FIX}/list.yml"
 { [ "${rc}" -eq 1 ] && grep -q 'must be a mapping with a paths list, not list' "${TMP}/lst.log"; } || fail "list map: $(cat "${TMP}/lst.log")"
 set +e
-"${VERIFY_PYTHON}" -I "${CHECK}" --changed "${FIX}/changed-mapped.txt" --map "${EXAMPLE}" --schema "${TMP}/no-schema.json" > "${TMP}/nos.log" 2>&1
+GITHUB_WORKSPACE="${ROOT}" "${VERIFY_PYTHON}" -I "${CHECK}" --changed "${FIX}/changed-mapped.txt" --map "${EXAMPLE}" --schema "${TMP}/no-schema.json" > "${TMP}/nos.log" 2>&1
 rc=$?
 set -e
 { [ "${rc}" -eq 1 ] && grep -q 'not found;.*was not validated' "${TMP}/nos.log"; } || fail "missing schema must fail"
@@ -158,6 +178,20 @@ H='| Acceptance criterion | Covered by | Where |'; S='|---|---|---|'
 : > "${TMP}/empty-body.md"
 run eb "${FIX}/changed-mapped.txt" "${EXAMPLE}" --pr-body "${TMP}/empty-body.md" --require-table
 [ "${rc}" -eq 1 ] || fail "an empty PR body fails require-table"
+
+echo "== inputs step: changed names come as NUL records, unquoted; a name with a control character fails"
+R="${TMP}/names"; mkdir -p "${R}"
+awk '/^    - id: inputs$/ {s = 1} s && /^      run: \|$/ {r = 1; next} r && /^    - / {exit} r {sub(/^        /, ""); print}' "${ROOT}/.github/actions/verify-map/action.yml" > "${TMP}/inputs-step.sh"
+(cd "${R}" && git init -q && mkdir -p lib/auth && touch 'lib/auth/a b.py' $'lib/auth/n\303\257ve.py' 'lib/auth/q"x.py' && git add -A)
+istep() { (cd "${R}" && RUNNER_TEMP="${TMP}/rt-$1" CHANGED="" BODY="" PR_BODY="" PR_NUMBER="" PR_BASE_SHA="" PR_HEAD_SHA="" \
+  GITHUB_OUTPUT="${TMP}/inputs-$1.out" bash -euo pipefail "${TMP}/inputs-step.sh") > "${TMP}/inputs-$1.log" 2>&1; }
+istep ok || fail "inputs step: $(cat "${TMP}/inputs-ok.log")"
+[ "$(LC_ALL=C sort "${TMP}/rt-ok/verify-map/changed.txt" | paste -sd '|')" = "lib/auth/a b.py|lib/auth/nïve.py|lib/auth/q\"x.py" ] || fail "decoded names: $(cat "${TMP}/rt-ok/verify-map/changed.txt")"
+run names "${TMP}/rt-ok/verify-map/changed.txt" "${TMP}/absent.yml"
+[ "$(j names '.bare_high_risk | length')" = "3" ] || fail "every odd name is still high risk: $(j names .files)"
+(cd "${R}" && touch $'lib/auth/nl\nx.py' && git add -A)
+! istep nl || fail "a name with a newline must fail the step"
+grep -q '^::error title=verify-map::a changed path has a control character' "${TMP}/inputs-nl.log" || fail "control character message: $(cat "${TMP}/inputs-nl.log")"
 
 echo "== summary.schema.json accepts partial summaries"
 "${VERIFY_PYTHON}" -I - "${ROOT}/policies/verification/summary.schema.json" <<'PY' || fail "summary schema"

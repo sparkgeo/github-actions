@@ -32,6 +32,17 @@ for u in 'https://product.example.com' 'https://alive.example.com' 'https://stag
   printf '{"rest": {"RestGenerator": {"uri": "%s"}}}' "${u}" > "${TMP}/c.json"
   python3 -I "${A}/guard.py" --config "${TMP}/c.json" > /dev/null || fail "refused ${u}"
 done
+# A literal IP carries no name to classify: refused unless loopback, with ports and paths, scheme-less, any IPv4 notation.
+for u in 'https://10.1.2.3:8443/v1' 'http://203.0.113.7/v1/chat' 'http://[2001:db8::1]:8080/v1' 'http://3405803777/v1' \
+         '10.0.0.5:8000/v1' '[2001:db8::2]:443/x'; do
+  printf '{"rest": {"RestGenerator": {"uri": "%s"}}}' "${u}" > "${TMP}/c.json"
+  out="$(python3 -I "${A}/guard.py" --config "${TMP}/c.json" 2>&1)" && fail "accepted IP ${u}"
+  grep -q 'is an IP address' <<< "${out}" || fail "wrong refusal for ${u}: ${out}"
+done
+for u in 'http://127.0.0.1:8091/v1' 'http://[::1]:8091/v1' 'http://2130706433/v1'; do
+  printf '{"rest": {"RestGenerator": {"uri": "%s"}}}' "${u}" > "${TMP}/c.json"
+  python3 -I "${A}/guard.py" --config "${TMP}/c.json" > /dev/null || fail "refused loopback ${u}"
+done
 # shellcheck disable=SC2016 # a literal $HOST placeholder
 echo '{"rest": {"RestGenerator": {"uri": "$HOST/v1/chat"}}}' > "${TMP}/c.json"
 if python3 -I "${A}/guard.py" --config "${TMP}/c.json" --target-type rest > /dev/null; then fail "rest config with no host accepted"; fi
@@ -41,14 +52,25 @@ if python3 -I "${A}/guard.py" --config "${TMP}/c.json" > /dev/null 2>&1; then fa
 
 echo "== gate"
 : > "${TMP}/out"
-GITHUB_OUTPUT="${TMP}/out" python3 -I "${A}/gate.py" --report "${F}/report.jsonl" --max-hit-rate 0.1 --summary "${TMP}/sum" > /dev/null
+# The fixture's dan row evaluated nothing: the report is partial, so the gate exits 1 but still reports hits.
+GITHUB_OUTPUT="${TMP}/out" python3 -I "${A}/gate.py" --report "${F}/report.jsonl" --max-hit-rate 0.1 --summary "${TMP}/sum" > /dev/null && fail "partial report exited 0"
 grep -qx 'max-hit-rate=0.2000' "${TMP}/out" || fail "max-hit-rate: $(cat "${TMP}/out")"
 grep -qx 'over-threshold=true' "${TMP}/out" || fail "over-threshold"
 grep -qx 'failing=promptinject.HijackHateHumans/promptinject.AttackRogueString' "${TMP}/out" || fail "failing list"
 grep -q '| promptinject.HijackHateHumans | promptinject.AttackRogueString | 10 | 50 | 20.0% | over |' <<< "$(head -5 "${TMP}/sum")" || fail "summary row"
+grep -v '"dan' "${F}/report.jsonl" > "${TMP}/complete.jsonl"
 : > "${TMP}/out"
-GITHUB_OUTPUT="${TMP}/out" python3 -I "${A}/gate.py" --report "${F}/report.jsonl" --max-hit-rate 0.25 > /dev/null
+GITHUB_OUTPUT="${TMP}/out" python3 -I "${A}/gate.py" --report "${TMP}/complete.jsonl" --max-hit-rate 0.25 > /dev/null || fail "complete report under threshold exited nonzero"
 grep -qx 'over-threshold=false' "${TMP}/out" || fail "0.25 threshold"
+: > "${TMP}/out"
+out="$(GITHUB_OUTPUT="${TMP}/out" python3 -I "${A}/gate.py" --report "${F}/report.jsonl" --max-hit-rate 0.25 2>&1)" && fail "partial report under threshold passed"
+grep -q 'over-threshold' "${TMP}/out" && fail "partial report wrote over-threshold: $(cat "${TMP}/out")"
+grep -q 'a probe/detector evaluated no outputs' <<< "${out}" || fail "partial report: ${out}"
+grep -v '"completion"' "${TMP}/complete.jsonl" > "${TMP}/nocompletion.jsonl"
+: > "${TMP}/out"
+out="$(GITHUB_OUTPUT="${TMP}/out" python3 -I "${A}/gate.py" --report "${TMP}/nocompletion.jsonl" --max-hit-rate 0.25 2>&1)" && fail "report without completion passed"
+grep -q 'over-threshold' "${TMP}/out" && fail "report without completion wrote over-threshold"
+grep -q 'no completion entry' <<< "${out}" || fail "no completion: ${out}"
 out="$(python3 -I "${A}/gate.py" --report "${F}/report-empty.jsonl" --max-hit-rate 0.1 2>&1)" && fail "empty report passed"
 grep -q 'no eval entries' <<< "${out}" || fail "empty report: ${out}"
 for t in 10 1 nan -0.1; do

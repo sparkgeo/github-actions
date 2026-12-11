@@ -26,6 +26,15 @@ anon() {  # <dump> <out dir> <precision> [extra env...]; runs the composite's sc
   env IMAGE="${IMAGE}" DUMP="${dump}" RULES="${RULES}" PRECISION="${p}" OUT="${out}" "$@" bash "${SCRIPT}"
 }
 
+echo "== scan-list.sh: a value on a cut through one long row is whole in some listed file"
+# The long row starts a chunk; its 1000-byte cut falls inside the card number.
+{ printf 'COPY t (v) FROM stdin;\n'; head -c 990 /dev/zero | tr '\0' 'x'; printf ' 4111111111111111 '; head -c 3000 /dev/zero | tr '\0' 'y'; printf '\n\\.\n'; } > "${TMP}/long.sql"
+bash "${ROOT}/.github/actions/anonymise/scan-list.sh" "${TMP}/long.sql" "${TMP}/long" 1000 > /dev/null
+found=0
+while IFS= read -r f; do grep -qF 4111111111111111 "${f}" && found=1; done < "${TMP}/long/files.txt"
+[ "${found}" -eq 1 ] || fail "the card cut across two chunks is in no listed file: $(cat "${TMP}/long/files.txt")"
+grep -q '/seam-[0-9]*\.sql$' "${TMP}/long/files.txt" || fail "no seam file listed for the cut row"
+
 if [ -z "${PRESIDIO_PYTHON:-}" ]; then
   # Same hash-locked set and model checksum as the composite's install step.
   python3 -m venv "${TMP}/env"

@@ -26,7 +26,7 @@ inputs:
     description: "When serving build-dir, answer a missing path without an extension (a client-side route) with index.html."
     default: "false"
   urls-file:
-    description: "File listing paths (or full URLs) to scan, one per line; a line starting with #, or text after whitespace and #, is a comment, so /#/route stays intact. Empty scans / (or target-url) only."
+    description: "File listing paths (or full URLs) to scan, one per line; a line starting with #, or text after whitespace and #, is a comment, so /#/route stays intact. A full URL, and any redirect, must stay at target-url's origin (or the local server's). Empty scans / (or target-url) only."
     default: ""
   tags:
     description: "axe rule tags, comma-separated."
@@ -123,12 +123,25 @@ runs:
         if [ "${#URLS[@]}" -eq 0 ]; then
           echo "::error title=a11y::${URLS_FILE} lists no URLs"; exit 1
         fi
+        # urls-file can come from a pull request: every page, and where it redirects to, must be at
+        # BASE's origin (target-url or the local server), so the list cannot send the runner elsewhere.
+        origin() { python3 -I -c 'import sys, urllib.parse as u; p = u.urlsplit(sys.argv[1]); s = p.scheme.lower(); s in ("http", "https") and p.hostname and print(s, p.hostname, p.port or dict(http=80, https=443).get(s))' "$1" 2>/dev/null || true; }
+        WANT="$(origin "${BASE}")"
+        [ -n "${WANT}" ] || { echo "::error title=a11y::target-url ${BASE} is not a URL"; exit 1; }
         for u in "${URLS[@]}"; do
-          code="$(curl -sS -o /dev/null -w '%{http_code}' -L --max-time 30 "${u}" || echo 000)"
+          if [ "$(origin "${u}")" != "${WANT}" ]; then
+            echo "::error title=a11y::${u} is not at ${BASE}'s origin; urls-file may list only pages there"; exit 1
+          fi
+        done
+        for u in "${URLS[@]}"; do
+          read -r code final < <(curl -sS -o /dev/null -w '%{http_code} %{url_effective}\n' -L --proto =http,https --proto-redir =http,https --max-redirs 5 --max-time 30 "${u}" || echo 000)
           case "${code}" in
             2*) ;;
             *) echo "::error title=a11y::${u} answered HTTP ${code}; axe would audit the error page, not the page"; exit 1 ;;
           esac
+          if [ "$(origin "${final}")" != "${WANT}" ]; then
+            echo "::error title=a11y::${u} redirects to ${final}, off ${BASE}'s origin"; exit 1
+          fi
         done
         echo "${#URLS[@]}" > "${OUT}/expected-pages"
         echo "Scanning ${#URLS[@]} page(s) with tags ${TAGS}"

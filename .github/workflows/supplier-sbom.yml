@@ -121,6 +121,13 @@ jobs:
           persist-credentials: false
           dissociate: true  # the composite checkout below shares the Blacksmith git mirror
 
+      - name: actions-ref is a commit SHA
+        shell: bash
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error title=actions-ref::actions-ref must be the 40-character commit SHA this workflow is pinned to, not a branch or tag"; exit 1; }
+
       # Load the composite action at the caller's actions-ref into a fixed
       # path, then invoke it locally. Immutable only when actions-ref is a
       # commit SHA (the Check actions-ref step warns otherwise).
@@ -172,6 +179,13 @@ jobs:
           elif [ -n "${DTRACK_URL}" ] || [ "${HAS_KEY}" = "true" ]; then
             echo "::warning title=supplier-sbom::only one of the DTRACK_URL variable and the DTRACK_API_KEY secret is set, so nothing is uploaded to Dependency-Track"
           fi
+
+      - name: actions-ref is a commit SHA
+        shell: bash
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error title=actions-ref::actions-ref must be the 40-character commit SHA this workflow is pinned to, not a branch or tag"; exit 1; }
 
       # Only upload.sh, at the caller's actions-ref: no tools installed, nothing unpacked.
       - name: Checkout upload script

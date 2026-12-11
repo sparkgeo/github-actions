@@ -49,7 +49,7 @@ clean|none|1||1|medium|0/0/2/4/0|3|3
 unknown|medium|0||0|low|0/0/0/0/0|0|1
 unknown|low|0||1|low|0/0/0/0/0|0|1
 secrets|critical|0||1|none|0/0/0/0/1|1|0
-secrets|none|0||0|none|0/0/0/0/1|1|0
+secrets|none|0||1|none|0/0/0/0/1|1|0
 -|high|0||1|none|0/0/0/0/0|0|0
 -|none|0||0|none|0/0/0/0/0|0|0
 -|none|2||1|none|0/0/0/0/0|0|0
@@ -75,6 +75,17 @@ for case in "insecure critical 1 critical" "clean high 0 none"; do
   got_max="$(grep '^max-severity=' "$out" | cut -d= -f2-)"
   check "images $set $fail_on -> rc=$rc max=$got_max" '[ "$rc" = "$want_rc" ] && [ "$got_max" = "$want_max" ]'
 done
+
+# Image refs come from parsed YAML, so no key spelling hides an image (images.sh).
+YQ="${YQ:-$(command -v yq || true)}"
+if [ -x "$YQ" ]; then
+  # shellcheck disable=SC2034  # read by the check eval
+  got="$(bash "$ROOT/.github/actions/k8s-scan/images.sh" "$YQ" "$HERE/fixtures/rendered/image-keys.yaml" | sort | paste -sd' ')"
+  check "images.sh finds every image key spelling" '[ "$got" = "example.invalid/five example.invalid/four example.invalid/one:1 example.invalid/three:3 example.invalid/two:2" ]'
+  check "images.sh fails on unparsable YAML" '! bash "$ROOT/.github/actions/k8s-scan/images.sh" "$YQ" "$HERE/fixtures/rendered/unparsable.yaml" > /dev/null 2>&1'
+else
+  echo "FAIL yq (mikefarah) not found: set YQ"; fails=$((fails+1))
+fi
 
 echo "$fails failure(s)"
 exit "$fails"

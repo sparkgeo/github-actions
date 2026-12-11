@@ -15,6 +15,9 @@ description: |
   above fail-on-severity (critical or high = high_risk, medium = suspicious,
   low = low) unless a
   reviewer has allowlisted every rule behind it for that exact version.
+  requirements -r/-c includes are followed inside the repository; a pin from
+  a private index, registry or tarball URL is never looked up on the public
+  registry and blocks as unanalysed unless allowlisted.
 
   Installs GuardDog from PyPI into a venv from the hash-locked
   requirements.txt (shell, no third-party action). The lock holds wheels for
@@ -62,7 +65,7 @@ outputs:
     description: "Packages GuardDog could not analyse (they block unless fail-on-severity is none or allowlisted as `unanalysed`)."
     value: ${{ steps.gate.outputs.error-count }}
   skipped-count:
-    description: "Lockfile entries no public registry serves (workspace, git, file, private index), not verified."
+    description: "Lockfile entries from repository code or git (workspace, git, file, link), not verified. Private-index, private-registry and tarball-URL pins are not skipped: the gate reports them as unanalysed."
     value: ${{ steps.list.outputs.skipped }}
 runs:
   using: "composite"

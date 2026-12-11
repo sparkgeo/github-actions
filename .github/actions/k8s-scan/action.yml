@@ -12,16 +12,17 @@ description: |
   `kustomize build` and the output is scanned for misconfigurations and
   secrets (job-level annotations). Charts and overlays are found the same way
   as the k8s-policy and kubeconform composites. Image references are
-  collected from `helm template` / `kustomize build` output and each unique
-  image is scanned with `trivy image`.
+  collected from `helm template` / `kustomize build` output (parsed with a
+  pinned yq: every `image` string at any depth) and each unique image is
+  scanned with `trivy image`.
 
   Installs trivy with the shared .github/actions/trivy/install.sh (sha256
   pinned) and restores the vulnerability database cached by default-branch
   runs. helm and kustomize must be on PATH (GitHub-hosted and Blacksmith
   images ship both). Gates (docs/gate-policy.md): image CVEs go through the
   shared severity-gate on CVSS score, as in trivy-image; misconfigurations
-  have only trivy's label, which maps 1:1. A secret blocks unless the gate is
-  `none`. A failed render or scan, or an image trivy cannot pull, always
+  have only trivy's label, which maps 1:1. A secret always blocks, `none`
+  included. A failed render or scan, or an image trivy cannot pull, always
   fails; finding nothing to scan fails unless the gate is `none`. Accepted
   risks go in a `.trivyignore` file.
 
@@ -91,6 +92,25 @@ runs:
       # Shared with the trivy and trivy-image composites, by path so it stays at this ref.
       run: bash "${GITHUB_ACTION_PATH}/../trivy/install.sh"
 
+    # Image refs are read by parsing the rendered YAML, not by matching text: a
+    # quoted key, `image :`, JSON or a List would slip past a pattern.
+    - name: Install yq
+      if: inputs.scan-images == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        VERSION=v4.54.3
+        case "${RUNNER_ARCH}" in X64) ARCH=amd64 ;; ARM64) ARCH=arm64 ;; *) echo "::error title=trivy::no yq build for ${RUNNER_ARCH}"; exit 1 ;; esac
+        # Recorded from the GitHub asset digest; the release's checksums file comes from the same place as the binary.
+        declare -A KNOWN=(
+          [v4.54.3/amd64]=129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
+          [v4.54.3/arm64]=89f69310b61b68d1245065a1241d1fc843f7a36cd6103ffd77ad987613bd1b67
+        )
+        TMP="$(mktemp -d)"
+        curl -sSfL -o "${TMP}/yq" "https://github.com/mikefarah/yq/releases/download/${VERSION}/yq_linux_${ARCH}"
+        echo "${KNOWN[${VERSION}/${ARCH}]}  ${TMP}/yq" | sha256sum -c --quiet
+        install "${TMP}/yq" "${RUNNER_TEMP}/yq"
+
     - name: Prepare
       id: prep
       shell: bash
@@ -131,9 +151,11 @@ runs:
         # Paths and image refs come from the scanned repo: escape them in workflow commands.
         esc() { local v="${1//%/%25}"; v="${v//$'\r'/%0D}"; printf '%s' "${v//$'\n'/%0A}"; }
         err() { echo "::error title=trivy::$(esc "$1")"; errors=$((errors+1)); }
-        # Block (`image: x`, `- image: x`) and flow (`{image: x}`) styles; CR
-        # stripped so CRLF templates do not yield refs trivy cannot pull.
-        collect_images() { tr -d '\r' < "$1" | grep -oE '(^|[[:space:]{,])image:[[:space:]]*["'"'"']?[^"'"'"'[:space:],}]+' | sed -E 's/^.*image:[[:space:]]*["'"'"']?//' >> "${refs}" || true; }
+        # A file yq cannot parse is a scan error, not zero images.
+        collect_images() {
+          [ "${SCAN_IMAGES}" = "true" ] || return 0
+          bash "${GITHUB_ACTION_PATH}/images.sh" "${RUNNER_TEMP}/yq" "$1" >> "${refs}" || err "could not parse $1 to collect image references"
+        }
 
         # Discovery mirrors .github/actions/k8s-policy and .github/actions/kubeconform: keep all three in step.
         # charts-dir defaults to `charts`, so a missing one only warns; a set

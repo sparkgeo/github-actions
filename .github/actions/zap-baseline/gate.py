@@ -17,7 +17,8 @@ least three tab-separated fields per line, `<plugin id>\\t<level>\\t<text>`.
 With --target, only URLs at the target's origin count, as in ZAP's own
 summary (zap-api-scan.py resets the target to its host, then zap_get_alerts
 with baseurl=target), but compared on a path boundary
-with scheme and host case and default ports normalised. zap-api-scan.py writes
+with scheme and host case and default ports normalised; alerts of a site at
+another origin are dropped too, site-level ones included. zap-api-scan.py writes
 the whole session to the JSON report, including hosts such as a remote
 definition's. A report with no site at the target's origin fails: nothing
 there was scanned (a SOAP definition, for one, is scanned at the host its
@@ -131,6 +132,9 @@ def main():
     counts = {"high": 0, "medium": 0, "low": 0, "info": 0, "blocking": 0}
     rows = []
     for site in sites:
+        # A site-level alert (no instances) is only as in scope as its site.
+        if args.target and origin(site.get("@name", "")) != origin(args.target):
+            continue
         for alert in site.get("alerts", []):
             plugin = str(alert.get("pluginid", ""))
             rule = rules.get(plugin)

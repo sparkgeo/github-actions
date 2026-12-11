@@ -92,6 +92,13 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: actions-ref is a commit SHA
+        shell: bash
+        env:
+          ACTIONS_REF: ${{ inputs.actions-ref }}
+        run: |
+          [[ "${ACTIONS_REF}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error title=actions-ref::actions-ref must be the 40-character commit SHA this workflow is pinned to, not a branch or tag"; exit 1; }
+
       # Load the composite action at actions-ref into a fixed path, then invoke
       # it locally. Immutable only when the caller pins actions-ref to a SHA.
       # Sparse, as in test-node.yml (go's ./... already skips dot folders).

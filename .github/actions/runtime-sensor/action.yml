@@ -5,7 +5,9 @@ description: |
   eBPF driver, custom rules from rules-dir mounted next to the default rules,
   optional falcosidekick webhook to the SIEM) or Tetragon (TracingPolicy
   files from rules-dir applied after install). Charts are pinned by version
-  and SHA-256. Needs helm, kubectl and a kubeconfig; falco-deploy.yml
+  and SHA-256, and every image they render must be pinned by digest: the
+  default chart versions carry recorded digests, another version needs them
+  in extra-values. Needs helm, kubectl and a kubeconfig; falco-deploy.yml
   supplies one for EKS. Lint the rules first with sensor-rules-lint.
 inputs:
   sensor:
@@ -15,7 +17,7 @@ inputs:
     description: "Custom rules (falco) or TracingPolicy files (tetragon)."
     default: ".falco"
   namespace:
-    description: "Namespace. Empty: falco for Falco, kube-system for Tetragon."
+    description: "Namespace. Empty: falco for Falco, kube-system for Tetragon. Falco sets Pod Security enforce=privileged on it, so an existing namespace must carry sparkgeo.io/managed-by=runtime-sensor or already hold the falco release; any other existing namespace fails the step."
     default: ""
   falco-chart-version:
     default: "9.2.0"
@@ -30,7 +32,7 @@ inputs:
     default: "79ec0f7d35b6fcad99ca317348deac136c00b674430c28be17aa818d2015c632"
     description: "SHA-256 of that chart's .tgz."
   sidekick-webhook:
-    description: "falco: falcosidekick webhook address to forward alerts to (e.g. the Wazuh manager). Empty: sidekick off."
+    description: "falco: falcosidekick webhook address to forward alerts to (e.g. the Wazuh manager): http(s)://host[:port]/path, no user:password@, query or fragment (it lands in the Helm release). Put credentials in a Secret via extra-values (falcosidekick.config.existingSecret). Empty: sidekick off."
     default: ""
   extra-values:
     description: "Optional extra Helm values file."

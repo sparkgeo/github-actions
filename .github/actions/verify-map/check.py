@@ -13,7 +13,10 @@ riskglobs.py is the source in this repository (the plan's verify-brief.yml has t
 docs/verification.md quotes it and tests/verify-map/run.sh checks they match.
 Writes verify-map.json (keys in docs/verification.md section 6) for the
 verify-*.yml workflows: per changed file its risk, rungs and tool, plus the
-lists of high-risk paths with no rung. With
+lists of high-risk paths with no rung. verify.yml comes from the pull request,
+so it can raise risk but never lower it: a path matching --high-risk-globs (or
+HIGH_RISK_GLOBS) stays high whatever its entry says, and the map's own
+high_risk_globs add to that floor rather than replace it. With
 --pr-body, the "## Verification" section must hold a non-empty table when
 mapped paths changed; absent or empty fails with --require-table, warns
 otherwise. Exit 1 on schema errors, on --require-table failures, and on a
@@ -25,6 +28,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 
 import yaml
 from jsonschema import Draft202012Validator
@@ -81,12 +85,23 @@ def table_rows(text):
     return filled
 
 
+def _contained(path, *roots):
+    """Resolve path and refuse it unless it sits under one of roots (default: workspace, runner temp, system temp)."""
+    roots = roots or (os.environ.get("GITHUB_WORKSPACE") or os.getcwd(), os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), tempfile.gettempdir())
+    p = os.path.realpath(path)
+    for r in roots:
+        r = os.path.realpath(r)
+        if p == r or p.startswith(r + os.sep):
+            return p
+    raise SystemExit(f"::error::path {path!r} is outside the workspace and runner temp")
+
+
 def load_map(path, schema_path, high_risk, errors):
     """Returns (entries, high_risk, fallback). Every problem with the map is an error."""
     if not os.path.exists(path):
         return [], high_risk, True
     try:
-        with open(path, encoding="utf-8") as fh:
+        with open(_contained(path), encoding="utf-8") as fh:
             doc = yaml.safe_load(fh) or {}
     except yaml.YAMLError as e:
         errors.append(f"{path}: not valid YAML: {str(e).splitlines()[0]}")
@@ -104,21 +119,23 @@ def load_map(path, schema_path, high_risk, errors):
         errors.append(f"{path}: must be a mapping with a paths list, not {type(doc).__name__}")
         return [], high_risk, False
     entries = [e for e in (doc.get("paths") or []) if isinstance(e, dict) and isinstance(e.get("glob"), str) and e["glob"]]
-    # An explicit empty list turns the fallback off.
+    # The map's globs add to the trusted floor; an empty list no longer removes it.
     if isinstance(doc.get("high_risk_globs"), list):
-        high_risk = [str(g) for g in doc["high_risk_globs"]]
+        high_risk = list(dict.fromkeys(high_risk + [str(g) for g in doc["high_risk_globs"]]))
     return entries, high_risk, False
 
 
-def resolve(changed, entries, high_risk):
-    """Per changed file: the longest matching map glob, else the fallback globs."""
+def resolve(changed, entries, high_risk, floor=()):
+    """Per changed file: the longest matching map glob, else the fallback globs.
+    A path on the trusted floor globs is high whatever its map entry says."""
     files = {}
     for f in changed:
         tool = EXT_TOOL.get(os.path.splitext(f)[1])
         hits = [e for e in entries if glob_match(f, e["glob"])]
         if hits:
             e = max(hits, key=lambda e: len(e["glob"]))
-            files[f] = {"glob": e["glob"], "risk": e.get("risk", "medium"), "rungs": list(e.get("rungs") or []),
+            risk = "high" if any(glob_match(f, g) for g in floor) else e.get("risk", "medium")
+            files[f] = {"glob": e["glob"], "risk": risk, "rungs": list(e.get("rungs") or []),
                         "tool": e.get("tool") or tool, "mapped": True}
         else:
             risk = "high" if any(glob_match(f, g) for g in high_risk) else None
@@ -176,8 +193,9 @@ def main():
     errors, warnings = [], []
     with open(args.changed, encoding="utf-8") as fh:
         changed = [ln.strip() for ln in fh if ln.strip()]
-    entries, high_risk, fallback = load_map(args.map, args.schema, (args.high_risk_globs or HIGH_RISK_GLOBS).split(), errors)
-    files = resolve(changed, entries, high_risk)
+    floor = (args.high_risk_globs or HIGH_RISK_GLOBS).split()
+    entries, high_risk, fallback = load_map(args.map, args.schema, floor, errors)
+    files = resolve(changed, entries, high_risk, floor)
     bare = sorted(f for f, m in files.items() if m["risk"] == "high" and not m["rungs"])
     mapped = sorted(f for f, m in files.items() if m["mapped"])
     where = "the HIGH_RISK_GLOBS fallback (no verify.yml)" if fallback else args.map

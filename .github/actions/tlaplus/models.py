@@ -39,6 +39,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 
 # -I leaves the script directory off sys.path; riskglobs.py is stdlib only, and
 # using it keeps model globs matched exactly as verify-map matched them
@@ -65,9 +66,20 @@ def cell(text):
     return str(text).replace("|", "\\|").replace("`", "'").replace("\r", " ").replace("\n", " ")
 
 
+def _contained(path, *roots):
+    """Resolve path and refuse it unless it sits under one of roots (default: workspace, runner temp, system temp)."""
+    roots = roots or (os.environ.get("GITHUB_WORKSPACE") or os.getcwd(), os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), tempfile.gettempdir())
+    p = os.path.realpath(path)
+    for r in roots:
+        r = os.path.realpath(r)
+        if p == r or p.startswith(r + os.sep):
+            return p
+    raise SystemExit(f"::error::path {path!r} is outside the workspace and runner temp")
+
+
 def lines(p):
     try:
-        with open(p, encoding="utf-8", errors="ignore") as fh:
+        with open(_contained(p), encoding="utf-8", errors="ignore") as fh:
             return [l.strip() for l in fh if l.strip()]
     except OSError:
         return []
@@ -90,7 +102,7 @@ def select(a):
     every.sort()
     stale = []
     if a.map and os.path.isfile(a.map):
-        with open(a.map, encoding="utf-8") as fh:
+        with open(_contained(a.map), encoding="utf-8") as fh:
             stale = json.load(fh).get("stale_models", [])
     if not a.changed:
         chosen = every
@@ -124,6 +136,14 @@ def select(a):
 
 
 STATE = re.compile(r"^State (\d+): <(.*?)>\s*$")
+# A PR's spec decides how much TLC prints: the log is read line by line and
+# the trace kept is bounded (the action also caps the bytes it captures).
+MAX_STATES, MAX_VARS, MAX_VALUE = 500, 200, 2000
+
+
+def setvar(cur, k, v):
+    if k in cur["vars"] or len(cur["vars"]) < MAX_VARS:
+        cur["vars"][k] = v[:MAX_VALUE]
 
 
 def tlc(a):
@@ -131,7 +151,8 @@ def tlc(a):
            "completed": False, "timeout": a.rc == 124}
     cur, last = None, None
     in_trace = False
-    for l in open(a.log, encoding="utf-8", errors="ignore").read().splitlines():
+    fh = open(_contained(a.log), encoding="utf-8", errors="ignore")
+    for l in (ln.rstrip("\r\n") for ln in fh):
         m = re.match(r"^Error: Invariant (\S+) is violated", l)
         if m:
             out["violation"], out["kind"] = m.group(1), "invariant"
@@ -147,28 +168,31 @@ def tlc(a):
         if in_trace and m:
             act = m.group(2)
             act = "Initial predicate" if act.startswith("Initial") else act.split(" line ")[0]
-            cur = {"n": int(m.group(1)), "action": act, "vars": {}}
-            out["trace"].append(cur)
+            cur = {"n": int(m.group(1)), "action": act[:MAX_VALUE], "vars": {}}
+            if len(out["trace"]) < MAX_STATES:
+                out["trace"].append(cur)
+            else:
+                out["trace_dropped"] = out.get("trace_dropped", 0) + 1
             continue
         if in_trace and cur is not None and l.startswith("/\\ ") and " = " in l:
             k, v = l[3:].split(" = ", 1)
             last = k.strip()
-            cur["vars"][last] = v.strip()
+            setvar(cur, last, v.strip())
             continue
         # a one-variable spec prints `x = 1`, with no conjunct prefix
         m1 = re.match(r"^([A-Za-z_][A-Za-z0-9_]*) = (.*)$", l) if in_trace and cur is not None else None
         if m1:
             last = m1.group(1)
-            cur["vars"][last] = m1.group(2).strip()
+            setvar(cur, last, m1.group(2).strip())
             continue
         # TLC wraps a long value onto indented continuation lines
         if in_trace and cur is not None and last in cur["vars"] and l.startswith(" ") and l.strip():
-            cur["vars"][last] += " " + l.strip()
+            setvar(cur, last, cur["vars"][last] + " " + l.strip())
             continue
         if in_trace and cur is not None and l.strip() == "" :
             continue
         if re.search(r"Back to state|Stuttering", l) and in_trace:
-            out["trace"].append({"n": len(out["trace"]) + 1, "action": l.strip().strip("<>"), "vars": {}})
+            out["trace"].append({"n": len(out["trace"]) + 1, "action": l.strip().strip("<>")[:MAX_VALUE], "vars": {}})
             continue
         m = re.search(r"(\d+) states generated, (\d+) distinct states found", l)
         if m:
@@ -178,6 +202,11 @@ def tlc(a):
             out["completed"] = True
         if out["kind"] is None and a.rc not in (0, 124) and l.startswith("Error:") and "behavior" not in l:
             out["kind"], out["violation"] = "error", l[len("Error:"):].strip()[:300]
+    fh.close()
+    if a.truncated:
+        # the capture stopped at its byte limit: what followed is unknown, so it cannot pass
+        out["kind"] = out["kind"] or "error"
+        out["violation"] = out["violation"] or f"TLC output passed the {a.truncated}-byte capture limit; the run is not trusted"
     if a.rc not in (0, 124) and out["kind"] is None:
         out["kind"], out["violation"] = "error", f"TLC exited {a.rc}"
     with open(a.output, "w") as fh:
@@ -190,7 +219,10 @@ def tlc(a):
 
 
 def apalache(a):
-    txt = open(a.log, encoding="utf-8", errors="ignore").read()
+    with open(_contained(a.log), encoding="utf-8", errors="ignore") as fh:
+        txt = fh.read()
+    if a.truncated:
+        txt += f"\nerror: Apalache output passed the {a.truncated}-byte capture limit; the run is not trusted\n"
     m = re.search(r"EXITCODE: (\w+)(?: \((\d+)\))?", txt)
     status = "NoError" if "The outcome is: NoError" in txt else None
     viol = re.search(r"State \d+: (?:state invariant|action invariant|trace invariant) \d+ violated", txt) or re.search(r"(?:Invariant|invariant) (\S+) violated", txt)
@@ -209,7 +241,7 @@ def apalache(a):
 
 
 def alloy(a):
-    with open(a.receipt, encoding="utf-8") as fh:
+    with open(_contained(a.receipt), encoding="utf-8") as fh:
         r = json.load(fh)
     cmds = []
     for name, c in r.get("commands", {}).items():
@@ -225,7 +257,8 @@ def alloy(a):
         if found:
             p = os.path.join(a.solutions, f"{name}-solution-0.md")
             if os.path.isfile(p):
-                inst = "\n".join(open(p, encoding="utf-8", errors="ignore").read().splitlines()[:60])
+                with open(_contained(p), encoding="utf-8", errors="ignore") as fh:
+                    inst = "\n".join(fh.read().splitlines()[:60])
         cmds.append({"name": name, "type": c.get("type"), "source": c.get("source"), "scope": c.get("overall"),
                      "expects": expects, "verdict": verdict, "failed": bad, "instance": inst})
     if a.rc:
@@ -234,7 +267,7 @@ def alloy(a):
         cmds.append({"name": "(model)", "type": "check", "source": f"alloy exec exited {a.rc}", "scope": "-",
                      "expects": -1, "verdict": "error", "failed": True, "instance": ""})
     out = {"spec": a.spec, "commands": cmds}
-    with open(a.output, "w") as fh:
+    with open(_contained(a.output), "w") as fh:
         json.dump(out, fh, indent=1)
     for c in cmds:
         print(f"  {a.spec} {c['type']} {c['name']}: {c['verdict']}" + (" (FAIL)" if c["failed"] else ""))
@@ -267,7 +300,7 @@ def brief(a):
     def jload(path):
         """Present but unparseable -> None, recorded so the gate fails closed."""
         try:
-            with open(path, encoding="utf-8") as fh:
+            with open(_contained(path, art), encoding="utf-8") as fh:
                 return json.load(fh)
         except (OSError, ValueError):
             unreadable.append(os.path.basename(path))
@@ -387,7 +420,7 @@ def brief(a):
                "apalache": None if not (ap or ap_bad) else int(ap_bad),
                "alloy": None if not (al or al_bad) else int(al_bad),
                "strict": True, "tool": "models"}
-    with open(f"{art}/summary.json", "w") as fh:
+    with open(_contained(f"{art}/summary.json", art), "w") as fh:
         json.dump(summary, fh, indent=2)
         fh.write("\n")
     # the workflow posts the brief first and gates on gate.json last
@@ -416,6 +449,7 @@ def main():
     for name in ("tlc", "apalache"):
         p = sub.add_parser(name); p.add_argument("--log", required=True); p.add_argument("--spec", required=True)
         p.add_argument("--rc", type=int, required=True); p.add_argument("--output", required=True)
+        p.add_argument("--truncated", type=int, default=0, help="the capture limit in bytes, when the log reached it")
     p = sub.add_parser("alloy"); p.add_argument("--receipt", required=True); p.add_argument("--spec", required=True)
     p.add_argument("--solutions", required=True); p.add_argument("--output", required=True)
     p.add_argument("--rc", type=int, default=0, help="alloy exec exit code; non-zero adds an error row")

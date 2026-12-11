@@ -7,14 +7,14 @@ SecOps plan Step 36 Standard (issue #121): "a privacy review gate in the S-SDLC 
 Any one of:
 
 1. A path the PR adds, changes, deletes or renames (old and new name) matches `privacy-paths` (default: `ropa.yml`, `retention.yml`, `**/migrations/**`, `**/models/**`, `**/schemas/**`, `**/schema/**`, `**/*.sql`) or is a `.tf`, `.tofu`, `.json`, `.ts`, `.py`, `.yaml` or `.yml` file under 1 MB that names a store listed in `ropa.yml` (#119): the store id as a whole token (`aws_rds_cluster.app`, also for `stack:id` entries) or its Terraform `resource "aws_rds_cluster" "app"` block. Other languages are not scanned: add their paths to `privacy-paths`.
-2. The privado data-flow report for the PR's head (the `privado-report` artefact from `pii-dataflow.yml`, #99, or `privado-report-<name>` with `privado-name`) lists a new data element, sink or third-party destination relative to the default branch. Call the gate after `pii-dataflow` in the same workflow (`needs:`, as below): only an artefact from the same run counts, so another workflow on the head cannot plant a clean report. Without one the gate warns and notes in the comment that data flows were not checked.
+2. The privado data-flow report for the PR's head (the `privado-report` artefact from `pii-dataflow.yml`, #99, or `privado-report-<name>` with `privado-name`) lists a new data element, sink or third-party destination relative to the default branch. Call the gate after `pii-dataflow` in the same workflow (`needs:`, as below): only an artefact from the same run counts, so another workflow on the head cannot plant a clean report. With `use-privado-signal`, a missing report, or one without a baseline to diff against, triggers review: new data flows could not be ruled out.
 3. The author filled in the PR body's `## Privacy impact` section (self-declaration; an empty section or `N/A` does not count).
 
 ## What the gate requires
 
 - the label `privacy-review` on the PR;
 - an approving review on the current head commit from a member of `privacy-owner` (default team `sparkgeo/privacy`), read through the API: a later "changes requested" revokes it, an approval of an earlier commit is stale;
-- a PIA link in the PR body matching `pia-link-pattern` (default `docs/pia/`), the file produced from [`pia-template.md`](pia-template.md) (copy it into the consuming repository as `docs/pia/<activity>.md`). Text inside HTML comments does not count, so the template's placeholder is not a link.
+- a PIA link in the PR body matching `pia-link-pattern` (default `docs/pia/`), the file produced from [`pia-template.md`](pia-template.md) (copy it into the consuming repository as `docs/pia/<activity>.md`). It must be a Markdown link to a `.md` file the PR adds or changes or the repository holds, or an http(s) URL (a tracker); a path in prose does not count. Text inside HTML comments does not count, so the template's placeholder is not a link.
 
 The comment on the PR lists the trigger and what is missing; it updates in place. The check re-runs on pushes, label changes, body edits and reviews (the `types:` below), so adding the label or the link re-evaluates it. A PR that does not need review passes with a note.
 
@@ -70,7 +70,7 @@ Add to `.github/PULL_REQUEST_TEMPLATE.md`:
 ## Privacy impact
 
 <!-- Fill in when the change touches personal or location data; otherwise leave as is.
-     What data, whose, why; where it is stored, logged, sent; retention. Link the PIA: docs/pia/<activity>.md -->
+     What data, whose, why; where it is stored, logged, sent; retention. Link the PIA: [PIA](docs/pia/<activity>.md) -->
 N/A
 ```
 

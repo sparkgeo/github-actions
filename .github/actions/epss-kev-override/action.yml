@@ -6,7 +6,8 @@ description: |
   NIST LEV >= lev-threshold is raised to critical. With downgrade: true, a
   high or critical finding with EPSS < 0.01, absent from KEV and LEV < 0.1
   drops one row. With runtime-relevance-file, a finding the #179 export marks
-  relevant: false drops one row.
+  relevant: false drops one row, unless the export is stale, undated or not
+  schema_version 1 (then nothing drops).
 
   Reads KEV and EPSS from a threat-feeds snapshot (`feeds-dir` output of the
   threat-feeds composite, #109); makes no network calls. Each adjusted
@@ -46,6 +47,9 @@ inputs:
   runtime-relevance-file:
     description: "runtime-relevance.json export (#179). Findings it marks relevant: false drop one row. Empty: off."
     default: ""
+  runtime-relevance-max-age-days:
+    description: "An export whose generated_at is older than this many days is ignored (same default as the runtime-relevance annotator)."
+    default: "3"
 outputs:
   findings-file:
     description: "Path of the adjusted findings file."
@@ -73,6 +77,7 @@ runs:
         HISTORY: ${{ inputs.epss-history }}
         DOWNGRADE: ${{ inputs.downgrade }}
         RUNTIME: ${{ inputs.runtime-relevance-file }}
+        RUNTIME_MAX_AGE: ${{ inputs.runtime-relevance-max-age-days }}
       run: |
         set -euo pipefail
         OUT="${RUNNER_TEMP}/findings-override.json"
@@ -82,5 +87,5 @@ runs:
           --feeds-dir "${FEEDS_DIR}" --snapshot-tag "${TAG}" \
           --epss-threshold "${EPSS_THRESHOLD}" --kev "${KEV}" --lev-threshold "${LEV_THRESHOLD}" \
           --epss-history "${hist[@]}" --downgrade "${DOWNGRADE}" \
-          --runtime-relevance "${RUNTIME}" --summary "${GITHUB_STEP_SUMMARY}"
+          --runtime-relevance "${RUNTIME}" --runtime-max-age-days "${RUNTIME_MAX_AGE}" --summary "${GITHUB_STEP_SUMMARY}"
         echo "findings-file=${OUT}" >> "${GITHUB_OUTPUT}"

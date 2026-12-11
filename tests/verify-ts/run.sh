@@ -11,6 +11,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "${HERE}/../.." && pwd)"
+export GITHUB_WORKSPACE="${ROOT}"  # the scripts read only inside the workspace and temp, as in the action
 ACT="${ROOT}/.github/actions/verify-ts"
 FIX="${HERE}/fixtures"
 EXAMPLE="${ROOT}/docs/examples/verify/ts"
@@ -57,13 +58,19 @@ printf 'src/geometry/index.ts\nsrc/tiles/index.ts\n' > "${G}/art/changed-ts.txt"
 [ "$(j "${G}/art/ts.json" '.high_risk_without_property | join(",")')" = "src/tiles/index.ts" ] || fail "same-name match: $(j "${G}/art/ts.json" .high_risk_without_property)"
 
 echo "== entrypoints.mjs: validated, unvalidated, typed and untyped exported functions"
-B="${TMP}/entry"; mkdir -p "${B}"
-echo "${FIX}/entry/handlers.ts" > "${B}/files.txt"
-node "${ACT}/entrypoints.mjs" "${EXAMPLE}" "${B}/files.txt" "${B}/entrypoints.json" > "${B}/entry.log"
+B="${TMP}/entry"; mkdir -p "${B}/src"
+# a project of its own, so the type checker resolves zod from node_modules as in the action
+ln -s "${EXAMPLE}/node_modules" "${B}/node_modules"; cp "${EXAMPLE}/package.json" "${EXAMPLE}/tsconfig.json" "${B}/"
+cp "${FIX}/entry/handlers.ts" "${FIX}/entry/bypass.ts" "${B}/src/"
+echo "src/handlers.ts" > "${B}/files.txt"
+node "${ACT}/entrypoints.mjs" "${B}" "${B}/files.txt" "${B}/entrypoints.json" > "${B}/entry.log"
 [ "$(j "${B}/entrypoints.json" '.[0].unvalidated | join(",")')" = "createUnvalidated,untypedArrow,jsonOnly" ] || fail "unvalidated: $(cat "${B}/entrypoints.json")"
 [ "$(j "${B}/entrypoints.json" '[.[0].functions[] | .name + "=" + (.validated|tostring)] | join(" ")')" = "createValidated=true createUnvalidated=false typed=false untypedArrow=false safeArrow=true jsonOnly=false" ] || fail "functions: $(j "${B}/entrypoints.json" '.[0].functions')"
 [ "$(j "${B}/entrypoints.json" '.[0].branded')" = "1" ] || fail "branded count"
 grep -q '^  1 file(s) checked, 6 exported function(s), 3 unvalidated entry point(s)$' "${B}/entry.log" || fail "entry line: $(cat "${B}/entry.log")"
+echo "src/bypass.ts" > "${B}/bypass.txt"
+node "${ACT}/entrypoints.mjs" "${B}" "${B}/bypass.txt" "${B}/bypass.json" > /dev/null
+[ "$(j "${B}/bypass.json" '.[0].unvalidated | join(",")')" = "identityParse,unrelatedMethod,differentValue,nestedCallback,droppedSafeParse" ] || fail "a call merely named parse must not validate: $(j "${B}/bypass.json" '.[0].functions')"
 echo "src/bbox.ts" > "${B}/example.txt"
 node "${ACT}/entrypoints.mjs" "${EXAMPLE}" "${B}/example.txt" "${B}/example.json" > /dev/null
 [ "$(j "${B}/example.json" '.[0].unvalidated | length')" = "0" ] || fail "example normalizeBbox must count as validated: $(cat "${B}/example.json")"
@@ -164,5 +171,36 @@ jq '.tsc = 0' "${D}/ts.json" > "${G}/ts.json"
 printf '{"files": ' > "${G}/xstate.json"
 summary "${G}" --gate
 { [ "${rc}" -eq 1 ] && grep -q 'FAIL: unreadable artefact(s) xstate.json' "${G}/summary.log"; } || fail "a truncated artefact must block: $(cat "${G}/summary.log")"
+
+echo "== seals: the summary step blocks on results changed after their rung, drops results of rungs that never ran"
+S="${TMP}/seal"; mkdir -p "${S}"
+# the composite's summary step as written in action.yml (8-space indented run block)
+awk '/^    - id: summary$/ {s = 1} s && /^      run: \|$/ {r = 1; next} r && /^    - / {exit} r {sub(/^        /, ""); print}' "${ACT}/action.yml" > "${TMP}/summary-step.sh"
+grep -q 'summary.py' "${TMP}/summary-step.sh" || fail "summary step not found in action.yml"
+seal() { (cd "${S}" && sha256sum -- "$@") | sha256sum | cut -c1-64; }
+sealstep() {  # [env...]: runs the step with the env the composite passes; sets rc
+  : > "${TMP}/seal-out.txt"
+  set +e
+  env ART="${S}" TIER=baseline STRICT=false THRESHOLD=0 ESLINT_RC=-1 GATE=true GITHUB_ACTION_PATH="${ACT}" \
+    GITHUB_OUTPUT="${TMP}/seal-out.txt" GITHUB_STEP_SUMMARY="${TMP}/seal-summary.md" \
+    VERIFIER="$(cat "${ACT}"/*.py "${ACT}"/*.mjs "${ACT}/../verify-map/riskglobs.py" | sha256sum | cut -c1-64)" \
+    SEAL_TSC="" SEAL_ESLINT="" SEAL_ENTRYPOINTS="" SEAL_XSTATE="" SEAL_STRYKER="" "$@" \
+    bash -euo pipefail "${TMP}/summary-step.sh" > "${TMP}/seal.log" 2>&1
+  rc=$?
+  set -e
+}
+cp "${A}/ts.json" "${S}/ts.json"
+echo '[{"file": "a.ts", "functions": [], "unvalidated": ["handler"]}]' > "${S}/entrypoints.json"
+sealstep SEAL_TSC="$(seal ts.json)" SEAL_ENTRYPOINTS="$(seal entrypoints.json)" TIER=standard
+[ "${rc}" -eq 1 ] || fail "sealed unvalidated entry point must block at standard: $(cat "${TMP}/seal.log")"
+want="$(seal entrypoints.json)"; echo '[]' > "${S}/entrypoints.json"
+sealstep SEAL_TSC="$(seal ts.json)" SEAL_ENTRYPOINTS="${want}" TIER=standard
+{ [ "${rc}" -eq 1 ] && jq -e '.fail == ["results changed after their rung ran (project code wrote them): entrypoints.json"]' "${S}/gate.json" > /dev/null; } \
+  || fail "an entrypoints.json rewritten after its rung must block: $(cat "${TMP}/seal.log")"
+echo '[{"filePath": "x", "errorCount": 0, "messages": []}]' > "${S}/eslint.json"
+sealstep SEAL_TSC="$(seal ts.json)" SEAL_ENTRYPOINTS="$(seal entrypoints.json)"
+{ [ "${rc}" -eq 0 ] && [ ! -e "${S}/eslint.json" ]; } || fail "an eslint.json from a rung that never ran must be dropped: $(cat "${TMP}/seal.log")"
+sealstep SEAL_TSC="$(seal ts.json)" VERIFIER=0000
+{ [ "${rc}" -eq 1 ] && jq -e '.fail[0] | test("verifier scripts")' "${S}/gate.json" > /dev/null; } || fail "a changed verifier must block"
 
 echo "all verify-ts checks passed"

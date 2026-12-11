@@ -12,7 +12,12 @@ privacy paths or names a store from ropa.yml, the privado report lists a new
 source, sink or destination, or the PR body's PIA section is filled in) and,
 when it does, whether the review is complete: the label is present, a
 privacy owner's latest review on the current head is an approval, and the
-body carries a PIA link. Exit 1 when triggered and incomplete. Values from
+body carries a PIA link: a Markdown link or bare http(s) URL whose target
+matches --pia-link-pattern, and when the target is a repository path, a .md
+file the PR changes or the checkout holds (prose naming a path is not a
+link). A privado signal that was asked for but is missing, or a report with
+no baseline, triggers review: new flows could not be ruled out.
+Exit 1 when triggered and incomplete. Values from
 the PR body are never echoed beyond the matched link. Standard library only.
 """
 
@@ -21,6 +26,20 @@ import json
 import os
 import re
 import sys
+import tempfile
+from urllib.parse import urlparse
+
+
+def _contained(path, *roots):
+    """Resolve path and refuse it unless it sits under one of roots (default: workspace, runner temp, system temp)."""
+    roots = roots or (os.environ.get("GITHUB_WORKSPACE") or os.getcwd(), os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), tempfile.gettempdir())
+    p = os.path.realpath(path)
+    for r in roots:
+        r = os.path.realpath(r)
+        if p == r or p.startswith(r + os.sep):
+            return p
+    raise SystemExit(f"::error::path {path!r} is outside the workspace and runner temp")
+
 
 DEFAULT_PATHS = "**/migrations/**,**/models/**,**/schemas/**,**/schema/**,**/*.sql"  # plus --ropa and --retention
 
@@ -43,7 +62,7 @@ def glob_match(path, pattern):
 def load(path, default=None):
     if not path or not os.path.exists(path):
         return default
-    with open(path, encoding="utf-8") as fh:
+    with open(_contained(path), encoding="utf-8") as fh:
         return json.load(fh)
 
 
@@ -121,6 +140,29 @@ def section(body, heading):
     return "\n".join(out).strip()
 
 
+# A Markdown link's target, or a bare http(s) URL.
+LINK = re.compile(r"""\[[^\]]*\]\(\s*<?([^\s<>()]+)>?[^)]*\)|(https?://[^\s<>()\[\]`'"]+)""")
+
+
+def pia_link(body, pattern, changed):
+    """The first link outside HTML comments whose target matches pattern and resolves: an http(s) URL with a
+    host, or a repository .md path (no ..) that the PR changes or the checkout holds."""
+    for m in LINK.finditer(re.sub(r"<!--.*?-->", "", body, flags=re.S)):
+        target = m.group(1) or m.group(2)
+        if not pattern.search(target):
+            continue
+        if re.match(r"(?i)https?://", target):
+            if urlparse(target).hostname:
+                return target
+            continue
+        if ":" in target.split("/", 1)[0]:
+            continue  # another scheme (javascript:, file:)
+        path = re.sub(r"^(?:\./|/)+", "", re.split(r"[#?]", target, 1)[0])
+        if path.endswith(".md") and ".." not in path.split("/") and (path in changed or os.path.isfile(path)):
+            return target
+    return None
+
+
 def filled(text):
     t = re.sub(r"<!--.*?-->", "", text, flags=re.S)
     t = re.sub(r"\[[ xX]\]", "", t)
@@ -153,7 +195,7 @@ def main():
         print(f"::error title=privacy-review::pia-heading must be a markdown heading starting with '#', got {args.pia_heading!r}")
         return 2
     try:
-        link_re = re.compile(args.pia_link_pattern + r"\S*")
+        link_re = re.compile(args.pia_link_pattern)
     except re.error as e:
         print(f"::error title=privacy-review::pia-link-pattern is not a valid regex: {e}")
         return 2
@@ -205,6 +247,11 @@ def main():
         triggers.append(f"privado reports {len(privado_new)} new data flow item(s)")
     if self_declared:
         triggers.append(f"the PR body's {args.pia_heading.lstrip('# ')} section is filled in")
+    # The privado signal was asked for: without a report, or without a baseline to diff, new flows are not ruled out.
+    if args.privado_unavailable:
+        triggers.append("no privado report for this head, so new data flows could not be checked")
+    elif report and report.get("baseline") is False:
+        triggers.append("the privado report has no baseline, so new data flows could not be diffed")
     triggered = bool(triggers)
 
     # 2. gate
@@ -221,7 +268,7 @@ def main():
     approvals = [u for u, r in latest.items() if r.get("state") == "APPROVED" and u in reviewers and head and r.get("commit_id") == head]
     stale = [u for u, r in latest.items() if r.get("state") == "APPROVED" and u in reviewers and head and r.get("commit_id") != head]
     # The PR template's HTML comment names docs/pia/<activity>.md: only a link outside comments counts.
-    link = link_re.search(re.sub(r"<!--.*?-->", "", body, flags=re.S))
+    link = pia_link(body, link_re, set(changed))
     missing = []
     if triggered:
         if args.label not in labels:
@@ -232,7 +279,7 @@ def main():
             missing.append(f"an approving review on the current head from a member of `{args.owner or 'privacy-owner'}`"
                            + (f" (approval by {', '.join(stale)} is for an earlier commit)" if stale else ""))
         if not link:
-            missing.append(f"a PIA link in the PR body matching `{args.pia_link_pattern}`")
+            missing.append(f"a PIA link in the PR body matching `{args.pia_link_pattern}` (a Markdown link or URL, not prose)")
     ok = not triggered or not missing
 
     lines = [f"## Privacy review gate: {'not required' if not triggered else ('complete' if ok else 'incomplete')}", ""]
@@ -245,7 +292,7 @@ def main():
         lines += ["", "Required:", "",
                   f"- {'✅' if args.label in labels else '❌'} label `{args.label}`",
                   f"- {'✅' if approvals else '❌'} approving review on the current head from `{args.owner or 'the privacy owner'}`" + (f" ({', '.join(approvals)})" if approvals else ""),
-                  f"- {'✅' if link else '❌'} PIA link in the PR body (`{args.pia_link_pattern}`)" + (f": `{link.group(0)}`" if link else "")]
+                  f"- {'✅' if link else '❌'} PIA link in the PR body (`{args.pia_link_pattern}`)" + (f": `{link}`" if link else "")]
         if missing:
             lines += ["", "Missing: " + "; ".join(missing) + ".", "",
                       "Fill in the PIA template (https://github.com/sparkgeo/github-actions/blob/main/docs/pia-template.md) as `docs/pia/<activity>.md`, link it from the PR body, add the label and request the privacy owner's review; the check re-runs on each review."]
@@ -272,7 +319,7 @@ def main():
     if args.output:
         with open(args.output, "w") as fh:
             json.dump({"triggered": triggered, "triggers": triggers, "hits": hits, "privado_new": privado_new, "self_declared": self_declared,
-                       "approvals": approvals, "stale": stale, "link": link.group(0) if link else None, "missing": missing, "ok": ok}, fh, indent=1)
+                       "approvals": approvals, "stale": stale, "link": link, "missing": missing, "ok": ok}, fh, indent=1)
             fh.write("\n")
     return 0 if ok else 1
 

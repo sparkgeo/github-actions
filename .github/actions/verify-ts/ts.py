@@ -21,6 +21,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 
 # -I leaves the script directory off sys.path; riskglobs.py is stdlib only
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "verify-map"))
@@ -32,11 +33,22 @@ IMPORT_RE = re.compile(r"""(?:\bfrom|\bimport\(?|\brequire\()\s*['"]([^'"]+)['"]
 EXT_RE = re.compile(r"\.[mc]?[jt]sx?$")
 
 
+def _contained(path, *roots):
+    """Resolve path and refuse it unless it sits under one of roots (default: workspace, runner temp, system temp)."""
+    roots = roots or (os.environ.get("GITHUB_WORKSPACE") or os.getcwd(), os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), tempfile.gettempdir())
+    p = os.path.realpath(path)
+    for r in roots:
+        r = os.path.realpath(r)
+        if p == r or p.startswith(r + os.sep):
+            return p
+    raise SystemExit(f"::error::path {path!r} is outside the workspace and runner temp")
+
+
 def read(p):
     try:
-        with open(p, encoding="utf-8", errors="ignore") as fh:
+        with open(_contained(p), encoding="utf-8", errors="ignore") as fh:
             return fh.read()
-    except OSError:
+    except (OSError, SystemExit):  # a symlink out of the workspace reads as missing
         return ""
 
 
@@ -49,14 +61,14 @@ def main():
     ap.add_argument("--prefix", default="", help="the project's repository-relative directory, with a trailing slash")
     args = ap.parse_args()
     art, tsc = args.art, args.tsc_rc
-    globs = (args.high_risk_globs or HIGH_RISK_GLOBS).split()
-    map_files, fallback = {}, True
+    floor = (args.high_risk_globs or HIGH_RISK_GLOBS).split()
+    globs, map_files, fallback = floor, {}, True
     if args.map and os.path.isfile(args.map):
-        with open(args.map, encoding="utf-8") as fh:
+        with open(_contained(args.map), encoding="utf-8") as fh:
             m = json.load(fh)
         map_files, fallback = m.get("files", {}), bool(m.get("fallback", True))
         if m.get("high_risk_globs"):
-            globs = list(m["high_risk_globs"])
+            globs = floor + list(m["high_risk_globs"])
 
     def entry(f):
         # map.json keys are repository-relative; f is relative to the project
@@ -75,7 +87,9 @@ def main():
     prop = [f for f in tests if os.path.isfile(f) and FC_RE.search(read(f))]
     sources = [f for f in changed if f not in tests and os.path.isfile(f)]
     schema = [f for f in sources if re.search(r"\b(z\.object|z\.\w+\(|v\.object|valibot)", read(f))]
-    high_risk = [f for f in sources if (entry(f) or {}).get("risk") == "high" or (not entry(f) and any(glob_match(args.prefix + f, g) for g in globs))]
+    # the map can come from the PR: it raises risk, never lowers a path below the floor globs
+    high_risk = [f for f in sources if (entry(f) or {}).get("risk") == "high" or (not entry(f) and any(glob_match(args.prefix + f, g) for g in globs))
+                 or any(glob_match(args.prefix + f, g) for g in floor)]
     mapped = [f for f in sources if (entry(f) or {}).get("mapped")]
     if fallback and not mapped:
         mapped = list(high_risk)

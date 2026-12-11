@@ -37,8 +37,21 @@ import json
 import os
 import re
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+
+
+def _contained(path, *roots):
+    """Resolve path and refuse it unless it sits under one of roots (default: workspace, runner temp, system temp)."""
+    roots = roots or (os.environ.get("GITHUB_WORKSPACE") or os.getcwd(), os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), tempfile.gettempdir())
+    p = os.path.realpath(path)
+    for r in roots:
+        r = os.path.realpath(r)
+        if p == r or p.startswith(r + os.sep):
+            return p
+    raise SystemExit(f"::error::path {path!r} is outside the workspace and runner temp")
+
 
 TITLE = "asset-register"
 MAX_ROWS = 50  # per summary list; the full lists are in the release assets
@@ -207,7 +220,7 @@ def load_easm(path):
     if not path:
         return None, None
     try:
-        with open(path) as f:
+        with open(_contained(path)) as f:
             easm = json.load(f)
         value = easm["counts"]["unknown-asset"]
         if not isinstance(value, int) or isinstance(value, bool):
@@ -240,7 +253,8 @@ def high_value_reason(asset, forced):
 
 def build_kri(rows):
     """(name, value, source) rows to kri.json indicators; every KRI_THRESHOLDS name exactly once."""
-    assert sorted(r[0] for r in rows) == sorted(KRI_THRESHOLDS), "KRI rows and KRI_THRESHOLDS differ"
+    if sorted(r[0] for r in rows) != sorted(KRI_THRESHOLDS):
+        raise RuntimeError("KRI rows and KRI_THRESHOLDS differ")
     return {name: {"value": value, "threshold": KRI_THRESHOLDS[name],
                    "breached": value is not None and value > KRI_THRESHOLDS[name], "source": source}
             for name, value, source in rows}
@@ -262,7 +276,7 @@ def capped(rows, more_in):
 
 
 def write(path, text):
-    with open(path, "w") as f:
+    with open(_contained(path), "w") as f:
         f.write(text if text.endswith("\n") else text + "\n")
 
 

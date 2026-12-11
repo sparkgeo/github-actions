@@ -35,6 +35,7 @@ import os
 import pathlib
 import re
 import sys
+import tempfile
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 
@@ -55,6 +56,17 @@ def parse_ts(value):
 
 def iso(dt):
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _contained(path, *roots):
+    """Resolve path and refuse it unless it sits under one of roots (default: workspace, runner temp, system temp)."""
+    roots = roots or (os.environ.get("GITHUB_WORKSPACE") or os.getcwd(), os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), tempfile.gettempdir())
+    p = os.path.realpath(path)
+    for r in roots:
+        r = os.path.realpath(r)
+        if p == r or p.startswith(r + os.sep):
+            return p
+    raise SystemExit(f"::error::path {path!r} is outside the workspace and runner temp")
 
 
 def load_feed(feeds_dir, name):
@@ -82,7 +94,7 @@ def register_index(path):
     """repo -> {"exposure": public|internal, "owners": [...]} from register/assets.json."""
     if not path:
         return {}
-    with open(path) as f:
+    with open(_contained(path)) as f:
         assets = json.load(f).get("assets", [])
     idx = {}
     for a in assets:
@@ -163,7 +175,7 @@ def load_sboms(directory):
     """{"owner/repo": [component, ...]} from DIR/<owner>/<repo>/*.json. A file that cannot be
     read is skipped with one warning that carries the count only, like the rest of the log."""
     sboms, bad = {}, 0
-    for path in sorted(pathlib.Path(directory).glob("*/*/*.json")) if directory else []:
+    for path in sorted(pathlib.Path(_contained(directory)).glob("*/*/*.json")) if directory else []:
         if path.is_symlink() or not path.is_file():
             continue
         try:

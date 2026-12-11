@@ -3,15 +3,18 @@ description: |
   Installs a pinned, checksum-verified Steampipe binary and the requested
   plugins, then runs one SQL query against the live cloud account with the
   ambient credentials (pair with aws-oidc-auth) and writes the JSON result
-  (issue #117). With an empty query it only installs, for smoke tests; a
-  second call in the same job reuses the binary. Linux x64 and arm64.
+  (issue #117). With an empty query it only installs, for smoke tests; each
+  call installs afresh and trusts nothing left in RUNNER_TEMP by an earlier
+  step. Linux x64 and arm64.
 
   Egress: github.com and release-assets.githubusercontent.com for the binary
   and the embedded Postgres, hub.steampipe.io, ghcr.io and
   pkg-containers.githubusercontent.com for plugins. Benchmarks from the
   Steampipe mods (steampipe-mod-aws-tags) need Powerpipe and are not run here.
-  Plugins are pulled by version tag and not digest-verified, and they run with
-  the job's credentials (docs/approved-actions.md).
+  Plugins are pulled by version tag, then their OCI manifest digest (as
+  recorded by the verified steampipe binary) must match a digest recorded here
+  or passed in plugin-digests, before any plugin runs; they then run with the
+  job's credentials (docs/approved-actions.md).
 
   Required permissions on the calling job: contents: read.
 inputs:
@@ -22,8 +25,11 @@ inputs:
     description: "SHA-256 of steampipe_linux_<arch>.tar.gz for a non-default version (the recorded value is used for the default). It is checked against the download for the calling job's runner architecture."
     default: ""
   plugins:
-    description: "Comma-separated plugins with versions, e.g. aws@1.34.0,gcp@1.2.0."
+    description: "Comma-separated plugins with exact versions, e.g. aws@1.34.0,gcp@1.2.0. A plugin other than the recorded default needs its digest in plugin-digests."
     default: "aws@1.34.0"
+  plugin-digests:
+    description: "Comma-separated <plugin>@<version>=sha256:<manifest digest> for plugins with no digest recorded here (get it with `docker buildx imagetools inspect ghcr.io/turbot/steampipe/plugins/turbot/<plugin>:<version>`). The install fails if a plugin has no digest or its digest differs."
+    default: ""
   aws-regions:
     description: "Comma-separated regions for the aws connection; wildcards allowed (`*`, `us-*`). Empty: the default region only (the plugin's default)."
     default: "*"
@@ -44,6 +50,7 @@ runs:
   using: "composite"
   steps:
     - name: Install steampipe
+      id: install
       shell: bash
       env:
         STEAMPIPE_VERSION: ${{ inputs.version }}
@@ -72,25 +79,70 @@ runs:
         [[ "${SHA}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::SHA must be 64 lower-case hex digits (no sha256: prefix)"; exit 1; }
         echo "${SHA}  ${TMP}/${ASSET}" | sha256sum -c --quiet
         tar -xzf "${TMP}/${ASSET}" -C "${TMP}" steampipe
-        # Installed to RUNNER_TEMP and invoked by absolute path; avoids GITHUB_PATH.
-        install "${TMP}/steampipe" "${RUNNER_TEMP}/steampipe"
-        "${RUNNER_TEMP}/steampipe" --version
+        # Installed to a fresh directory under RUNNER_TEMP and invoked by absolute path; avoids GITHUB_PATH.
+        # A fixed path could hold a binary an earlier step planted, so later steps re-check this file's hash.
+        BIN_DIR="$(mktemp -d "${RUNNER_TEMP}/steampipe-bin.XXXXXX")"
+        install "${TMP}/steampipe" "${BIN_DIR}/steampipe"
+        {
+          echo "bin=${BIN_DIR}/steampipe"
+          echo "bin-sha256=$(sha256sum "${BIN_DIR}/steampipe" | cut -d' ' -f1)"
+        } >> "${GITHUB_OUTPUT}"
+        "${BIN_DIR}/steampipe" --version
 
     - name: Install plugins
       shell: bash
       env:
         PLUGINS: ${{ inputs.plugins }}
+        PLUGIN_DIGESTS: ${{ inputs.plugin-digests }}
         AWS_REGIONS: ${{ inputs.aws-regions }}
+        STEAMPIPE: ${{ steps.install.outputs.bin }}
+        STEAMPIPE_SHA256: ${{ steps.install.outputs.bin-sha256 }}
         STEAMPIPE_INSTALL_DIR: ${{ runner.temp }}/steampipe-home
         STEAMPIPE_UPDATE_CHECK: "false"
         STEAMPIPE_TELEMETRY: "none"
       run: |
         set -euo pipefail
+        echo "${STEAMPIPE_SHA256}  ${STEAMPIPE}" | sha256sum -c --quiet
+        # Recorded with `docker buildx imagetools inspect` (OCI manifest digest; it covers every
+        # architecture's layer). Steampipe writes the digest it pulled to plugins/versions.json.
+        declare -A KNOWN=(
+          [aws@1.34.0]=sha256:862077c834b98d2e60f0a7fc30c90916a1a1a3e1b71c1ec3b491d1a29f6c064c
+        )
+        IFS=',' read -ra dl <<< "${PLUGIN_DIGESTS}"
+        for d in "${dl[@]}"; do
+          d="$(echo "${d}" | tr -d ' ')"
+          [ -z "${d}" ] && continue
+          [[ "${d}" =~ ^([a-z0-9_-]+(/[a-z0-9_-]+)?@[0-9]+\.[0-9]+\.[0-9]+)=(sha256:[0-9a-f]{64})$ ]] \
+            || { echo "::error title=steampipe::plugin-digests entry '${d}' is not <plugin>@<x.y.z>=sha256:<64 hex>"; exit 1; }
+          KNOWN[${BASH_REMATCH[1]}]="${BASH_REMATCH[3]}"
+        done
+        # Plugins left by an earlier step would load with the query; start from an empty home.
+        rm -rf "${STEAMPIPE_INSTALL_DIR}"
         IFS=',' read -ra list <<< "${PLUGINS}"
+        wanted=()
         for p in "${list[@]}"; do
           p="$(echo "${p}" | tr -d ' ')"
-          if [ -n "${p}" ]; then timeout 600 "${RUNNER_TEMP}/steampipe" plugin install "${p}"; fi
+          [ -z "${p}" ] && continue
+          [[ "${p}" =~ ^[a-z0-9_-]+(/[a-z0-9_-]+)?@[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+            || { echo "::error title=steampipe::plugin '${p}' needs an exact version (<plugin>@<x.y.z>)"; exit 1; }
+          [ -n "${KNOWN[${p}]:-}" ] || { echo "::error title=steampipe::no recorded digest for plugin ${p}; pass it in plugin-digests"; exit 1; }
+          timeout 600 "${STEAMPIPE}" plugin install "${p}"
+          wanted+=("${p}")
         done
+        # Installing does not run a plugin; check every installed digest before anything can.
+        VERSIONS="${STEAMPIPE_INSTALL_DIR}/plugins/versions.json"
+        for p in "${wanted[@]}"; do
+          name="${p%@*}" ver="${p##*@}"
+          [[ "${name}" == */* ]] || name="turbot/${name}"
+          got="$(jq -r --arg ref "/${name}:${ver}" --arg nref "/${name}@${ver}" --arg ver "${ver}" \
+            '[.plugins[] | select((((.installed_from // "") | endswith($ref)) or ((.name // "") | endswith($nref))) and .version == $ver) | .image_digest] | unique | if length == 1 then .[0] else "" end' \
+            "${VERSIONS}")"
+          [ "${got}" = "${KNOWN[${p}]}" ] \
+            || { echo "::error title=steampipe::plugin ${p} digest '${got}' is not the recorded ${KNOWN[${p}]}"; exit 1; }
+        done
+        # Anything installed that was not asked for is refused too (nothing should be).
+        extra="$(jq -r '.plugins | length' "${VERSIONS}" 2>/dev/null || echo 0)"
+        [ "${extra}" -le "${#wanted[@]}" ] || { echo "::error title=steampipe::${VERSIONS} lists more plugins than requested"; exit 1; }
         # Without regions the aws plugin queries only the default region.
         if [ -n "${AWS_REGIONS}" ] && [[ ",${PLUGINS// /}," =~ ,aws(@[^,]*)?, ]]; then
           mkdir -p "${STEAMPIPE_INSTALL_DIR}/config"
@@ -107,7 +159,7 @@ runs:
           printf 'connection "aws" {\n  plugin  = "aws"\n  regions = [%s]\n}\n' "${regions}" > "${STEAMPIPE_INSTALL_DIR}/config/aws.spc"
           echo "aws regions: ${regions}"
         fi
-        "${RUNNER_TEMP}/steampipe" plugin list
+        "${STEAMPIPE}" plugin list
 
     - name: Run query
       id: query
@@ -116,12 +168,15 @@ runs:
       env:
         QUERY: ${{ inputs.query }}
         OUTPUT_FILE: ${{ inputs.output-file }}
+        STEAMPIPE: ${{ steps.install.outputs.bin }}
+        STEAMPIPE_SHA256: ${{ steps.install.outputs.bin-sha256 }}
         STEAMPIPE_INSTALL_DIR: ${{ runner.temp }}/steampipe-home
         STEAMPIPE_UPDATE_CHECK: "false"
         STEAMPIPE_TELEMETRY: "none"
       run: |
         set -euo pipefail
-        timeout 1800 "${RUNNER_TEMP}/steampipe" query "${QUERY}" --output json > "${OUTPUT_FILE}"
+        echo "${STEAMPIPE_SHA256}  ${STEAMPIPE}" | sha256sum -c --quiet
+        timeout 1800 "${STEAMPIPE}" query "${QUERY}" --output json > "${OUTPUT_FILE}"
         rows="$(jq '.rows | length' "${OUTPUT_FILE}")"
         {
           echo "row-count=${rows}"

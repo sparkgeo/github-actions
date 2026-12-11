@@ -191,4 +191,25 @@ echo '{}' > "${TMP}/empty.inspect.json"
 run empty "${TMP}/empty" "${TMP}/empty.inspect.json"
 [ "${rc}" -eq 0 ] || fail "empty rc ${rc}: $(cat "${TMP}/empty.log")"
 
+echo "== a skill file symlinked out of the checkout is not read"
+copy symlink
+ln -s /etc/hostname "${TMP}/symlink/.claude/skills/deploy/leak.md"
+run symlink "${TMP}/symlink" "${TMP}/ok.inspect.json"
+[ "${rc}" -ne 0 ] || fail "a skill symlinked outside the checkout must fail"
+grep -q 'is outside the workspace and runner temp' "${TMP}/symlink.log" || fail "symlinked skill error: $(cat "${TMP}/symlink.log")"
+
+echo "== SNYK_TOKEN never reaches a step that starts MCP servers; analyze.py starts none"
+python3 -I - "${ROOT}/.github/actions/mcp-scan/action.yml" <<'PY' || fail "a step that runs MCP servers sees SNYK_TOKEN"
+import sys
+code = "\n".join(line for line in open(sys.argv[1]).read().splitlines() if not line.lstrip().startswith("#"))
+steps = code.split("\n    - ")
+bad = [s.splitlines()[0] for s in steps if "--dangerously-run-mcp-servers" in s and "SNYK_TOKEN" in s]
+sys.exit(f"steps with both: {bad}" if bad else 0)
+PY
+set +e
+env -u SNYK_TOKEN "$(dirname "${MCP_SCAN}")/python" -I "${ROOT}/.github/actions/mcp-scan/analyze.py" "${TMP}/ok.inspect.json" "${TMP}/analyze.json" > "${TMP}/analyze.log" 2>&1
+rc=$?
+set -e
+{ [ "${rc}" -ne 0 ] && grep -q 'SnykTokenError' "${TMP}/analyze.log"; } || fail "analyze.py must read the inspect result and stop at the missing token: $(tail -3 "${TMP}/analyze.log")"
+
 echo "all mcp-scan checks passed"

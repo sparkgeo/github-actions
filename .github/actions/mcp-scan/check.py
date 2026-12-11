@@ -52,6 +52,7 @@ import json
 import os
 import shlex
 import sys
+import tempfile
 
 FAIL_ON = {"low": 1, "medium": 300, "high": 600}  # of 1000
 PACKAGE_RUNNERS = {"npx", "uvx", "pipx", "docker", "bunx", "pnpx"}
@@ -74,8 +75,20 @@ def digest(obj):
     return "sha256:" + hashlib.sha256(json.dumps(strip_none(obj), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def _contained(path, *roots):
+    """Resolve path and refuse it unless it sits under one of roots (default: workspace, runner temp, system temp)."""
+    roots = roots or (os.environ.get("GITHUB_WORKSPACE") or os.getcwd(), os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), tempfile.gettempdir())
+    p = os.path.realpath(path)
+    for r in roots:
+        r = os.path.realpath(r)
+        if p == r or p.startswith(r + os.sep):
+            return p
+    raise SystemExit(f"::error::path {path!r} is outside the workspace and runner temp")
+
+
 def file_digest(path):
-    with open(path, "rb") as fh:
+    # A skill file symlinked out of the checkout must not be read.
+    with open(_contained(path), "rb") as fh:
         return "sha256:" + hashlib.sha256(fh.read()).hexdigest()
 
 
@@ -215,7 +228,7 @@ def config_servers(path):
     """Declared servers of one MCP configuration file, in the shape the scanner
     reports them. Raises ValueError for a file this cannot read."""
     try:
-        with open(path) as fh:
+        with open(_contained(path)) as fh:
             data = json.load(fh)
     except (OSError, ValueError) as exc:
         raise ValueError(f"cannot read as plain JSON ({exc}); comments and trailing commas are not supported") from exc
@@ -291,7 +304,7 @@ def write_lock(lock_path, lock, servers, skills):
     lock = {"version": 1,
             "servers": {k: v or old[k] for k, v in named.items() if v or k in old},
             "skills": skills}
-    with open(lock_path, "w") as fh:
+    with open(_contained(lock_path), "w") as fh:
         json.dump(lock, fh, indent=2, sort_keys=True)
         fh.write("\n")
     return lock

@@ -20,6 +20,7 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 
 FUNCTION_TYPES = {"AWS::Lambda::Function", "AWS::Serverless::Function"}
 
@@ -84,8 +85,20 @@ def templates(paths):
             yield p
 
 
+def _contained(path, *roots):
+    """Resolve path and refuse it unless it sits under one of roots (default: workspace, runner temp, system temp)."""
+    roots = roots or (os.environ.get("GITHUB_WORKSPACE") or os.getcwd(), os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), tempfile.gettempdir())
+    p = os.path.realpath(path)
+    for r in roots:
+        r = os.path.realpath(r)
+        if p == r or p.startswith(r + os.sep):
+            return p
+    raise SystemExit(f"::error::path {path!r} is outside the workspace and runner temp")
+
+
 def load(path):
-    with open(path) as f:
+    # A template (or a symlink in the scanned tree) must not point outside the workspace.
+    with open(_contained(path)) as f:
         if path.endswith(".json"):
             return json.load(f)
         return yaml.load(f, Loader=_CfnLoader)  # noqa: S506 - SafeLoader subclass

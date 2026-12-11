@@ -6,7 +6,8 @@ Usage: override.py --findings FILE --output FILE --feeds-dir DIR
                    [--epss-threshold 0.10] [--kev true] [--lev-threshold 0.5]
                    [--epss-history FILE ...] [--downgrade false]
                    [--downgrade-epss 0.01] [--downgrade-lev 0.1]
-                   [--runtime-relevance FILE] [--summary FILE]
+                   [--runtime-relevance FILE] [--runtime-max-age-days 3] [--now ISO8601]
+                   [--summary FILE]
 
 Rows (SecOps plan Step 25, docs/gate-policy.md): critical >= 9.0,
 high >= 7.0, medium >= 4.0, low >= 0.1. Per osv-json group (one advisory and
@@ -19,7 +20,10 @@ its aliases), using every CVE alias in the group:
             -> one row down
   runtime   with --runtime-relevance: every CVE in the group is marked
             relevant: false for this package in the #179 export -> one row
-            down (applied after the others; low stays low)
+            down (applied after the others; low stays low). Only from an
+            export with schema_version 1 and a timezone-aware generated_at
+            no older than --runtime-max-age-days: a stale, undated or newer
+            export is unknown and lowers nothing.
 
 A moved row is written as that row's floor score, so severity-gate reads the
 new row, and as each advisory's database_specific.severity label, which
@@ -44,7 +48,8 @@ import json
 import os
 import re
 import sys
-from datetime import date, timedelta
+import tempfile
+from datetime import date, datetime, timedelta, timezone
 
 ROWS = [("critical", 9.0), ("high", 7.0), ("medium", 4.0), ("low", 0.1), ("none", 0.0)]
 CVE = re.compile(r"^CVE-\d{4}-\d+$")
@@ -69,8 +74,19 @@ def down_one(score):
     return ROWS[i + 1][1]
 
 
+def _contained(path, *roots):
+    """Resolve path and refuse it unless it sits under one of roots (default: workspace, runner temp, system temp)."""
+    roots = roots or (os.environ.get("GITHUB_WORKSPACE") or os.getcwd(), os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), tempfile.gettempdir())
+    p = os.path.realpath(path)
+    for r in roots:
+        r = os.path.realpath(r)
+        if p == r or p.startswith(r + os.sep):
+            return p
+    raise SystemExit(f"::error::path {path!r} is outside the workspace and runner temp")
+
+
 def load_envelope(path, feed):
-    with open(path, encoding="utf-8") as f:
+    with open(_contained(path), encoding="utf-8") as f:
         env = json.load(f)
     if env.get("feed") != feed:
         sys.exit(f"{path}: expected a '{feed}' feed envelope, got '{env.get('feed')}'")
@@ -136,6 +152,8 @@ def main():
     ap.add_argument("--downgrade-epss", type=float, default=0.01)
     ap.add_argument("--downgrade-lev", type=float, default=0.1)
     ap.add_argument("--runtime-relevance", default="")
+    ap.add_argument("--runtime-max-age-days", type=float, default=3)
+    ap.add_argument("--now", default="", help="ISO 8601 time the export age is measured from (tests); default: now")
     ap.add_argument("--summary", default="")
     a = ap.parse_args()
     if a.format != "osv-json":
@@ -161,6 +179,21 @@ def main():
         entries = export.get("entries") if isinstance(export, dict) else export
         if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
             sys.exit(f"{a.runtime_relevance}: expected a list of entries (or an object with an 'entries' list)")
+        # The same checks as the #179 annotator: a stale or unreadable export is unknown, never a reason to lower.
+        now = datetime.fromisoformat(a.now.replace("Z", "+00:00")) if a.now else datetime.now(timezone.utc)
+        meta = export if isinstance(export, dict) else {}
+        try:
+            generated = datetime.fromisoformat(str(meta.get("generated_at", "")).replace("Z", "+00:00"))
+        except ValueError:
+            generated = None
+        if meta.get("schema_version") != 1:
+            print(f"::warning title=epss-kev-override::runtime-relevance export schema_version {meta.get('schema_version')} "
+                  "is not 1; nothing is lowered for runtime relevance")
+            entries = []
+        elif generated is None or generated.tzinfo is None or not -timedelta(hours=1) <= now - generated <= timedelta(days=a.runtime_max_age_days):
+            print(f"::warning title=epss-kev-override::runtime-relevance export generated {meta.get('generated_at') or 'at an unknown time'} "
+                  f"is not a timezone-aware time within the last {a.runtime_max_age_days:g} days; nothing is lowered for runtime relevance")
+            entries = []
         for e in entries:
             verdicts.setdefault((e.get("package"), e.get("cve")), set()).add(e.get("relevant"))
     not_loaded = {k for k, v in verdicts.items() if v == {False}}

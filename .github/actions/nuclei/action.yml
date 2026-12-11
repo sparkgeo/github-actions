@@ -182,13 +182,19 @@ runs:
         [ "${#paths[@]}" -gt 0 ] || { echo "::error title=nuclei::templates selects nothing"; exit 1; }
         args+=(-t "$(IFS=,; echo "${paths[*]}")")
         [ -z "${TAGS}" ] || args+=(-tags "${TAGS}")
+        # Headers go to nuclei in a file (-H reads a file path line by line), never on its command line,
+        # where any process on the runner could read them. mktemp creates the file 0600.
+        HDRS="$(mktemp "${RUNNER_TEMP}/nuclei-headers.XXXXXX")"
+        trap 'rm -f "${HDRS}"' EXIT
         while IFS= read -r h; do
           h="${h%$'\r'}"; [ -n "${h}" ] || continue
+          case "${h}" in *:*) ;; *) echo "::error title=nuclei::each headers line must be 'Name: value'"; exit 1 ;; esac
           # Mask each header value on its own line, whatever the secret's layout.
           v="${h#*:}"; v="${v#"${v%%[![:space:]]*}"}"; [ -z "${v}" ] || echo "::add-mask::${v}"
-          args+=(-H "${h}")
+          printf '%s\n' "${h}" >> "${HDRS}"
         done <<< "${HEADERS}"
-        # -or keeps request/response pairs out of the exports; curl-command (below) still carries the -H headers.
+        [ ! -s "${HDRS}" ] || args+=(-H "${HDRS}")
+        # -or keeps request/response pairs out of the exports; curl-command (below) still carries the headers.
         # Output streams to the log, so a job that times out still shows how far the scan got.
         "${RUNNER_TEMP}/nuclei" "${args[@]}" 2>&1 | tee "${OUT}/nuclei.txt"
         # After 30 errors (-mhe) nuclei drops the host, skips the remaining templates and still exits 0.

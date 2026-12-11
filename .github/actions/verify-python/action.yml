@@ -13,7 +13,13 @@ description: |
 
   Required permissions on the calling job: contents: read. Runs the caller's
   project code (install, imports, tests); post the brief and SARIF from a
-  separate job, as verify-python.yml does.
+  separate job, as verify-python.yml does. Project code shares the job, so
+  each rung's results are sealed (SHA-256 in a step output, which later steps
+  cannot rewrite) by the wrapper as soon as the tool exits, and the summary
+  step blocks on a result or verifier script that changed afterwards, or on a
+  result a rung that never ran left behind. Project processes get no
+  GITHUB_ENV, GITHUB_PATH or GITHUB_OUTPUT, and the scripts run with -I -S so
+  a .pth the install dropped in the venv does not load.
 inputs:
   working-directory:
     description: "Python project root (pyproject.toml, requirements*.txt)."
@@ -87,6 +93,11 @@ runs:
       run: |
         set -euo pipefail
         case "${TIER}" in baseline|standard) ;; *) echo "::error title=verify-python::tier must be baseline or standard, got '${TIER}'"; exit 2 ;; esac
+        # the verifier as checked out, before any project code runs
+        echo "verifier=$(cat "${GITHUB_ACTION_PATH}"/*.py "${GITHUB_ACTION_PATH}/../verify-map/riskglobs.py" | sha256sum | cut -c1-64)" >> "${GITHUB_OUTPUT}"
+        # census, targets and summary run on this interpreter, not the venv the project installs into
+        echo "trusted_python=$(readlink -f "$(command -v python3)")" >> "${GITHUB_OUTPUT}"
+        OUT="${GITHUB_OUTPUT}"; unset GITHUB_OUTPUT GITHUB_ENV GITHUB_PATH GITHUB_STATE  # project code below must not reach later steps
         ENV="${RUNNER_TEMP}/verify-python-env"
         PINS="${GITHUB_ACTION_PATH}/requirements.txt"
         if [ ! -x "${ENV}/bin/python" ]; then
@@ -103,8 +114,8 @@ runs:
         else ok=1
         fi
         [ "${ok}" = 1 ] || echo "::warning title=verify-python::project install failed; imports may fail and CrossHair reports those files as not analysed"
-        echo "python=${ENV}/bin/python" >> "${GITHUB_OUTPUT}"
-        echo "bin=${ENV}/bin" >> "${GITHUB_OUTPUT}"
+        echo "python=${ENV}/bin/python" >> "${OUT}"
+        echo "bin=${ENV}/bin" >> "${OUT}"
 
     - id: scope
       shell: bash
@@ -120,27 +131,41 @@ runs:
         mkdir -p "${ART}/status"
         # repository-relative prefix of the working directory, for verify-map.json keys and SARIF URIs
         echo "prefix=$(git rev-parse --show-prefix)" >> "${GITHUB_OUTPUT}"
+        # NUL records: git C-quotes a name with a quote, backslash or control
+        # character in line output, and a quoted name never matches its file. A
+        # name no line-based list can hold fails rather than drop out of scope.
+        lines() {
+          local f
+          while IFS= read -r -d '' f; do
+            case "${f}" in *[[:cntrl:]]*) echo "::error title=verify-python::a changed path has a control character and cannot be checked: $(printf '%q' "${f}")" >&2; return 2 ;; esac
+            printf '%s\n' "${f}"
+          done
+        }
+        rm -f "${ART}/changed.z"
         if [ -n "${CHANGED}" ]; then
           cp "${CHANGED}" "${ART}/changed.txt"
         elif [ -n "${PR_BASE_SHA}" ] && [ -n "${PR_HEAD_SHA}" ]; then
           # three dots: changes since the merge base, so files changed only on
           # the base branch are not charged to this PR (as verify-map does)
-          if ! git diff --name-only --diff-filter=ACMR --relative "${PR_BASE_SHA}...${PR_HEAD_SHA}" > "${ART}/changed.txt"; then
+          if ! git diff -z --name-only --diff-filter=ACMR --relative "${PR_BASE_SHA}...${PR_HEAD_SHA}" > "${ART}/changed.z"; then
             echo "::error title=verify-python::cannot diff ${PR_BASE_SHA}...${PR_HEAD_SHA}: check out with fetch-depth: 0, or pass changed-list"
             exit 2
           fi
           git diff -U0 --relative "${PR_BASE_SHA}...${PR_HEAD_SHA}" -- '*.py' > "${ART}/changed.diff"
         else
-          git ls-files > "${ART}/changed.txt"
+          git ls-files -z > "${ART}/changed.z"
         fi
+        [ -f "${ART}/changed.z" ] && { lines < "${ART}/changed.z" > "${ART}/changed.txt"; rm -f "${ART}/changed.z"; }
         grep -E '\.py$' "${ART}/changed.txt" | grep -vE '(^|/)tests?/|(^|/)test_' | grep -vE "^${ART}/" > "${ART}/changed-py.txt" || true
         echo "  $(wc -l < "${ART}/changed-py.txt") changed non-test python file(s)"
         echo "py-count=$(wc -l < "${ART}/changed-py.txt")" >> "${GITHUB_OUTPUT}"
+        echo "seal=$(sha256sum < "${ART}/changed-py.txt" | cut -c1-64)" >> "${GITHUB_OUTPUT}"
 
     - id: census
       shell: bash
       env:
         PY: ${{ steps.env.outputs.python }}
+        TRUSTED_PY: ${{ steps.env.outputs.trusted_python }}
         WD: ${{ inputs.working-directory }}
         ART: ${{ inputs.output-dir }}
         MAP: ${{ inputs.map-json }}
@@ -150,8 +175,9 @@ runs:
         set -euo pipefail
         cd "${WD}"
         DIFF=""; [ -f "${ART}/changed.diff" ] && DIFF="${ART}/changed.diff"
-        "${PY}" -I "${GITHUB_ACTION_PATH}/census.py" --changed "${ART}/changed-py.txt" --diff "${DIFF}" --prefix "${PREFIX}" \
+        "${TRUSTED_PY}" -I -S "${GITHUB_ACTION_PATH}/census.py" --changed "${ART}/changed-py.txt" --diff "${DIFF}" --prefix "${PREFIX}" \
           --map "${MAP}" --high-risk-globs "${GLOBS}" --output "${ART}/census.json"
+        echo "seal=$( (cd "${ART}" && sha256sum -- census.json) | sha256sum | cut -c1-64)" >> "${GITHUB_OUTPUT}"
 
     - id: mypy
       shell: bash
@@ -161,11 +187,13 @@ runs:
         ART: ${{ inputs.output-dir }}
       run: |
         set -euo pipefail
+        OUT="${GITHUB_OUTPUT}"; unset GITHUB_OUTPUT GITHUB_ENV GITHUB_PATH GITHUB_STATE  # mypy plugins are project code
         cd "${WD}"
         if [ -s "${ART}/changed-py.txt" ]; then
           rc=0
           xargs -r -d '\n' -a "${ART}/changed-py.txt" "${PY}" -m mypy --strict > "${ART}/mypy.txt" 2>&1 || rc=$?
           echo "${rc}" > "${ART}/status/mypy"
+          echo "seal=$( (cd "${ART}" && sha256sum -- status/mypy mypy.txt) | sha256sum | cut -c1-64)" >> "${OUT}"
           tail -5 "${ART}/mypy.txt"
         fi
 
@@ -183,31 +211,40 @@ runs:
         PER_CONDITION: ${{ inputs.crosshair-per-condition-timeout }}
         BUDGET: ${{ inputs.crosshair-budget }}
         PREFIX: ${{ steps.scope.outputs.prefix }}
+        SEAL_SCOPE: ${{ steps.scope.outputs.seal }}
       run: |
         set -euo pipefail
+        OUT="${GITHUB_OUTPUT}"; unset GITHUB_OUTPUT GITHUB_ENV GITHUB_PATH GITHUB_STATE  # CrossHair imports project code
         cd "${WD}"
-        : > "${ART}/crosshair.txt"; : > "${ART}/crosshair.err"
-        : > "${ART}/status/crosshair-errors"; : > "${ART}/status/crosshair-timeouts"
-        if [ -s "${ART}/changed-py.txt" ]; then
+        # mypy plugins ran since the scope step: an emptied list must not read as "nothing changed"
+        [ "$(sha256sum < "${ART}/changed-py.txt" | cut -c1-64)" = "${SEAL_SCOPE}" ] || { echo "::error title=verify-python::changed-py.txt changed after the scope step"; exit 1; }
+        mapfile -t FILES < "${ART}/changed-py.txt"
+        # Results live in this shell until every run is over: a module imported
+        # by a later run cannot rewrite what an earlier run reported.
+        txt=""; errlog=""; errs=""; touts=""
+        if [ "${#FILES[@]}" -gt 0 ]; then
           worst=0; deadline=$(( SECONDS + BUDGET ))
-          while IFS= read -r f; do
+          for f in "${FILES[@]}"; do
             left=$(( deadline - SECONDS ))
-            if [ "${left}" -le 0 ]; then echo "${f}" >> "${ART}/status/crosshair-timeouts"; continue; fi
-            rc=0
+            if [ "${left}" -le 0 ]; then touts+="${f}"$'\n'; continue; fi
+            rc=0; one="$(mktemp)"; oneerr="$(mktemp)"
             PYTHONPATH="${PWD}${PYTHONPATH:+:${PYTHONPATH}}" timeout "${left}" "${BIN}/crosshair" check \
               --analysis_kind=asserts,PEP316,icontract,deal \
               --per_path_timeout "${PER_PATH}" \
               --per_condition_timeout "${PER_CONDITION}" \
-              --report_all "${f}" >> "${ART}/crosshair.txt" 2> "${ART}/crosshair-one.err" || rc=$?
+              --report_all "${f}" > "${one}" 2> "${oneerr}" < /dev/null || rc=$?
+            chunk="$(cat "${one}"; echo .)"; txt+="${chunk%.}"
             case "${rc}" in
               0) ;;
               1) worst=1 ;;
-              124) echo "${f}" >> "${ART}/status/crosshair-timeouts" ;;
-              *) echo "${f}" >> "${ART}/status/crosshair-errors"
-                 { echo "== ${f} (exit ${rc})"; tail -20 "${ART}/crosshair-one.err"; } >> "${ART}/crosshair.err" ;;
+              124) touts+="${f}"$'\n' ;;
+              *) errs+="${f}"$'\n'
+                 chunk="$(echo "== ${f} (exit ${rc})"; tail -20 "${oneerr}"; echo .)"; errlog+="${chunk%.}" ;;
             esac
-          done < "${ART}/changed-py.txt"
-          rm -f "${ART}/crosshair-one.err"
+            rm -f "${one}" "${oneerr}"
+          done
+          printf '%s' "${txt}" > "${ART}/crosshair.txt"; printf '%s' "${errlog}" > "${ART}/crosshair.err"
+          printf '%s' "${errs}" > "${ART}/status/crosshair-errors"; printf '%s' "${touts}" > "${ART}/status/crosshair-timeouts"
           echo "${worst}" > "${ART}/status/crosshair"
           # crosshair prints absolute paths for absolute inputs and relative ones otherwise
           sed -i "s|^${PWD}/||" "${ART}/crosshair.txt"
@@ -215,10 +252,15 @@ runs:
             echo "::group::crosshair.err"; cat "${ART}/crosshair.err"; echo "::endgroup::"
           fi
         else
+          : > "${ART}/crosshair.txt"; : > "${ART}/crosshair.err"
+          : > "${ART}/status/crosshair-errors"; : > "${ART}/status/crosshair-timeouts"; rm -f "${ART}/status/crosshair"
           echo "  no changed python files"
         fi
-        "${PY}" -I "${GITHUB_ACTION_PATH}/crosshair.py" --text "${ART}/crosshair.txt" --sarif "${ART}/crosshair.sarif" \
+        "${PY}" -I -S "${GITHUB_ACTION_PATH}/crosshair.py" --text "${ART}/crosshair.txt" --sarif "${ART}/crosshair.sarif" \
           --json "${ART}/crosshair.json" --uri-prefix "${PREFIX}"
+        # status/crosshair may be absent (nothing to check), so absence is sealed too
+        absent() { for f; do if [ -e "${f}" ]; then sha256sum -- "${f}"; else echo "absent ${f}"; fi; done; }
+        echo "seal=$(cd "${ART}" && absent crosshair.txt crosshair.err crosshair.json crosshair.sarif status/crosshair status/crosshair-errors status/crosshair-timeouts | sha256sum | cut -c1-64)" >> "${OUT}"
 
     - id: properties
       shell: bash
@@ -226,13 +268,16 @@ runs:
         PY: ${{ steps.env.outputs.python }}
         WD: ${{ inputs.working-directory }}
         ART: ${{ inputs.output-dir }}
+        PY_COUNT: ${{ steps.scope.outputs.py-count }}
       run: |
         set -euo pipefail
+        OUT="${GITHUB_OUTPUT}"; unset GITHUB_OUTPUT GITHUB_ENV GITHUB_PATH GITHUB_STATE  # the tests are project code
         cd "${WD}"
-        if [ -s "${ART}/changed-py.txt" ]; then
+        if [ "${PY_COUNT}" != "0" ]; then
           rc=0
-          "${PY}" -m pytest -q -m property -p no:cacheprovider > "${ART}/pytest-property.txt" 2>&1 || rc=$?
+          "${PY}" -m pytest -q -m property -p no:cacheprovider > "${ART}/pytest-property.txt" 2>&1 < /dev/null || rc=$?
           echo "${rc}" > "${ART}/status/properties"
+          echo "seal=$( (cd "${ART}" && sha256sum -- status/properties pytest-property.txt) | sha256sum | cut -c1-64)" >> "${OUT}"
           tail -3 "${ART}/pytest-property.txt"
         fi
 
@@ -248,14 +293,18 @@ runs:
         PR_BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
         PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
         PER_CONDITION: ${{ inputs.crosshair-per-condition-timeout }}
+        SEAL_SCOPE: ${{ steps.scope.outputs.seal }}
       run: |
         set -euo pipefail
+        OUT="${GITHUB_OUTPUT}"; unset GITHUB_OUTPUT GITHUB_ENV GITHUB_PATH GITHUB_STATE  # CrossHair imports project code
         cd "${WD}"
+        [ "$(sha256sum < "${ART}/changed-py.txt" | cut -c1-64)" = "${SEAL_SCOPE}" ] || { echo "::error title=verify-python::changed-py.txt changed after the scope step"; exit 1; }
         # the merge base, so changes made only on the base branch do not read as "differs"
         BASE="${BASE_REF:-$(git merge-base "${PR_BASE_SHA}" "${PR_HEAD_SHA}")}"
-        PYTHONPATH="${PWD}${PYTHONPATH:+:${PYTHONPATH}}" "${PY}" -I "${GITHUB_ACTION_PATH}/diffbehavior.py" \
+        PYTHONPATH="${PWD}${PYTHONPATH:+:${PYTHONPATH}}" "${PY}" -I -S "${GITHUB_ACTION_PATH}/diffbehavior.py" \
           --changed "${ART}/changed-py.txt" --base "${BASE}" --crosshair "${BIN}/crosshair" \
           --per-condition-timeout "${PER_CONDITION}" --basecopy "${RUNNER_TEMP}/basecopy" --output "${ART}/diffbehavior.json"
+        echo "seal=$( (cd "${ART}" && sha256sum -- diffbehavior.json) | sha256sum | cut -c1-64)" >> "${OUT}"
 
     # mutmut 3 is incremental (mutants/ remembers completed work) and selects
     # mutants by name: "pkg.mod.x_func*" for functions, "pkg.mod.xǁClassǁmethod*"
@@ -266,37 +315,46 @@ runs:
       env:
         BIN: ${{ steps.env.outputs.bin }}
         PY: ${{ steps.env.outputs.python }}
+        TRUSTED_PY: ${{ steps.env.outputs.trusted_python }}
         WD: ${{ inputs.working-directory }}
         ART: ${{ inputs.output-dir }}
         BUDGET: ${{ inputs.mutation-budget }}
+        SEAL_CENSUS: ${{ steps.census.outputs.seal }}
       run: |
         set -euo pipefail
+        OUT="${GITHUB_OUTPUT}"; unset GITHUB_OUTPUT GITHUB_ENV GITHUB_PATH GITHUB_STATE  # mutmut runs the project's tests
         cd "${WD}"
         if ! grep -qs '\[tool.mutmut\]' pyproject.toml && ! grep -qs '^\[mutmut\]' setup.cfg; then
           echo "::warning title=verify-python::no [tool.mutmut] section in pyproject.toml; mutmut skipped"
           exit 0
         fi
-        "${PY}" -I "${GITHUB_ACTION_PATH}/targets.py" "${ART}/census.json" > "${ART}/mutmut-targets.txt"
+        [ "$( (cd "${ART}" && sha256sum -- census.json) | sha256sum | cut -c1-64)" = "${SEAL_CENSUS}" ] || { echo "::error title=verify-python::census.json changed after the census step"; exit 1; }
+        "${TRUSTED_PY}" -I -S "${GITHUB_ACTION_PATH}/targets.py" "${ART}/census.json" > "${ART}/mutmut-targets.txt"
+        mapfile -t TARGETS < "${ART}/mutmut-targets.txt"
         timeouts=0; deadline=$(( SECONDS + BUDGET ))
-        while IFS= read -r t; do
+        for t in "${TARGETS[@]}"; do
           left=$(( deadline - SECONDS ))
           if [ "${left}" -le 0 ]; then timeouts=$(( timeouts + 1 )); continue; fi
           rc=0
-          timeout "${left}" "${BIN}/mutmut" run "${t}" >> "${ART}/mutmut-run.txt" 2>&1 || rc=$?
+          timeout "${left}" "${BIN}/mutmut" run "${t}" >> "${ART}/mutmut-run.txt" 2>&1 < /dev/null || rc=$?
           case "${rc}" in
             0) ;;
             124) timeouts=$(( timeouts + 1 )) ;;
             *) echo "::warning title=verify-python::mutmut run exited ${rc} on one target (see mutmut-run.txt in the artefact)" ;;
           esac
-        done < "${ART}/mutmut-targets.txt"
+        done
+        "${BIN}/mutmut" results --all true > "${ART}/mutmut-results.txt" 2>/dev/null < /dev/null || true
+        # the targets as targets.py wrote them, not as the project's tests may have left them
+        printf '%s\n' "${TARGETS[@]}" | grep . > "${ART}/mutmut-targets.txt" || : > "${ART}/mutmut-targets.txt"
         echo "${timeouts}" > "${ART}/status/mutmut-timeouts"
-        "${BIN}/mutmut" results --all true > "${ART}/mutmut-results.txt" 2>/dev/null || true
+        echo "seal=$( (cd "${ART}" && sha256sum -- mutmut-targets.txt mutmut-results.txt status/mutmut-timeouts) | sha256sum | cut -c1-64)" >> "${OUT}"
         grep -v ': killed$' "${ART}/mutmut-results.txt" | tail -20 || true
 
     - id: summary
       shell: bash
       env:
         PY: ${{ steps.env.outputs.python }}
+        TRUSTED_PY: ${{ steps.env.outputs.trusted_python }}
         WD: ${{ inputs.working-directory }}
         ART: ${{ inputs.output-dir }}
         TIER: ${{ inputs.tier }}
@@ -304,13 +362,45 @@ runs:
         PER_CONDITION: ${{ inputs.crosshair-per-condition-timeout }}
         THRESHOLD: ${{ inputs.mutation-threshold }}
         GATE: ${{ inputs.gate }}
+        VERIFIER: ${{ steps.env.outputs.verifier }}
+        SEAL_CENSUS: ${{ steps.census.outputs.seal }}
+        SEAL_MYPY: ${{ steps.mypy.outputs.seal }}
+        SEAL_CROSSHAIR: ${{ steps.crosshair.outputs.seal }}
+        SEAL_PROPERTIES: ${{ steps.properties.outputs.seal }}
+        SEAL_DIFFBEHAVIOR: ${{ steps.diffbehavior.outputs.seal }}
+        SEAL_MUTATION: ${{ steps.mutation.outputs.seal }}
       run: |
         set -euo pipefail
         cd "${WD}"
+        # Each rung's files as its step sealed them; a rung that never ran
+        # leaves nothing to read, whatever project code wrote in its place.
+        bad=()
+        absent() { for f; do if [ -e "${f}" ]; then sha256sum -- "${f}"; else echo "absent ${f}"; fi; done; }
+        rung() {  # <seal> <files...>
+          local want="$1"; shift
+          if [ -z "${want}" ]; then (cd "${ART}" && rm -f -- "$@")
+          elif [ "$(cd "${ART}" && "${SEALER[@]}" "$@" 2>/dev/null | sha256sum | cut -c1-64)" != "${want}" ]; then bad+=("$*"); fi
+        }
+        SEALER=(sha256sum --); rung "${SEAL_CENSUS}" census.json
+        rung "${SEAL_MYPY}" status/mypy mypy.txt
+        rung "${SEAL_PROPERTIES}" status/properties pytest-property.txt
+        rung "${SEAL_DIFFBEHAVIOR}" diffbehavior.json
+        rung "${SEAL_MUTATION}" mutmut-targets.txt mutmut-results.txt status/mutmut-timeouts
+        SEALER=(absent); rung "${SEAL_CROSSHAIR}" crosshair.txt crosshair.err crosshair.json crosshair.sarif status/crosshair status/crosshair-errors status/crosshair-timeouts
+        [ "$(cat "${GITHUB_ACTION_PATH}"/*.py "${GITHUB_ACTION_PATH}/../verify-map/riskglobs.py" | sha256sum | cut -c1-64)" = "${VERIFIER}" ] || bad+=("the verifier scripts")
         ARGS=(--art "${ART}" --tier "${TIER}" --per-condition "${PER_CONDITION}" --mutation-threshold "${THRESHOLD}")
         [ "${STRICT}" = "true" ] && ARGS+=(--strict)
         [ "${GATE}" = "true" ] && ARGS+=(--gate)
         rc=0
-        "${PY}" -I "${GITHUB_ACTION_PATH}/summary.py" "${ARGS[@]}" || rc=$?
+        if [ "${#bad[@]}" -eq 0 ]; then
+          "${TRUSTED_PY}" -I -S "${GITHUB_ACTION_PATH}/summary.py" "${ARGS[@]}" || rc=$?
+        else
+          msg="results changed after their rung ran (project code wrote them): ${bad[*]}"
+          echo "::error title=verify-python::${msg//$'\n'/ }"
+          jq -n --arg t "${TIER}" --arg m "${msg}" '{tier: $t, fail: [$m], warn: []}' > "${ART}/gate.json"
+          printf '%s\n' "<!-- verify-python -->" "## Verification brief (Python)" "" "**blocks:** the results cannot be trusted: ${msg}" > "${ART}/verify-brief.md"
+          echo "blocking=1" >> "${GITHUB_OUTPUT}"
+          [ "${GATE}" = "true" ] && rc=1
+        fi
         cat "${ART}/verify-brief.md" >> "${GITHUB_STEP_SUMMARY}"
         exit "${rc}"

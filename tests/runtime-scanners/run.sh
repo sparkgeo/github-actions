@@ -168,4 +168,33 @@ n() { jq -c ".runs[0].results[$1].properties // {}" "${TMP}/edge.sarif"; }
 [ "$(n 4 | jq -r '.["runtime-relevant"]')" = "unknown" ] || fail "no-package result marked: $(n 4)"
 [ "$(n 5 | jq -r '.tags | join(",")')" = "runtime:not-loaded" ] || fail "tags: null: $(n 5)"
 
+echo "== deploy.sh: a values-file path is one Helm argument and cannot smuggle an option"
+D="${HERE}/../../.github/actions/runtime-scanners/deploy.sh"
+mkdir -p "${TMP}/bin"
+# Stubs: curl writes a fixed chart, kubectl does nothing, helm records its argv one per line.
+cat > "${TMP}/bin/curl" <<'SH'
+#!/usr/bin/env bash
+while [ "$#" -gt 0 ]; do [ "$1" = -o ] && { echo chart > "$2"; shift; }; shift; done
+SH
+printf '#!/usr/bin/env bash\nexit 0\n' > "${TMP}/bin/kubectl"
+cat > "${TMP}/bin/helm" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >> "${HELM_LOG}"
+SH
+chmod +x "${TMP}/bin/"*
+SUM="$(echo chart | sha256sum | cut -d' ' -f1)"
+deploy() {  # <trivy values> <kubescape values>
+  PATH="${TMP}/bin:${PATH}" HELM_LOG="${TMP}/helm.log" NAMESPACE=ns NAMESPACE_LABELS='' CLUSTER_NAME=c TRIVY_VERSION=1 KUBESCAPE_VERSION=1 \
+    TRIVY_SHA256="${SUM}" KUBESCAPE_SHA256="${SUM}" TRIVY_VALUES="$1" KUBESCAPE_VALUES="$2" bash "${D}" > "${TMP}/deploy.log" 2>&1
+}
+: > "${TMP}/helm.log"
+deploy $'v.yaml\n--post-renderer=/tmp/x' '' && fail "LF in trivy-operator-values accepted"
+deploy '' $'v.yaml\r' && fail "CR in kubescape-values accepted"
+grep -q 'control character' "${TMP}/deploy.log" || fail "no control-character error: $(cat "${TMP}/deploy.log")"
+[ ! -s "${TMP}/helm.log" ] || fail "helm ran after a rejected values path"
+deploy 'my values.yaml' '-x.yaml' || fail "plain values paths rejected: $(cat "${TMP}/deploy.log")"
+grep -qx -- '--values=my values.yaml' "${TMP}/helm.log" || fail "trivy values not one argument: $(cat "${TMP}/helm.log")"
+grep -qx -- '--values=-x.yaml' "${TMP}/helm.log" || fail "kubescape values not one argument: $(cat "${TMP}/helm.log")"
+grep -q -- '--post-renderer' "${TMP}/helm.log" && fail "option smuggled"
+
 echo "all runtime-relevance checks passed"

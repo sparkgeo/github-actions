@@ -20,6 +20,7 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 
 MARKER = "<!-- verify-ts -->"
 
@@ -32,10 +33,21 @@ def esc(text):
 UNREADABLE = []
 
 
+def _contained(path, *roots):
+    """Resolve path and refuse it unless it sits under one of roots (default: workspace, runner temp, system temp)."""
+    roots = roots or (os.environ.get("GITHUB_WORKSPACE") or os.getcwd(), os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), tempfile.gettempdir())
+    p = os.path.realpath(path)
+    for r in roots:
+        r = os.path.realpath(r)
+        if p == r or p.startswith(r + os.sep):
+            return p
+    raise SystemExit(f"::error::path {path!r} is outside the workspace and runner temp")
+
+
 def jload(p, d):
     """Missing file -> d (rung did not run). Present but unparseable -> d, recorded so the gate fails closed."""
     try:
-        with open(p, encoding="utf-8") as fh:
+        with open(_contained(p, os.path.dirname(p)), encoding="utf-8") as fh:
             return json.load(fh)
     except FileNotFoundError:
         return d

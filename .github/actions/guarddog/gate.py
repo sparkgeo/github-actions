@@ -108,6 +108,8 @@ def main():
     args = ap.parse_args()
 
     sources = json.loads(Path(args.sources).read_text()) if Path(args.sources).is_file() else {}
+    private_file = Path(args.sources).with_name("private.json")  # packages.py: pins GuardDog cannot fetch
+    private = json.loads(private_file.read_text()) if private_file.is_file() else {}
     allowed = load_allowlist(args.allowlist)
     new_exceptions = added_in_pr(args.allowlist, args.base, allowed)
     threshold = THRESHOLD[args.fail_on_severity]
@@ -177,7 +179,8 @@ def main():
         eco, key = listed.split(":", 1)
         if canonical(eco, key) not in seen:
             counts["scanned"] += 1
-            unanalysed(eco, key, path, "GuardDog returned no result (registry lookup failed or version not published)")
+            unanalysed(eco, key, path, f"from {private[listed]}, not the public registry GuardDog reads" if listed in private
+                       else "GuardDog returned no result (registry lookup failed or version not published)")
 
     if args.sarif:
         Path(args.sarif).write_text(json.dumps({

@@ -53,8 +53,9 @@ grep -q '^  10 public function(s) changed, 5 contracted, 2 uncontracted on high-
 echo "== census: risk comes from verify-map.json when given"
 "${PY}" -I "${ACT}/census.py" --changed "${A}/changed.txt" --map "${FIX}/census/verify-map.json" --output "${A}/census-map.json" > "${A}/census-map.log"
 [ "$(j "${A}/census-map.json" '[.[] | select(.file | endswith("contracted.py")) | .high_risk] | all')" = "true" ] || fail "map risk not applied"
-[ "$(j "${A}/census-map.json" '[.[] | select(.file | endswith("session.py")) | .high_risk] | any')" = "false" ] || fail "map low risk not applied"
-grep -q '0 uncontracted on high-risk paths' "${A}/census-map.log" || fail "map census line: $(cat "${A}/census-map.log")"
+# the map comes from the PR: its low entry cannot pull auth/ below the HIGH_RISK_GLOBS floor
+[ "$(j "${A}/census-map.json" '[.[] | select(.file | endswith("session.py")) | .high_risk] | all')" = "true" ] || fail "map low risk downgraded a fallback high-risk path"
+grep -q '2 uncontracted on high-risk paths' "${A}/census-map.log" || fail "map census line: $(cat "${A}/census-map.log")"
 
 echo "== census: map keys are repository-relative (--prefix), not matched by suffix"
 cd "${ROOT}/tests/verify-python"
@@ -80,6 +81,14 @@ echo tests/verify-python/fixtures/census/opaque.py > "${A}/opaque.txt"
 "${PY}" -I "${ACT}/census.py" --changed "${A}/opaque.txt" --diff "${A}/touch.diff" --output "${A}/touch.json" > /dev/null
 [ "$(j "${A}/touch.json" '[.[] | .name] | join(" ")')" = "pure" ] || fail "diff-touched functions: $(j "${A}/touch.json" '[.[] | .name]')"
 [ "$(j "${A}/touch.json" '.[0] | [.first_line, .end_line] | join("-")')" = "22-23" ] || fail "span: $(j "${A}/touch.json" '.[0]')"
+
+echo "== census: a C-quoted diff header (non-ASCII or quote in the name) still marks the file's functions"
+Q="${TMP}/quoted"; mkdir -p "${Q}"
+cp "${FIX}/census/opaque.py" "${Q}/naïve \"q\".py"
+printf '%s\n' '+++ "b/na\303\257ve \"q\".py"' '@@ -22,0 +23,1 @@' '+x' > "${Q}/touch.diff"
+printf '%s\n' 'naïve "q".py' > "${Q}/changed.txt"
+(cd "${Q}" && "${PY}" -I "${ACT}/census.py" --changed changed.txt --diff touch.diff --output census.json > /dev/null)
+[ "$(j "${Q}/census.json" '[.[] | .name] | join(" ")')" = "pure" ] || fail "quoted diff header: $(cat "${Q}/census.json")"
 
 echo "== mutmut targets: changed functions and methods, src. dropped"
 cd "${FIX}/targets"
@@ -108,7 +117,17 @@ grep -q '^  FAIL: 1 CrossHair counterexample(s): a stated contract is false$' "$
 [ "$(j "${B}/summary.json" 'has("gate") or has("tier")')" = "false" ] || fail "gate and tier belong in gate.json"
 [ "$(j "${B}/gate.json" '.tier, (.fail | length)' | paste -sd,)" = "baseline,1" ] || fail "gate.json: $(cat "${B}/gate.json")"
 head -1 "${B}/verify-brief.md" | grep -qx '<!-- verify-python -->' || fail "brief marker"
-grep -q '^| `bad.py:5` | false when calling inc(' "${B}/verify-brief.md" || fail "brief counterexample row: $(grep 'bad.py' "${B}/verify-brief.md")"
+grep -q '^| `bad.py:5` | `false when calling inc(' "${B}/verify-brief.md" || fail "brief counterexample row: $(grep 'bad.py' "${B}/verify-brief.md")"
+
+echo "== brief: CrossHair text is inert in the PR comment (no links, no table breaks)"
+X="${TMP}/inert"; mkdir -p "${X}/status"; echo 1 > "${X}/status/crosshair"
+jq -n '{counterexamples: [{file: "a.py", line: 1, msg: "false when calling f(\"[click](https://evil.example) | <img src=x> `x`\")"}], unverified: [], exhausted: []}' > "${X}/crosshair.json"
+summary "${X}"
+row="$(grep '^| `a.py:1`' "${X}/verify-brief.md")"
+[ "${row}" = '| `a.py:1` | `false when calling f("[click](https://evil.example) \| <img src=x> '"'"'x'"'"'")` |' ] || fail "escaped row: ${row}"
+ln -s /etc/hostname "${X}/census.json"
+summary "${X}"
+{ [ "${rc}" -ne 0 ] && grep -q 'outside the workspace' "${X}/summary.log"; } || fail "a result linked outside the output directory must be refused: $(cat "${X}/summary.log")"
 "${PY}" -I "${ACT}/crosshair.py" --text "${B}/crosshair.txt" --sarif "${B}/prefixed.sarif" --json "${B}/prefixed.json" --uri-prefix sub/dir/ > /dev/null
 [ "$(j "${B}/prefixed.sarif" '.runs[0].results[0].locations[0].physicalLocation.artifactLocation.uri')" = "sub/dir/bad.py" ] || fail "SARIF URI prefix"
 [ "$(j "${B}/prefixed.json" '.counterexamples[0].file')" = "bad.py" ] || fail "JSON keeps working-directory paths"
@@ -228,6 +247,36 @@ summary "${D}/art" --gate
 { [ "${rc}" -eq 0 ] && grep -q 'warn: 1 refactored function(s) differ from base on some input' "${D}/art/summary.log"; } || fail "differs is advisory: $(cat "${D}/art/summary.log")"
 grep -q '| `calc.py` `total` | differs |' "${D}/art/verify-brief.md" || fail "diff table"
 [ "$(j "${D}/art/summary.json" '.diff_differs')" = "1" ] || fail "diff_differs"
+
+echo "== seals: the summary step blocks on results changed after their rung, drops results of rungs that never ran"
+S="${TMP}/seal"; mkdir -p "${S}/art/status" "${S}/wd"
+# the composite's summary step as written in action.yml (8-space indented run block)
+awk '/^    - id: summary$/ {s = 1} s && /^      run: \|$/ {r = 1; next} r && /^    - / {exit} r {sub(/^        /, ""); print}' "${ACT}/action.yml" > "${S}/summary-step.sh"
+grep -q 'summary.py' "${S}/summary-step.sh" || fail "summary step not found in action.yml"
+seal() { (cd "${S}/art" && sha256sum -- "$@") | sha256sum | cut -c1-64; }
+sealstep() {  # <name> [env...]: runs the step with the env the composite passes; sets rc
+  : > "${S}/out.txt"; : > "${S}/step-summary.md"
+  set +e
+  (cd "${S}/wd" && env WD=. ART="${S}/art" TIER=baseline STRICT=false PER_CONDITION=45 THRESHOLD=0 GATE=true \
+    PY="${PY}" TRUSTED_PY="$(command -v python3)" GITHUB_ACTION_PATH="${ACT}" GITHUB_OUTPUT="${S}/out.txt" GITHUB_STEP_SUMMARY="${S}/step-summary.md" \
+    VERIFIER="$(cat "${ACT}"/*.py "${ACT}/../verify-map/riskglobs.py" | sha256sum | cut -c1-64)" \
+    SEAL_CENSUS="" SEAL_MYPY="" SEAL_CROSSHAIR="" SEAL_PROPERTIES="" SEAL_DIFFBEHAVIOR="" SEAL_MUTATION="" "$@" \
+    bash -euo pipefail "${S}/summary-step.sh") > "${S}/step.log" 2>&1
+  rc=$?
+  set -e
+}
+echo '[]' > "${S}/art/census.json"; echo 0 > "${S}/art/status/mypy"; : > "${S}/art/mypy.txt"
+sealstep SEAL_CENSUS="$(seal census.json)" SEAL_MYPY="$(seal status/mypy mypy.txt)"
+{ [ "${rc}" -eq 0 ] && grep -q '^clean$' "${S}/art/verify-brief.md"; } || fail "sealed results pass: $(cat "${S}/step.log")"
+echo 0 > "${S}/art/status/properties"
+sealstep SEAL_CENSUS="$(seal census.json)" SEAL_MYPY="$(seal status/mypy mypy.txt)"
+{ [ "${rc}" -eq 0 ] && [ ! -e "${S}/art/status/properties" ]; } || fail "a status for a rung that never ran must be dropped: $(cat "${S}/step.log")"
+echo 1 > "${S}/art/status/mypy"; want="$(seal status/mypy mypy.txt)"; echo 0 > "${S}/art/status/mypy"
+sealstep SEAL_CENSUS="$(seal census.json)" SEAL_MYPY="${want}"
+{ [ "${rc}" -eq 1 ] && jq -e '.fail[0] | test("results changed after their rung ran.*status/mypy")' "${S}/art/gate.json" > /dev/null \
+  && grep -q '^blocking=1$' "${S}/out.txt"; } || fail "a status rewritten after its rung must block: $(cat "${S}/step.log")"
+sealstep SEAL_CENSUS="$(seal census.json)" SEAL_MYPY="$(seal status/mypy mypy.txt)" VERIFIER=0000
+{ [ "${rc}" -eq 1 ] && jq -e '.fail[0] | test("verifier scripts")' "${S}/art/gate.json" > /dev/null; } || fail "a changed verifier must block: $(cat "${S}/step.log")"
 
 echo "== mutation: score over the targeted functions' checked mutants only (fixed results)"
 M="${TMP}/mutfix"; mkdir -p "${M}"

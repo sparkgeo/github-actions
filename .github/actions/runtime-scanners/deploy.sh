@@ -11,6 +11,11 @@ set -euo pipefail
 TMP="$(mktemp -d)"
 trap 'rm -rf "${TMP}"' EXIT
 
+# Values-file paths are single-line (defence in depth for the --values= form below).
+for v in "${TRIVY_VALUES:-}" "${KUBESCAPE_VALUES:-}"; do
+  case "${v}" in *[[:cntrl:]]*) echo "::error title=runtime-scanners::a values-file path has a control character (CR, LF, ...)"; exit 1 ;; esac
+done
+
 fetch_chart() {  # <repo> <chart> <version> <sha256>: prints the local path
   local url="https://github.com/$1/releases/download/$2-$3/$2-$3.tgz" out="${TMP}/$2-$3.tgz"
   curl -sSfL -o "${out}" "${url}"
@@ -62,9 +67,10 @@ capabilities:
   autoUpgrading: disable
 YAML
 
-extra() { [ -z "${1:-}" ] || printf -- '-f\n%s\n' "$1"; }
-mapfile -t trivy_extra < <(extra "${TRIVY_VALUES:-}")
-mapfile -t ks_extra < <(extra "${KUBESCAPE_VALUES:-}")
+# One array element per file, in the --values= form: a path cannot become a second Helm option.
+trivy_extra=() ks_extra=()
+[ -z "${TRIVY_VALUES:-}" ] || trivy_extra=("--values=${TRIVY_VALUES}")
+[ -z "${KUBESCAPE_VALUES:-}" ] || ks_extra=("--values=${KUBESCAPE_VALUES}")
 
 failed() {  # <release>: show why, after --atomic has rolled it back
   echo "::error title=runtime-scanners::helm upgrade of $1 failed and was rolled back"

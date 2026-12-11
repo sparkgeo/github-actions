@@ -11,6 +11,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "${HERE}/../.." && pwd)"
+export GITHUB_WORKSPACE="${ROOT}"  # the scripts read only inside the workspace and temp, as in the action
 PY="${ROOT}/.github/actions/tlaplus/models.py"
 REC="${HERE}/fixtures/recorded"
 TMP="$(mktemp -d)"
@@ -135,6 +136,23 @@ python3 -I "${PY}" select --specs-dir specs --changed c3.txt --map m0.json --out
 grep -q '^::warning title=verify-models::other/X.tla changed but is outside specs-dir specs/' s3.log || fail "outside warning: $(cat s3.log)"
 set +e; python3 -I "${PY}" select --specs-dir nope --output s4.txt > s4.log; rc=$?; set -e
 { [ "${rc}" -eq 2 ] && grep -q 'specs-dir nope/ does not exist' s4.log; } || fail "missing specs-dir rc ${rc}"
+
+echo "== tlc: a log cut at the capture limit is an error; a huge trace is bounded"
+printf 'Model checking completed. No error has been found.\n' > "${A}/cut.txt"
+python3 -I "${PY}" tlc --log "${A}/cut.txt" --spec specs/Big.tla --rc 0 --truncated 16777216 --output "${A}/tla-cut.json" > /dev/null
+[ "$(j "${A}/tla-cut.json" '.kind')" = "error" ] || fail "truncated log must be an error: $(cat "${A}/tla-cut.json")"
+python3 - "${A}/big.txt" <<'PY'
+import sys
+with open(sys.argv[1], "w") as fh:
+    fh.write("Error: Invariant Inv is violated.\nError: The behavior up to this point is:\n")
+    for i in range(1, 2001):
+        fh.write(f"State {i}: <Next line 3, col 1 to line 4, col 2 of module Big>\n")
+        fh.write("".join(f"/\\ v{k} = {'x' * 5000}\n" for k in range(300)))
+    fh.write("2001 states generated, 2001 distinct states found, 0 states left on queue.\n")
+PY
+python3 -I "${PY}" tlc --log "${A}/big.txt" --spec specs/Big.tla --rc 12 --output "${A}/tla-big.json" > /dev/null
+[ "$(j "${A}/tla-big.json" '[(.trace | length), .trace_dropped, (.trace[0].vars | length), (.trace[0].vars.v0 | length), .violation] | join(",")')" = "500,1500,200,2000,Inv" ] \
+  || fail "bounded trace: $(j "${A}/tla-big.json" '{n: (.trace | length), d: .trace_dropped}')"
 
 echo "== tlc: deadlock, temporal property with a loop back, parse error, empty log; single-variable and wrapped values"
 T="${TMP}/tlc2"; mkdir -p "${T}"

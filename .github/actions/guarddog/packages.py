@@ -11,16 +11,23 @@ ecosystems with packages), <out>/sources.json mapping "eco:name@version" to
 the lockfile path that pinned it, and prints count=N for GITHUB_OUTPUT.
 A second version of one name goes in a numbered file (npm-1/package.json,
 pypi-1/requirements.txt, go-1/go.mod), because each verify input holds one
-version per name. Entries no public registry serves (workspace members,
-git/file/tarball/link sources, private indexes) are skipped and counted in
-skipped=N, so the gate never scans a different public package of that name.
+version per name. Repository code and git sources (workspace members,
+git/file/link sources) are skipped and counted in skipped=N. Pins from a
+private index or registry or a non-registry tarball URL are listed in
+sources.json but kept out of the verify inputs, and their origin is written to
+private.json: the gate reports them as unanalysed (blocking unless allowlisted)
+rather than scanning a different public package of that name.
+Requirements files are read with their -r/-c includes, resolved relative to
+the including file and kept inside the repository.
 """
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import tomllib
@@ -34,15 +41,65 @@ REQ_PIN = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)(\[[^\]]*\])?\s*===?\s*([
 GO_REQ = re.compile(r"^\s*(?:require\s+)?([^\s()]+)\s+(v[^\s]+)")
 
 
-def parse_requirements(text):
-    out = set()
-    for line in text.splitlines():
+PIP_OPTION = re.compile(r"^\s*(-[rcif]|--[a-z-]+)(?:\s*=\s*|\s+)?(\S*)")
+PIP_OPTIONS = {"-r": "include", "--requirement": "include", "-c": "include", "--constraint": "include",
+               "-i": "index", "--index-url": "index", "--extra-index-url": "index",
+               "-f": "index", "--find-links": "index", "--no-index": "index"}
+
+
+def _contained(path, *roots):
+    """Resolve path and refuse it unless it sits under one of roots (default: workspace, runner temp, system temp)."""
+    roots = roots or (os.environ.get("GITHUB_WORKSPACE") or os.getcwd(), os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), tempfile.gettempdir())
+    p = os.path.realpath(path)
+    for r in roots:
+        r = os.path.realpath(r)
+        if p == r or p.startswith(r + os.sep):
+            return p
+    raise SystemExit(f"::error::path {path!r} is outside the workspace and runner temp")
+
+
+def public_pypi(url):
+    return str(url).rstrip("/") in PYPI
+
+
+def parse_requirements(path, read, seen=None):
+    """{(name, version): (source, provenance)} for a requirements file and every -r/-c file it includes.
+
+    read(path) returns a repository file's text. An include outside the
+    repository, or one written as a URL or with a variable, stops the run: a
+    partial package set must never pass as clean. A non-PyPI index, find-links
+    or --no-index anywhere in the tree applies to every pin, as it does for pip.
+    """
+    top = seen is None
+    seen = set() if top else seen
+    seen.add(path)
+    pins, indexes = {}, []
+    for line in read(path).replace("\\\n", " ").splitlines():
         m = REQ_PIN.match(line)
+        option = PIP_OPTION.match(line)
+        kind = PIP_OPTIONS.get(option.group(1)) if option else None
         if m:
-            out.add((m.group(1).lower(), m.group(3)))
-        elif line.strip() and not line.lstrip().startswith(("#", "-", "--hash")) and not line.startswith((" ", "\t")):
+            pins.setdefault((m.group(1).lower(), m.group(3)), path)
+        elif kind == "index":
+            if option.group(1) == "--no-index" or not public_pypi(option.group(2)):
+                indexes.append(f"{option.group(1)} {option.group(2)}".strip())
+        elif kind == "include":
+            value = option.group(2)
+            target = os.path.normpath(os.path.join(os.path.dirname(path), value))
+            if not value or "$" in value or "://" in value or os.path.isabs(value) or target.startswith(".."):
+                sys.exit(f"::error file={path},title=malicious-package-check::cannot follow requirements include {line.strip()[:120]!r}; "
+                         "use a path inside the repository so its packages are verified")
+            if target not in seen:  # a cycle reads each file once
+                sub, sub_indexes = parse_requirements(target, read, seen)
+                for pin, src in sub.items():
+                    pins.setdefault(pin, src)
+                indexes += sub_indexes
+        elif line.strip() and not line.lstrip().startswith(("#", "-")) and not line.startswith((" ", "\t")):
             UNPINNED.add(line.split("#")[0].strip()[:80])  # name>=x, a bare name, name @ URL: no exact version to verify
-    return out
+    if not top:
+        return pins, indexes
+    provenance = ", ".join(dict.fromkeys(indexes))
+    return {pin: (src, provenance) for pin, src in pins.items()}
 
 
 SKIPPED = set()
@@ -51,30 +108,38 @@ SKIPPED_FILES = set()  # placeholder for lockfiles skipped on purpose; none toda
 PYPI = ("https://pypi.org/simple", "https://pypi.python.org/simple")
 
 
+# Parsers return {(name, version): provenance}: "" for the public registry, else
+# where the artifact really comes from (PyPI or npm would serve a different package).
 def parse_toml_lock(text):
-    # poetry.lock and uv.lock: [[package]] name/version; skip the project itself,
-    # path, git or URL sources, and packages from a private index (poetry
-    # `legacy`, uv `registry` not on pypi.org): PyPI would serve a different
-    # package of the same name.
-    out = set()
+    # poetry.lock and uv.lock: [[package]] name/version; skip the project itself
+    # and path, git or URL sources; keep the index of a private-index package
+    # (poetry `legacy`, uv `registry` not on pypi.org).
+    out = {}
     for pkg in tomllib.loads(text).get("package", []):
         source = pkg.get("source", {})
-        if isinstance(source, dict) and (set(source) & {"editable", "virtual", "directory", "path", "git", "url"}
-                                         or source.get("type") in {"directory", "file", "git", "url", "legacy"}
-                                         or ("registry" in source and not str(source["registry"]).rstrip("/").startswith(PYPI))):
+        provenance = ""
+        if isinstance(source, dict) and (source.get("type") == "legacy" or ("registry" in source and not public_pypi(source["registry"]))):
+            provenance = str(source.get("url") or source.get("registry") or source.get("reference") or "private index")
+        elif isinstance(source, dict) and (set(source) & {"editable", "virtual", "directory", "path", "git", "url"}
+                                           or source.get("type") in {"directory", "file", "git", "url"}):
             SKIPPED.add(pkg.get("name", "?"))
             continue
         if "name" in pkg and "version" in pkg:
-            out.add((pkg["name"].lower(), pkg["version"]))
+            out[(pkg["name"].lower(), pkg["version"])] = provenance
     return out
 
 
-def npm_registry(pkg, label):
-    resolved = pkg.get("resolved", "")
-    if resolved and not resolved.startswith("https://registry.npmjs.org/"):
-        SKIPPED.add(label)  # git, file, tarball URL or a private registry
-        return False
-    return True
+NPM_PUBLIC = ("https://registry.npmjs.org/", "https://registry.yarnpkg.com/")
+
+
+def npm_origin(resolved, label):
+    """"" for the public registry, the URL for a private registry or tarball, None for git/file (skipped)."""
+    if not resolved or resolved.startswith(NPM_PUBLIC):
+        return ""
+    if resolved.startswith(("https://", "http://")):
+        return resolved.split("#")[0]
+    SKIPPED.add(label)
+    return None
 
 
 def parse_package_lock_v1(deps, out):
@@ -83,13 +148,15 @@ def parse_package_lock_v1(deps, out):
         version = str(pkg.get("version", ""))
         if version.startswith("npm:"):
             name, version = split_name_version(version[4:])
-        if version and not pkg.get("bundled") and npm_registry(pkg, name) and re.match(r"^\d", version):
-            out.add((name, version))
+        if version and not pkg.get("bundled") and re.match(r"^\d", version):
+            origin = npm_origin(pkg.get("resolved", ""), name)
+            if origin is not None:
+                out[(name, version)] = origin
         parse_package_lock_v1(pkg.get("dependencies"), out)
 
 
 def parse_package_lock(text):
-    out = set()
+    out = {}
     data = json.loads(text)
     if "packages" not in data:
         parse_package_lock_v1(data.get("dependencies"), out)
@@ -98,10 +165,11 @@ def parse_package_lock(text):
         # "" is the project, a key outside node_modules/ a workspace member.
         if not key or "node_modules/" not in key or pkg.get("link") or "version" not in pkg:
             continue
-        if not npm_registry(pkg, key):
+        origin = npm_origin(pkg.get("resolved", ""), key)
+        if origin is None:
             continue
         # An alias (node_modules/left-pad installed from evil-pkg) names the real package in "name".
-        out.add((pkg.get("name") or key.rsplit("node_modules/", 1)[-1], pkg["version"]))
+        out[(pkg.get("name") or key.rsplit("node_modules/", 1)[-1], pkg["version"])] = origin
     return out
 
 
@@ -112,7 +180,8 @@ def split_name_version(spec):
 
 def parse_pnpm_lock(text):
     # v6 keys are "/name@1.2.3", v9 keys "name@1.2.3"; a "(peer@x)" suffix is dropped.
-    out, section = set(), None
+    # A `resolution: {tarball: URL}` under a key is where that package really comes from.
+    out, section, pin = {}, None, None
     for line in text.splitlines():
         if not line.startswith(" ") and line.endswith(":"):
             section = line[:-1]
@@ -120,8 +189,16 @@ def parse_pnpm_lock(text):
         m = re.match(r"^  ['\"]?/?((?:@[^/@\s]+/)?[^@\s'\"]+@[^(\s'\":]+)", line)
         if section == "packages" and m:
             name, version = split_name_version(m.group(1))
-            if name and re.match(r"^\d", version):
-                out.add((name, version))
+            pin = (name, version) if name and re.match(r"^\d", version) else None
+            if pin:
+                out[pin] = ""
+        tarball = re.match(r"^\s+resolution:.*\btarball:\s*['\"]?([^,}'\"\s]+)", line)
+        if section == "packages" and pin and tarball:
+            origin = npm_origin(tarball.group(1), "@".join(pin))
+            if origin is None:
+                out.pop(pin, None)
+            else:
+                out[pin] = origin
     return out
 
 
@@ -149,16 +226,25 @@ def yarn_name(descriptor):
 
 def parse_yarn_lock(text):
     # Classic (v1) and Berry: an unindented key line names the package, the
-    # indented version line under it pins it.
-    out, name = set(), None
+    # indented version line under it pins it, and a classic `resolved` URL says
+    # which registry served it.
+    out, name, pin = {}, None, None
     for line in text.splitlines():
         if line and not line.startswith((" ", "#")) and line.endswith(":"):
             first = line[:-1].split(",")[0].strip().strip('"')
-            name = yarn_name(first)
+            name, pin = yarn_name(first), None
         m = re.match(r'^\s+version:?\s+"?([^"\s]+)"?', line)
         if m and name and name != "__metadata":
-            out.add((name, m.group(1)))
+            pin = (name, m.group(1))
+            out[pin] = ""
             name = None
+        resolved = re.match(r'^\s+resolved:?\s+"?([^"\s]+)"?', line)
+        if resolved and pin:
+            origin = npm_origin(resolved.group(1), "@".join(pin))
+            if origin is None:
+                out.pop(pin, None)
+            else:
+                out[pin] = origin
     return out
 
 
@@ -185,25 +271,28 @@ def parse_go_mod(text):
         m = GO_REQ.match(stripped) if block == "require" or stripped.startswith("require ") else None
         if m:
             requires.add((m.group(1), m.group(2)))
-    out = {pin for pin in requires if pin[0] not in replaces}
+    out = {pin: "" for pin in requires if pin[0] not in replaces}
     for old, (new, version) in replaces.items():
         if version:
-            out.add((new, version))
+            out[(new, version)] = ""
         else:
             SKIPPED.add(f"{old} => {new}")  # a local directory: repository code, not a registry module
     return out
 
 
 PARSERS = {
-    "requirements": parse_requirements, "poetry.lock": parse_toml_lock, "uv.lock": parse_toml_lock,
+    "poetry.lock": parse_toml_lock, "uv.lock": parse_toml_lock,
     "package-lock.json": parse_package_lock, "pnpm-lock.yaml": parse_pnpm_lock, "yarn.lock": parse_yarn_lock,
     "go.mod": parse_go_mod,
 }
 
 
-def parser_for(path):
+def pins_of(path, read):
+    """{(name, version): (source, provenance)} for one lockfile; read(path) returns a repository file's text."""
     name = Path(path).name
-    return PARSERS["requirements"] if name.startswith("requirements") else PARSERS[name]
+    if name.startswith("requirements"):
+        return parse_requirements(path, read)
+    return {pin: (path, provenance) for pin, provenance in PARSERS[name](read(path)).items()}
 
 
 def git(*args, check=True):
@@ -215,25 +304,41 @@ def git(*args, check=True):
 
 
 def collect(root, ecosystems, base):
+    """{"eco:name@version": source path} to verify, and {key: provenance} for the private ones."""
     files = git("-C", str(root), "ls-files", "-z", "--full-name").stdout.split("\0")
     top = Path(git("-C", str(root), "rev-parse", "--show-toplevel").stdout.strip())
-    found = {}
+
+    def read(path):
+        # Includes come from repository content: keep them inside the repository; a missing one fails the run.
+        target = _contained(top / path, top)
+        if not os.path.isfile(target):
+            sys.exit(f"::error file={path},title=malicious-package-check::{path} is included but does not exist")
+        return Path(target).read_text()
+
+    def read_base(path):
+        old = git("-C", str(root), "show", f"{base}:{path}", check=False)  # absent: a new file, nothing to subtract
+        return old.stdout if old.returncode == 0 else ""
+
+    found, private = {}, {}
     for eco in ecosystems:
         for path in files:
             if not any(re.search(p, path) for p in LOCKFILES[eco]):
                 continue
-            text = (top / path).read_text()
-            pins = parser_for(path)(text)
-            if not pins and text.strip() and path not in SKIPPED_FILES:
+            pins = pins_of(path, read)
+            if not pins and read(path).strip() and path not in SKIPPED_FILES:
                 # An unsupported format (pnpm v5, a requirements file with no == pins) must not pass as clean.
                 print(f"::warning file={path},title=malicious-package-check::no pinned packages read from {path}; "
                       "format not supported or nothing pinned, so nothing in it was verified", file=sys.stderr)
             if base:
-                old = git("-C", str(root), "show", f"{base}:{path}", check=False)  # absent: a new lockfile
-                pins -= parser_for(path)(old.stdout) if old.returncode == 0 else set()
-            for name, version in pins:
-                found.setdefault(f"{eco}:{name}@{version}", path)
-    return found
+                old = pins_of(path, read_base)
+                # A pin whose origin changed (moved to a private index) is new.
+                pins = {pin: v for pin, v in pins.items() if pin not in old or old[pin][1] != v[1]}
+            for (name, version), (source, provenance) in pins.items():
+                key = f"{eco}:{name}@{version}"
+                found.setdefault(key, source)
+                if provenance:
+                    private.setdefault(key, provenance)
+    return found, private
 
 
 INPUT = {"pypi": "requirements.txt", "npm": "package.json", "go": "go.mod"}
@@ -251,9 +356,9 @@ def render(eco, pairs):
 # Contract with action.yml and gate.py: keys are "<eco>:<name>@<version>"; the
 # verify inputs are <eco> files that action.yml runs into results/<eco>-<n>.json,
 # and gate.py takes the ecosystem from that file name (vsix.json carries its path).
-def write_inputs(found, out):
+def write_inputs(found, out, private):
     by_eco = {}
-    for key in sorted(found):
+    for key in sorted(set(found) - set(private)):
         eco, spec = key.split(":", 1)
         by_eco.setdefault(eco, []).append(split_name_version(spec))
     for eco, pairs in by_eco.items():
@@ -266,8 +371,9 @@ def write_inputs(found, out):
         for i, chunk in enumerate(files):
             target = out / INPUT[eco] if i == 0 else out / f"{eco}-{i}" / INPUT[eco]
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(render(eco, chunk))
+            Path(_contained(target, out)).write_text(render(eco, chunk))
     (out / "sources.json").write_text(json.dumps(found, indent=2, sort_keys=True))
+    (out / "private.json").write_text(json.dumps(private, indent=2, sort_keys=True))
 
 
 def main():
@@ -283,8 +389,8 @@ def main():
         sys.exit(f"::error title=malicious-package-check::unsupported ecosystems: {', '.join(sorted(unknown))} (supported: pypi, npm, go)")
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    found = collect(Path(args.root), ecosystems, args.base)
-    write_inputs(found, out)
+    found, private = collect(Path(args.root), ecosystems, args.base)
+    write_inputs(found, out, private)
     print(f"count={len(found)}")
     print(f"skipped={len(SKIPPED)}")
     if UNPINNED:
@@ -294,6 +400,10 @@ def main():
     if SKIPPED:
         listed = ", ".join(sorted(SKIPPED)[:10]) + (" ..." if len(SKIPPED) > 10 else "")
         print(f"::notice title=malicious-package-check::{len(SKIPPED)} lockfile entr(ies) not on a public registry were not verified: {listed}", file=sys.stderr)
+    if private:
+        listed = ", ".join(sorted(private)[:10]) + (" ..." if len(private) > 10 else "")
+        print(f"::warning title=malicious-package-check::{len(private)} package(s) come from a private index, registry or "
+              f"tarball URL GuardDog cannot read; the gate reports them as unanalysed: {listed}", file=sys.stderr)
 
 
 if __name__ == "__main__":

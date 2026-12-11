@@ -42,13 +42,13 @@ inputs:
     description: "poutine release (with the leading v). Another version than the default needs poutine-sha256."
     default: "v1.1.6"
   poutine-sha256:
-    description: "SHA-256 of poutine_Linux_<arch>.tar.gz for a non-default poutine-version (the recorded value is used for the default). It is checked against the download for the calling job's runner architecture."
+    description: "SHA-256 of poutine_Linux_<arch>.tar.gz for a non-default poutine-version (the recorded value is used for the default; a different value fails). It is checked against the download for the calling job's runner architecture."
     default: ""
   legitify-version:
     description: "Legitify release (with the leading v). Another version than the default needs legitify-sha256."
     default: "v1.0.11"
   legitify-sha256:
-    description: "SHA-256 of legitify_<version>_linux_<arch>.tar.gz for a non-default legitify-version (the recorded value is used for the default). It is checked against the download for the calling job's runner architecture."
+    description: "SHA-256 of legitify_<version>_linux_<arch>.tar.gz for a non-default legitify-version (the recorded value is used for the default; a different value fails). It is checked against the download for the calling job's runner architecture."
     default: ""
   sarif-upload:
     description: "Upload SARIF to the Security tab."
@@ -99,7 +99,9 @@ runs:
           [v1.1.6/x86_64]=abde716599a65608b023a69ed9316e5f083a7bca48612151c2720835883757ea
           [v1.1.6/arm64]=460c90300c6329106b551c150682d12e457365f6436a6cbbd08fe79eb9a98131
         )
-        SHA="${POUTINE_SHA256:-${KNOWN[${VERSION}/${ARCH}]:-}}"
+        # A recorded version is checked only against the recorded hash; the input covers unrecorded versions.
+        SHA="${KNOWN[${VERSION}/${ARCH}]:-${POUTINE_SHA256}}"
+        [ -z "${POUTINE_SHA256}" ] || [ "${POUTINE_SHA256}" = "${SHA}" ] || { echo "::error title=pipeline-posture::poutine-sha256 differs from the SHA-256 recorded for poutine ${VERSION} (${ARCH})"; exit 1; }
         [ -n "${SHA}" ] || { echo "::error title=pipeline-posture::no recorded SHA-256 for poutine ${VERSION} (${ARCH}); pass poutine-sha256"; exit 1; }
         TMP="$(mktemp -d)"
         BASE="https://github.com/boostsecurityio/poutine/releases/download/${VERSION}"
@@ -185,7 +187,9 @@ runs:
           [v1.0.11/amd64]=90a8df588c7c2a334c8397ac74b614f411adb8cdf14b6472b7a7cfbe7ef57bdd
           [v1.0.11/arm64]=a0d76859fc8f5fe7285d51420b44277eda81501ed226c393083c35290b6c2de2
         )
-        SHA="${LEGITIFY_SHA256:-${KNOWN[${VERSION}/${ARCH}]:-}}"
+        # A recorded version is checked only against the recorded hash; the input covers unrecorded versions.
+        SHA="${KNOWN[${VERSION}/${ARCH}]:-${LEGITIFY_SHA256}}"
+        [ -z "${LEGITIFY_SHA256}" ] || [ "${LEGITIFY_SHA256}" = "${SHA}" ] || { echo "::error title=pipeline-posture::legitify-sha256 differs from the SHA-256 recorded for Legitify ${VERSION} (${ARCH})"; exit 1; }
         [ -n "${SHA}" ] || { echo "::error title=pipeline-posture::no recorded SHA-256 for Legitify ${VERSION} (${ARCH}); pass legitify-sha256"; exit 1; }
         TMP="$(mktemp -d)"
         BASE="https://github.com/Legit-Labs/legitify/releases/download/${VERSION}"

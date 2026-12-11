@@ -1,7 +1,6 @@
-// Fixture for the govulncheck composite (issue #180). golang.org/x/text
-// v0.3.6 carries GO-2021-0113 (language.Parse, reached through MustParse
-// below) and GO-2022-1059 (language.ParseAcceptLanguage, imported but never
-// called), so one finding is reachable and one is not.
+// Clean module for the dep-scan-go.yml dogfood job: golang.org/x/text at a
+// fixed version. The vulnerable copy the govulncheck job scans (x/text v0.3.6)
+// is written at test time by tests/govulncheck/vulnerable-module.sh.
 package main
 
 import (

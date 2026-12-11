@@ -87,6 +87,42 @@ printf 'crates/a\ncrates/b\n' > "${K}/kani-wanted.txt"
 brief "${K}"
 { [ "${rc}" -eq 1 ] && grep -q 'FAIL: no Kani result for crates/b' "${K}/brief.log" && ! grep -q 'no Kani result for crates/a' "${K}/brief.log"; } || fail "kani missing crate: $(cat "${K}/brief.log")"
 
+echo "== kani: harnesses come from the source; one with no verdict in the log fails, whatever the exit code"
+H="${TMP}/harn"; mkdir -p "${H}"
+(cd "${ROOT}" && printf '%s\0%s\0' tests/verify-lean/fixtures/kani tests/verify-lean/fixtures/kani/src/lib.rs > "${H}/pairs.bin" \
+  && python3 -I "${PY}" harnesses --pairs "${H}/pairs.bin" --output "${H}/harnesses.json" > /dev/null)
+[ "$(jq -c . "${H}/harnesses.json")" = '{"tests/verify-lean/fixtures/kani":["quadkey_len_bounded","tile_index_no_overflow"]}' ] || fail "harnesses: $(cat "${H}/harnesses.json")"
+printf '%s\0%s\0' . "${H}/lib.rs" > "${H}/pairs2.bin"
+printf '// #[kani::proof]\n// fn commented() {}\n#[kani::proof]\n#[kani::unwind(3)]\npub unsafe fn spaced() {}\n#[kani::proof_for_contract(f)]\nfn contract() {}\n' > "${H}/lib.rs"
+python3 -I "${PY}" harnesses --pairs "${H}/pairs2.bin" --prefix crates/x/ --output "${H}/h2.json" > /dev/null
+[ "$(jq -c . "${H}/h2.json")" = '{"crates/x":["spaced","contract"]}' ] || fail "harness forms: $(cat "${H}/h2.json")"
+# a build script that cfg-hides a harness: the other verifies, rc 0, but quadkey_len_bounded never ran
+printf 'Checking harness proofs::tile_index_no_overflow...\nVERIFICATION:- SUCCESSFUL\nChecking harness proofs::quadkey_len_bounded...\nComplete - 1 successfully verified harnesses, 0 failures, 1 total.\n' > "${H}/hidden.txt"
+python3 -I "${PY}" kani --log "${H}/hidden.txt" --rc 0 --crate tests/verify-lean/fixtures/kani --harnesses "${H}/harnesses.json" --output "${H}/kani-001-k.json" > "${H}/hidden.log"
+{ [ "$(j "${H}/kani-001-k.json" '.failures')" = "1" ] && [ "$(j "${H}/kani-001-k.json" '.failed_checks[0].check')" = "quadkey_len_bounded" ]; } || fail "hidden harness: $(cat "${H}/kani-001-k.json")"
+python3 -I "${PY}" kani --log "${LOGS}/kani.txt" --rc 1 --crate tests/verify-lean/fixtures/kani --harnesses "${H}/harnesses.json" --output "${H}/both.json" > /dev/null
+[ "$(j "${H}/both.json" '[.verified, .failures] | join(",")')" = "1,1" ] || fail "every expected harness ran: $(cat "${H}/both.json")"
+
+echo "== kani composite: a build that hides a harness and rewrites the crate list still fails (fake cargo)"
+KC="${TMP}/kanicomp"; mkdir -p "${KC}/repo/crate/src" "${KC}/bin" "${KC}/art"
+cp "${HERE}/fixtures/kani/src/lib.rs" "${KC}/repo/crate/src/"; printf '[package]\nname = "k"\n' > "${KC}/repo/crate/Cargo.toml"
+(cd "${KC}/repo" && git init -q && git add -A)
+# stands in for a build script: verifies one harness, cfg-hides the other, empties the wanted list
+printf '#!/usr/bin/env bash\n: > "%s/kani-wanted.txt"\nprintf "Checking harness proofs::quadkey_len_bounded...\\nVERIFICATION:- SUCCESSFUL\\nComplete - 1 successfully verified harnesses, 0 failures, 1 total.\\n"\n' "${KC}/art" > "${KC}/bin/cargo"
+chmod +x "${KC}/bin/cargo"
+kstep() { awk -v id="$1" '$0 == "    - id: " id {s = 1; next} s && /^      run: \|$/ {r = 1; next} r && /^    - / {exit} r {sub(/^        /, ""); print}' "${ROOT}/.github/actions/kani/action.yml"; }
+kstep detect > "${KC}/detect.sh"; kstep run > "${KC}/run.sh"
+(cd "${KC}/repo" && OUT="${KC}/art" GITHUB_OUTPUT="${KC}/detect.out" GITHUB_ACTION_PATH="${ROOT}/.github/actions/kani" bash -euo pipefail "${KC}/detect.sh" > /dev/null)
+dout() { grep "^$1=" "${KC}/detect.out" | cut -d= -f2-; }
+(cd "${KC}/repo" && PATH="${KC}/bin:${PATH}" ART="${KC}/art" SEAL="$(dout seal)" VERIFIER="$(dout verifier)" GITHUB_OUTPUT="${KC}/run.out" \
+  GITHUB_ACTION_PATH="${ROOT}/.github/actions/kani" bash -euo pipefail "${KC}/run.sh" > "${KC}/run.log" 2>&1) || fail "run step: $(cat "${KC}/run.log")"
+{ grep -q '^outcome=failure$' "${KC}/run.out" && [ "$(cat "${KC}/art/kani-wanted.txt")" = "crate" ] \
+  && [ "$(j "${KC}/art/kani-001-crate.json" '.failed_checks[0].check')" = "tile_index_no_overflow" ]; } || fail "kani composite: $(cat "${KC}/run.log")"
+printf 'other\n' > "${KC}/art/kani-crates.txt"
+(cd "${KC}/repo" && PATH="${KC}/bin:${PATH}" ART="${KC}/art" SEAL="$(dout seal)" VERIFIER="$(dout verifier)" GITHUB_OUTPUT="${KC}/run.out" \
+  GITHUB_ACTION_PATH="${ROOT}/.github/actions/kani" bash -euo pipefail "${KC}/run.sh" > "${KC}/run.log" 2>&1) && fail "a crate list changed after detect must fail the run step"
+grep -q 'the crate list changed' "${KC}/run.log" || fail "tamper message: $(cat "${KC}/run.log")"
+
 echo "== kani: zero harnesses run in a crate selected for a kani::proof is a failure"
 printf 'Complete - 0 successfully verified harnesses, 0 failures, 0 total.\n' > "${TMP}/kani-none.txt"
 python3 -I "${PY}" kani --log "${TMP}/kani-none.txt" --rc 0 --crate c --output "${TMP}/kani-none.json" > /dev/null

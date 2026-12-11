@@ -61,8 +61,16 @@ while IFS= read -r repo; do
     fi
     continue
   fi
-  if ! grep -q '  inventory\.json$' "${DIR}/${name}/SHA256SUMS" \
-      || ! ( cd "${DIR}/${name}" && sha256sum -c --ignore-missing --quiet SHA256SUMS > /dev/null 2>&1 ); then
+  # SHA256SUMS is repository-controlled: read only its one inventory.json line and
+  # hash that file ourselves, never a path the file names (/dev/zero would block).
+  inv="${DIR}/${name}/inventory.json"
+  sums="${DIR}/${name}/SHA256SUMS"
+  want=""
+  if [ -f "${sums}" ] && [ ! -L "${sums}" ]; then
+    want="$(awk '$2 == "inventory.json" || $2 == "*inventory.json" { print $1 }' "${sums}")"
+  fi
+  if [ -L "${inv}" ] || [ ! -f "${inv}" ] || ! [[ "${want}" =~ ^[0-9a-f]{64}$ ]] \
+      || [ "$(timeout "${T}" sha256sum < "${inv}" | cut -d' ' -f1)" != "${want}" ]; then
     skip "${repo}" "inventory.json does not match SHA256SUMS"
     continue
   fi

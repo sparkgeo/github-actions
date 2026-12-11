@@ -14,7 +14,10 @@
 #      runner in a group that does not allow public repositories.
 #   3. Create the finding labels in docs/findings-labels.md (security-finding,
 #      sla:*, validation:high). This workflow does not create or change labels.
-#   4. Replace <SHA> with a sparkgeo/github-actions commit.
+#   4. Set the repository (or organisation) variable EASM_ALLOWED_DOMAINS to the
+#      domains this repo may scan, space-separated. Every scope.json domain must
+#      be one of them or under one: a branch can edit scope.json, not the variable.
+#   5. Replace <SHA> with a sparkgeo/github-actions commit.
 #
 # Monday 03:23 UTC: the scan job (read-only token) discovers, assesses and
 # reconciles; the publish job updates easm-latest and adds easm-YYYY-MM-DD
@@ -90,6 +93,7 @@ jobs:
         uses: sparkgeo/github-actions/.github/actions/easm@<SHA>
         with:
           scope-file: easm/scope.json
+          allowed-domains: ${{ vars.EASM_ALLOWED_DOMAINS }}
           register-file: ${{ runner.temp }}/register/assets.json
           output-dir: ${{ runner.temp }}/easm
 

@@ -61,6 +61,9 @@ def zap_findings(path, rules, scope, target):
     if not any(gate.origin(s.get("@name", "")) == gate.origin(target) for s in sites):
         fail(f"{gate.esc(path)} has no site at {gate.esc(gate.origin(target))}, so nothing at the target was scanned")
     for site in sites:
+        # A site-level alert (no instances) is only as in scope as its site.
+        if gate.origin(site.get("@name", "")) != gate.origin(target):
+            continue
         for alert in site.get("alerts", []):
             plugin = str(alert.get("pluginid", ""))
             rule = rules.get(plugin)
