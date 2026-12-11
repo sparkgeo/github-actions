@@ -3242,8 +3242,8 @@ jobs:
           FX: ${{ steps.fixture.outcome }}|${{ steps.fixture.outputs.file-count }}|${{ steps.fixture.outputs.error-count }}
         run: |
           [ "${FX}" = "failure|7|5" ] || { echo "::error title=ai-inventory::fixture through the composite gave '${FX}' (want 'failure|7|5')"; exit 1; }
-          # Four agents: llm-test-deepteam.yml (#106), sast-llm-review.yml (#181), llm-redteam-pyrit.yml (#107) and dast-strix.yml (#188).
-          [ "${FILES}" = "4" ] || { echo "::error title=ai-inventory::this repository carries ${FILES} agent configuration file(s), want 4; add rows to docs/ai-agents.md"; exit 1; }
+          # Five agents: llm-test-deepteam.yml (#106), sast-llm-review.yml (#181), llm-redteam-pyrit.yml (#107), dast-strix.yml (#188) and e2e-ai-playwright.yml (#182).
+          [ "${FILES}" = "5" ] || { echo "::error title=ai-inventory::this repository carries ${FILES} agent configuration file(s), want 5; add rows to docs/ai-agents.md"; exit 1; }
           [ "${ERRORS}" = "0" ] || exit 1
 
   # MCP scan (#103): check.py against the fixture repository (live stdio and
@@ -3363,8 +3363,8 @@ jobs:
           ERRORS: ${{ steps.self.outputs.error-count }}
         run: |
           [ "${ERRORS}" = "0" ] || exit 1
-          # No models; four agents, the rows in docs/ai-agents.md (#106, #181, #107, #188).
-          [ "$(jq -r '[.components[]."bom-ref"] | sort | join(",")' sbom/mlbom.cdx.json)" = "agent:deepteam,agent:llm-review,agent:pyrit,agent:strix" ] || { echo "::error title=model-scan::this repository's ML-BOM should hold only agent:deepteam, agent:llm-review, agent:pyrit and agent:strix"; exit 1; }
+          # No models; five agents, the rows in docs/ai-agents.md (#106, #181, #107, #188, #182).
+          [ "$(jq -r '[.components[]."bom-ref"] | sort | join(",")' sbom/mlbom.cdx.json)" = "agent:deepteam,agent:e2e-ai,agent:llm-review,agent:pyrit,agent:strix" ] || { echo "::error title=model-scan::this repository's ML-BOM should hold only agent:deepteam, agent:e2e-ai, agent:llm-review, agent:pyrit and agent:strix"; exit 1; }
           echo "models=${MODELS}"
 
       # A pull request can add ./modelscan-settings.toml; the composite must
@@ -5814,7 +5814,14 @@ jobs:
           # LGPL-3.0-or-later, used unmodified. caido-server-auth 0.1.3 has no
           # licence in its package metadata; its source,
           # caido-community/sdk-py, is MIT. Scoped to those versions.
-          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/confident-trace@0.1.16,pkg:pypi/pytest-repeat@0.9.4,pkg:pypi/pytest-rerunfailures@16.7,pkg:pypi/pyfiglet@1.0.4,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:pypi/tqdm,pkg:pypi/pygit2,pkg:pypi/fqdn,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6,pkg:npm/minimatch@10.2.5,pkg:pypi/mikeshardmind-base2048@1.0.4,pkg:pypi/datetime,pkg:pypi/zope-interface,pkg:pypi/orjson,pkg:pypi/pillow,pkg:pypi/torch,pkg:pypi/cvss@3.6,pkg:pypi/caido-server-auth@0.1.3
+          # .github/actions/e2e-ai/sweep and tests/e2e-ai/fixtures/project
+          # install Stagehand (#182) on the CI runner; nothing ships.
+          # json-schema 0.4.0 (via @ai-sdk/provider) is AFL-2.1 OR
+          # BSD-3-Clause, read as AND by the detector. json-schema-typed
+          # 8.0.2 (via @modelcontextprotocol/sdk, a Stagehand dependency)
+          # declares BSD-2-Clause; the detector reports BSD-2-Clause AND JSON.
+          # Neither is redistributed. Scoped to those versions.
+          allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/confident-trace@0.1.16,pkg:pypi/pytest-repeat@0.9.4,pkg:pypi/pytest-rerunfailures@16.7,pkg:pypi/pyfiglet@1.0.4,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:pypi/tqdm,pkg:pypi/pygit2,pkg:pypi/fqdn,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6,pkg:npm/minimatch@10.2.5,pkg:pypi/mikeshardmind-base2048@1.0.4,pkg:pypi/datetime,pkg:pypi/zope-interface,pkg:pypi/orjson,pkg:pypi/pillow,pkg:pypi/torch,pkg:pypi/cvss@3.6,pkg:pypi/caido-server-auth@0.1.3,pkg:npm/json-schema@0.4.0,pkg:npm/json-schema-typed@8.0.2
 
   # Unit and drift checks for the licence gate scripts (#69): the allowlist
   # resolution, the no-licence denial, and the doc and hook lists.
@@ -5851,7 +5858,7 @@ jobs:
       comment-summary-in-pr: never
       # Same exemptions as the dependency-review job above.
       allow-ghsas: GHSA-ppp9-7jff-5vj2, GHSA-69ch-w2m2-3vjp, GHSA-27vj-qcqg-25rc
-      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/confident-trace@0.1.16,pkg:pypi/pytest-repeat@0.9.4,pkg:pypi/pytest-rerunfailures@16.7,pkg:pypi/pyfiglet@1.0.4,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:pypi/tqdm,pkg:pypi/pygit2,pkg:pypi/fqdn,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6,pkg:npm/minimatch@10.2.5,pkg:pypi/mikeshardmind-base2048@1.0.4,pkg:pypi/datetime,pkg:pypi/zope-interface,pkg:pypi/orjson,pkg:pypi/pillow,pkg:pypi/torch,pkg:pypi/cvss@3.6,pkg:pypi/caido-server-auth@0.1.3
+      allow-dependencies-licenses: pkg:githubactions/opentofu/setup-opentofu,pkg:pypi/confident-trace@0.1.16,pkg:pypi/pytest-repeat@0.9.4,pkg:pypi/pytest-rerunfailures@16.7,pkg:pypi/pyfiglet@1.0.4,pkg:pypi/typing-extensions,pkg:pypi/hypothesis,pkg:golang/pgregory.net/rapid,pkg:pypi/semgrep,pkg:pypi/certifi,pkg:pypi/cffi,pkg:pypi/mcp,pkg:pypi/protobuf,pkg:pypi/aiohappyeyeballs,pkg:pypi/lark,pkg:pypi/regex,pkg:pypi/sigma-cli,pkg:pypi/pysigma,pkg:pypi/pysigma-backend-splunk,pkg:pypi/pysigma-backend-elasticsearch,pkg:pypi/pysigma-backend-opensearch,pkg:pypi/pysigma-backend-kusto,pkg:pypi/pysigma-backend-secops,pkg:pypi/pysigma-backend-loki,pkg:pypi/wcwidth,pkg:pypi/tqdm,pkg:pypi/pygit2,pkg:pypi/fqdn,pkg:npm/%40axe-core/cli,pkg:npm/%40axe-core/webdriverjs,pkg:npm/axe-core,pkg:golang/golang.org/x/text@v0.3.6,pkg:npm/minimatch@10.2.5,pkg:pypi/mikeshardmind-base2048@1.0.4,pkg:pypi/datetime,pkg:pypi/zope-interface,pkg:pypi/orjson,pkg:pypi/pillow,pkg:pypi/torch,pkg:pypi/cvss@3.6,pkg:pypi/caido-server-auth@0.1.3,pkg:npm/json-schema@0.4.0,pkg:npm/json-schema-typed@8.0.2
 
   # Verify Terramate and OpenTofu are installed correctly.
   # Terramate stack steps are no-ops in this repo (no stacks defined).

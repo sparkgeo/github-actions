@@ -1,0 +1,445 @@
+name: E2E (AI-assisted)
+
+# AI-assisted browser tests against staging (SecOps plan Steps 16 and 37,
+# issue #182). Deterministic Playwright (e2e-playwright.yml) stays the merge
+# gate; this workflow adds what it does badly, and never gates:
+#
+#   tests   the repo's Playwright projects that use Stagehand (act, extract,
+#           observe on a Playwright page) with Claude. A failing test gets
+#           one retry: passing on it is reported as an unstable AI step,
+#           failing twice as "replace with a deterministic step".
+#           tenant-isolation: true adds the project of that name, where user
+#           2 opens each object user 1 created; a cross-tenant read (HTTP
+#           2xx and the object shown) opens a security-finding, sla:critical
+#           issue (private repositories only).
+#   sweep   pre-release only (release and workflow_dispatch events, sweep:
+#           true): a Stagehand agent with browser tools only works through
+#           sweep-prompt, capped at sweep-max-steps. Its report is
+#           ai-informational until a person reproduces a finding.
+#
+# Per the security-agent rule (docs/ai-security-agent-rule.md): the guard
+# refuses production targets, public repositories and untrusted events
+# before any request; the jobs that hold the key have contents: read (rules
+# 2, 3); the tests and the agent run as a separate user whose egress reaches
+# only the target, the model endpoint, loopback and DNS (rule 8,
+# .github/actions/e2e-ai/sandbox.sh); the browser starts with an empty
+# profile and gets the test accounts' cookies, never their passwords (rule
+# 7); screenshots, traces and the model's inference logs are the artefact,
+# kept retention-days (default 7: they show staging data, Step 23). Do not
+# make this a required check (rule 5).
+#
+# The model is Claude (claude-haiku-5-5) with the LLM_API_KEY from the
+# `environment` (default e2e-ai) or the caller; model-base-url points it at
+# the Step 26 gateway once that exists. Midscene, named in the issue, has no
+# Claude support; Stagehand does.
+#
+# Deliberately does NOT use step-security/harden-runner: it runs in the
+# caller's context, which may be a private repository.
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: 'Project directory holding package.json, the lockfile and playwright.config'
+        default: '.'
+        type: string
+      target-url:
+        description: 'Staging URL under test (never production); exported as BASE_URL'
+        required: true
+        type: string
+      blocked-hosts:
+        description: 'Space-separated hosts that are refused, with their subdomains (your production hosts)'
+        default: ''
+        type: string
+      allowed-hosts:
+        description: 'Space-separated hosts the browser may also reach besides target-url and the model (the staging API, SSO or asset hosts); checked against blocked-hosts and production-pattern'
+        default: ''
+        type: string
+      staging-pattern:
+        description: 'Regular expression; the target host must match it, or the run is refused'
+        default: '(^|[.-])(staging|stage|stg|dev|test|qa|uat|preview|sandbox)([.-]|$)|^localhost$|^127\.'
+        type: string
+      production-pattern:
+        description: 'Regular expression; a target host that matches it is refused, even when staging-pattern matches'
+        default: '(^|[.-])(prod|production|live)([.-]|$)|^www\.'
+        type: string
+      ai-project:
+        description: 'Playwright project holding the Stagehand specs'
+        default: 'ai'
+        type: string
+      tenant-isolation:
+        description: "Also run the Playwright project named tenant-isolation (user 2 opens user 1's objects); needs E2E_TEST_USER_2"
+        default: false
+        type: boolean
+      sweep:
+        description: 'Run the exploratory sweep (release and workflow_dispatch events only)'
+        default: false
+        type: boolean
+      sweep-prompt:
+        description: "The sweep agent's task"
+        default: 'Try to break the main user journey. Report every error, dead end, and unexpected data.'
+        type: string
+      sweep-max-steps:
+        description: 'Most steps the sweep agent takes'
+        default: 40
+        type: number
+      model:
+        description: 'Anthropic model id'
+        default: 'claude-haiku-5-5'
+        type: string
+      model-base-url:
+        description: 'Anthropic API base URL ending in /v1 (the Step 26 gateway); empty for api.anthropic.com'
+        default: ''
+        type: string
+      run-minutes:
+        description: 'Minutes after which the tests or the sweep are stopped; at least 15 below timeout-minutes'
+        default: 30
+        type: number
+      timeout-minutes:
+        description: 'Timeout of the tests and sweep jobs'
+        default: 60
+        type: number
+      open-issues:
+        description: 'Open or update a tracking issue for cross-tenant reads (private repositories only)'
+        default: true
+        type: boolean
+      environment:
+        description: "GitHub environment for the jobs that hold the key; an LLM_API_KEY secret there wins over the caller's. GitHub creates a missing environment with no protection rules. Empty: no environment"
+        default: 'e2e-ai'
+        type: string
+      require-key:
+        description: 'Fail, instead of skipping, when LLM_API_KEY is not available'
+        default: false
+        type: boolean
+      allow-public-repo:
+        description: 'Run in a public repository, where the artefact (screenshots of staging) is readable by anyone'
+        default: false
+        type: boolean
+      runtime-version:
+        description: 'Node version; empty reads .nvmrc, then .node-version, then 22'
+        default: ''
+        type: string
+      install-command:
+        description: 'Override dependency install (runs after setup-node)'
+        default: ''
+        type: string
+      pnpm-version:
+        description: 'pnpm version when pnpm-lock.yaml is present and package.json has no packageManager field'
+        default: ''
+        type: string
+      artifact-name:
+        description: 'Artefact name (the sweep adds -sweep)'
+        default: 'e2e-ai'
+        type: string
+      retention-days:
+        description: 'Days the artefact is kept; it holds screenshots of staging'
+        default: 7
+        type: number
+      runs-on:
+        description: 'Runner label (x64 or arm64 with sudo); use ubuntu-latest in a repo without the Blacksmith app'
+        default: 'blacksmith-2vcpu-ubuntu-2404'
+        type: string
+      actions-ref:
+        description: >-
+          Ref or commit SHA of sparkgeo/github-actions to load the composites
+          from. Pin this to the SAME SHA you pinned e2e-ai-playwright.yml to.
+        required: true
+        type: string
+    secrets:
+      LLM_API_KEY:
+        description: "The agent's own Anthropic key (or the gateway's)"
+        required: false
+      E2E_TEST_USER:
+        description: 'Dedicated staging test account (user 1)'
+        required: false
+      E2E_TEST_PASSWORD:
+        description: 'Its password'
+        required: false
+      E2E_TEST_USER_2:
+        description: 'Second test account in another tenant (tenant-isolation)'
+        required: false
+      E2E_TEST_PASSWORD_2:
+        description: 'Its password'
+        required: false
+    outputs:
+      ran:
+        description: "'true' when the tests ran"
+        value: ${{ jobs.tests.outputs.ran }}
+      total:
+        description: 'AI-assisted tests run'
+        value: ${{ jobs.tests.outputs.total }}
+      flaky:
+        description: 'Tests that passed only on their retry'
+        value: ${{ jobs.tests.outputs.flaky }}
+      failed:
+        description: 'Tests that failed twice'
+        value: ${{ jobs.tests.outputs.failed }}
+      cross-tenant:
+        description: "User 1's objects user 2 read (HTTP 2xx and shown)"
+        value: ${{ jobs.tests.outputs.cross-tenant }}
+      sweep-completed:
+        description: "'true' when the sweep agent finished before sweep-max-steps"
+        value: ${{ jobs.sweep.outputs.completed }}
+
+# No workflow permissions block. The guard, tests and sweep jobs ask for
+# contents: read only. The report job declares none and inherits the caller
+# job's grant: issues: write when open-issues is on.
+jobs:
+  guard:
+    name: Production guard
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      run: ${{ steps.event.outputs.run }}
+      sweep: ${{ steps.event.outputs.sweep }}
+      private: ${{ steps.event.outputs.private }}
+    steps:
+      - name: Checkout dast-report composite
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref || 'actions-ref is empty' }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: .github/actions/dast-report
+          persist-credentials: false
+
+      - name: Refuse production targets
+        env:
+          TARGET: ${{ inputs.target-url }}
+          ALLOW: ${{ inputs.staging-pattern }}
+          PATTERN: ${{ inputs.production-pattern }}
+          BLOCKED: ${{ inputs.blocked-hosts }}
+          ALLOWED: ${{ inputs.allowed-hosts }}
+          MINUTES: ${{ inputs.run-minutes }}
+          TIMEOUT: ${{ inputs.timeout-minutes }}
+        run: |
+          set -euo pipefail
+          python3 -I .sparkgeo-github-actions/.github/actions/dast-report/guard.py --target "${TARGET}" --allow "${ALLOW}" --pattern "${PATTERN}"
+          host="$(python3 -I -c 'import sys, urllib.parse; print((urllib.parse.urlsplit(sys.argv[1]).hostname or "").lower())' "${TARGET}")"
+          read -ra blocked <<< "${BLOCKED,,}"
+          read -ra allowed <<< "${ALLOWED,,}"
+          for h in "${host}" "${allowed[@]}"; do
+            h="${h%.}"
+            for b in "${blocked[@]}"; do
+              b="${b%.}"
+              if [ "${h}" = "${b}" ] || [[ "${h}" == *".${b}" ]]; then
+                echo "::error title=e2e-ai::${h} is in blocked-hosts (${b}): refused before any request"; exit 1
+              fi
+            done
+            # The sandbox may reach an allowed host: production stays out of it as it does for the target.
+            if [ "${h}" != "${host}" ] && python3 -I -c 'import re, sys; sys.exit(0 if re.search(sys.argv[2], sys.argv[1]) else 1)' "${h}" "${PATTERN}"; then
+              echo "::error title=e2e-ai::allowed-hosts entry ${h} matches production-pattern: refused"; exit 1
+            fi
+          done
+          # Install and the browser download come first, the report after.
+          if [ "${MINUTES}" -lt 1 ] || [ $((MINUTES + 15)) -gt "${TIMEOUT}" ]; then
+            echo "::error title=e2e-ai::run-minutes (${MINUTES}) must be at least 1 and 15 below timeout-minutes (${TIMEOUT})"
+            exit 1
+          fi
+
+      # Security-agent rule 4: same-repository pull requests, pushes, schedules, releases and manual runs only.
+      - name: Check the event and the repository
+        id: event
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          ALLOW_PUBLIC: ${{ inputs.allow-public-repo }}
+          SWEEP: ${{ inputs.sweep }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT}" = pull_request_target ]; then
+            echo "::error title=e2e-ai::pull_request_target would give fork code the key; call this workflow from pull_request, push, schedule, release or workflow_dispatch"; exit 1
+          fi
+          private="$(gh api "repos/${REPO}" --jq .private)"
+          echo "private=${private}" >> "${GITHUB_OUTPUT}"
+          if [ "${private}" != "true" ] && [ "${ALLOW_PUBLIC}" != "true" ]; then
+            echo "::error title=e2e-ai::${REPO} is public: the artefact (screenshots and traces of staging) is readable by anyone. Run from a private repository, or set allow-public-repo: true to accept that."
+            exit 1
+          fi
+          run=true
+          case "${EVENT}" in
+            push|schedule|workflow_dispatch|release) ;;
+            pull_request)
+              if [ "${HEAD_REPO}" != "${REPO}" ]; then
+                echo "e2e-ai: skipped, the pull request comes from a fork (${HEAD_REPO})" >> "${GITHUB_STEP_SUMMARY}"; run=false
+              fi ;;
+            *) echo "e2e-ai: skipped, event ${EVENT} is not one this workflow trusts" >> "${GITHUB_STEP_SUMMARY}"; run=false ;;
+          esac
+          sweep=false
+          if [ "${run}" = true ] && [ "${SWEEP}" = true ]; then
+            case "${EVENT}" in
+              release|workflow_dispatch) sweep=true ;;
+              *) echo "e2e-ai: sweep skipped, it runs on release and workflow_dispatch events only" >> "${GITHUB_STEP_SUMMARY}" ;;
+            esac
+          fi
+          { echo "run=${run}"; echo "sweep=${sweep}"; } >> "${GITHUB_OUTPUT}"
+
+  tests:
+    name: AI-assisted tests
+    needs: guard
+    if: needs.guard.outputs.run == 'true'
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+    # The tests write to staging as the test users: one run per target at a time.
+    concurrency:
+      group: e2e-ai-${{ github.repository }}-${{ inputs.target-url }}
+      cancel-in-progress: false
+    outputs:
+      ran: ${{ steps.key.outputs.run }}
+      total: ${{ steps.ai.outputs.total }}
+      flaky: ${{ steps.ai.outputs.flaky }}
+      failed: ${{ steps.ai.outputs.failed }}
+      cross-tenant: ${{ steps.ai.outputs.cross-tenant }}
+      findings: ${{ steps.ai.outputs.cross-tenant != '' && (steps.ai.outputs.cross-tenant != '0' || steps.ai.outputs.cross-tenant-informational != '0') }}
+    steps:
+      - name: Check the API key
+        id: key
+        env:
+          HAS_KEY: ${{ secrets.LLM_API_KEY != '' }}
+          REQUIRE_KEY: ${{ inputs.require-key }}
+        run: |
+          if [ "${HAS_KEY}" = true ]; then echo "run=true" >> "${GITHUB_OUTPUT}"; exit 0; fi
+          if [ "${REQUIRE_KEY}" = true ]; then echo "::error title=e2e-ai::LLM_API_KEY is not available to this run"; exit 1; fi
+          echo "::warning title=e2e-ai::LLM_API_KEY is not available (Dependabot PR, or the caller did not pass it): AI tests skipped"
+          echo "run=false" >> "${GITHUB_OUTPUT}"
+
+      - name: Checkout repository under test
+        if: steps.key.outputs.run == 'true'
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Checkout playwright and e2e-ai composites
+        if: steps.key.outputs.run == 'true'
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref || 'actions-ref is empty' }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: |
+            .github/actions/playwright
+            .github/actions/e2e-ai
+          persist-credentials: false
+
+      - id: pw
+        if: steps.key.outputs.run == 'true'
+        uses: ./.sparkgeo-github-actions/.github/actions/playwright
+        with:
+          working-directory: ${{ inputs.working-directory }}
+          node-version: ${{ inputs.runtime-version }}
+          install-command: ${{ inputs.install-command }}
+          pnpm-version: ${{ inputs.pnpm-version }}
+          install-only: 'true'
+
+      # Rule 5: advisory. A failing AI test or a finding never fails the job.
+      - id: ai
+        if: steps.key.outputs.run == 'true'
+        continue-on-error: true
+        uses: ./.sparkgeo-github-actions/.github/actions/e2e-ai
+        with:
+          mode: tests
+          working-directory: ${{ inputs.working-directory }}
+          playwright-bin: ${{ steps.pw.outputs.playwright-bin }}
+          projects: ${{ inputs.tenant-isolation && format('{0} tenant-isolation', inputs.ai-project) || inputs.ai-project }}
+          target-url: ${{ inputs.target-url }}
+          model: ${{ inputs.model }}
+          model-base-url: ${{ inputs.model-base-url }}
+          allowed-hosts: ${{ inputs.allowed-hosts }}
+          llm-api-key: ${{ secrets.LLM_API_KEY }}
+          test-user: ${{ secrets.E2E_TEST_USER }}
+          test-password: ${{ secrets.E2E_TEST_PASSWORD }}
+          test-user-2: ${{ secrets.E2E_TEST_USER_2 }}
+          test-password-2: ${{ secrets.E2E_TEST_PASSWORD_2 }}
+          run-minutes: ${{ inputs.run-minutes }}
+          artifact-name: ${{ inputs.artifact-name }}
+          retention-days: ${{ inputs.retention-days }}
+
+  sweep:
+    name: Exploratory sweep
+    needs: guard
+    if: needs.guard.outputs.sweep == 'true'
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+    concurrency:
+      group: e2e-ai-sweep-${{ github.repository }}-${{ inputs.target-url }}
+      cancel-in-progress: false
+    outputs:
+      completed: ${{ steps.sweep.outputs.completed }}
+    steps:
+      - name: Check the API key
+        id: key
+        env:
+          HAS_KEY: ${{ secrets.LLM_API_KEY != '' }}
+          REQUIRE_KEY: ${{ inputs.require-key }}
+        run: |
+          if [ "${HAS_KEY}" = true ]; then echo "run=true" >> "${GITHUB_OUTPUT}"; exit 0; fi
+          if [ "${REQUIRE_KEY}" = true ]; then echo "::error title=e2e-ai::LLM_API_KEY is not available to this run"; exit 1; fi
+          echo "::warning title=e2e-ai::LLM_API_KEY is not available: sweep skipped"
+          echo "run=false" >> "${GITHUB_OUTPUT}"
+
+      - name: Checkout e2e-ai composite
+        if: steps.key.outputs.run == 'true'
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref || 'actions-ref is empty' }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: .github/actions/e2e-ai
+          persist-credentials: false
+
+      - id: sweep
+        if: steps.key.outputs.run == 'true'
+        continue-on-error: true
+        uses: ./.sparkgeo-github-actions/.github/actions/e2e-ai
+        with:
+          mode: sweep
+          target-url: ${{ inputs.target-url }}
+          model: ${{ inputs.model }}
+          model-base-url: ${{ inputs.model-base-url }}
+          allowed-hosts: ${{ inputs.allowed-hosts }}
+          llm-api-key: ${{ secrets.LLM_API_KEY }}
+          run-minutes: ${{ inputs.run-minutes }}
+          max-steps: ${{ inputs.sweep-max-steps }}
+          sweep-prompt: ${{ inputs.sweep-prompt }}
+          artifact-name: ${{ inputs.artifact-name }}-sweep
+          retention-days: ${{ inputs.retention-days }}
+
+  report:
+    name: Track cross-tenant reads
+    needs: [guard, tests]
+    if: needs.tests.outputs.findings == 'true' && needs.guard.outputs.private == 'true' && inputs.open-issues
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 10
+    steps:
+      - name: Checkout e2e-ai composite
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          repository: sparkgeo/github-actions
+          ref: ${{ inputs.actions-ref || 'actions-ref is empty' }}
+          path: .sparkgeo-github-actions
+          sparse-checkout: .github/actions/e2e-ai
+          persist-credentials: false
+
+      - name: Download the results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: results
+
+      - name: Open or update the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TARGET: ${{ inputs.target-url }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: bash .sparkgeo-github-actions/.github/actions/e2e-ai/issue.sh results/tenant-findings.json

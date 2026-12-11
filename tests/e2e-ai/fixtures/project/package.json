@@ -1,0 +1,20 @@
+{
+  "name": "e2e-ai-fixture",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Fixture project for the e2e-ai-playwright reusable workflow: Stagehand specs against a two-tenant notes app",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@ai-sdk/anthropic": "2.0.117",
+    "@browserbasehq/stagehand": "3.7.4",
+    "@playwright/test": "1.64.0",
+    "zod": "4.6.7"
+  },
+  "overrides": {
+    "undici": "6.29.1"
+  }
+}

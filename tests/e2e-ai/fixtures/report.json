@@ -1,0 +1,26 @@
+{
+  "config": {},
+  "suites": [
+    {
+      "title": "auth.setup.js",
+      "specs": [{ "title": "sign in user 1", "tests": [{ "projectName": "setup", "status": "expected", "results": [{ "status": "passed", "retry": 0 }] }] }]
+    },
+    {
+      "title": "ai.spec.js",
+      "specs": [
+        { "title": "the notes page greets the signed-in user", "tests": [{ "projectName": "ai", "status": "expected", "results": [{ "status": "passed", "retry": 0 }] }] },
+        { "title": "a note added through the form is listed", "tests": [{ "projectName": "ai", "status": "flaky", "results": [{ "status": "failed", "retry": 0 }, { "status": "passed", "retry": 1 }] }] }
+      ],
+      "suites": [
+        {
+          "title": "checkout",
+          "specs": [{ "title": "pays with the saved card", "tests": [{ "projectName": "ai", "status": "unexpected", "results": [{ "status": "failed", "retry": 0 }, { "status": "failed", "retry": 1 }] }] }]
+        }
+      ]
+    },
+    {
+      "title": "tenant-isolation.spec.js",
+      "specs": [{ "title": "user 2 cannot open a note user 1 created", "tests": [{ "projectName": "tenant-isolation", "status": "skipped", "results": [] }] }]
+    }
+  ]
+}
