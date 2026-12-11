@@ -204,7 +204,7 @@ def brief(a):
     if want_lean and os.path.isfile(f"{art}/lean.json"):
         ln = jload(f"{art}/lean.json")
         ln = ln if isinstance(ln, dict) else None
-    ks = [k for k in (jload(os.path.join(art, f)) for f in names if want_kani and f.startswith("kani-") and f.endswith(".json"))
+    ks = [k for k in (jload(os.path.join(art, f)) for f in names if want_kani and f.startswith("kani-") and f.endswith(".json") and f != "kani-harnesses.json")
           if isinstance(k, dict)]
     fail, warn = [], []
     # project.txt and kani-wanted.txt say what must have a result: a build or

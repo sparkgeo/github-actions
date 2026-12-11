@@ -159,6 +159,10 @@ GITHUB_OUTPUT="${P}/out.txt" python3 -I "${PY}" brief --art "${P}" --part lean >
 Q="${TMP}/partk"; mkdir -p "${Q}"
 GITHUB_OUTPUT="${Q}/out.txt" python3 -I "${PY}" brief --art "${Q}" --part kani > /dev/null
 [ ! -s "${Q}/verify-brief.md" ] || fail "part kani with nothing in scope should write an empty section"
+# the kani composite's kani-harnesses.json sits next to the results; it is not a result
+H="${TMP}/partkh"; mkdir -p "${H}"; cp "${D}/kani-crate.json" "${H}/"; printf '{"tests/x": ["proof_a"]}\n' > "${H}/kani-harnesses.json"
+GITHUB_OUTPUT="${H}/out.txt" python3 -I "${PY}" brief --art "${H}" --part kani > /dev/null 2>&1 || true
+jq -e '(.fail | type) == "array"' "${H}/gate.json" > /dev/null 2>&1 || fail "kani-harnesses.json broke brief --part kani"
 # report-only mode (no --gate) exits 0 even when its gate.json has a failure
 set +e; GITHUB_OUTPUT="${P}/out.txt" python3 -I "${PY}" brief --art "${P}" --part lean > /dev/null 2>&1; prc=$?; set -e
 [ "${prc}" -eq 0 ] || fail "brief without --gate must exit 0, got ${prc}"

@@ -219,4 +219,4 @@ jobs:
           jq -r '.fail[] | "  FAIL: " + .' "${GATE}"
           jq -e '.fail | length == 0' "${GATE}" > /dev/null
           # gate.json comes from the job that ran the PR's code: its own result and output must agree.
-          [ "${RESULT}" = "success" ] && [ "${BLOCKING}" = "0" ] || { echo "::error title=verify-ts::verify job did not succeed with zero blocking (result ${RESULT}, blocking '${BLOCKING}')"; exit 1; }
+          { [ "${RESULT}" = "success" ] && [ "${BLOCKING}" = "0" ]; } || { echo "::error title=verify-ts::verify job did not succeed with zero blocking (result ${RESULT}, blocking '${BLOCKING}')"; exit 1; }
