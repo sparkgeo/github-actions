@@ -17,8 +17,8 @@ artefact between the two jobs never hold a sensitive value:
   that often carry secrets without a sensitive mark and that Infracost does
   not price by (UNPRICED_SECRET_KEYS: user_data, Lambda environment, ECS
   container definitions and the like) become null at any depth;
-- variables: the value of a variable the configuration declares sensitive
-  becomes null; other variable values stay;
+- variables: every value becomes null (Infracost prices from the planned
+  values, and tfvars often hold secrets nobody marked sensitive);
 - configuration: every constant_value (literals written in the code, such as
   a provider access_key or a password argument) and every sensitive variable
   default becomes null, except a provider's region, which Infracost prices
@@ -186,10 +186,8 @@ def redact(plan):
     n += module(ps.get("root_module")) + outputs(ps.get("outputs"))
 
     conf = plan.get("configuration") or {}
-    sensitive_vars = {name for name, v in ((conf.get("root_module") or {}).get("variables") or {}).items()
-                      if isinstance(v, dict) and v.get("sensitive")}
-    for name, var in (plan.get("variables") or {}).items():
-        if name in sensitive_vars and isinstance(var, dict) and var.get("value") is not None:
+    for var in (plan.get("variables") or {}).values():
+        if isinstance(var, dict) and var.get("value") is not None:
             var["value"] = REDACTED
             n += 1
     for p in (conf.get("provider_config") or {}).values():

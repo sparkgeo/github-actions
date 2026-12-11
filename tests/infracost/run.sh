@@ -289,13 +289,14 @@ X="${TMP}/redact"; mkdir -p "${X}/stacks/db" "${X}/empty"
 cp "${FIX}/redact/plan.json" "${X}/stacks/db/plan.json"
 python3 -I "${REDACT}" "${X}" > "${X}/log"
 ! grep -o 'SECRET-[a-z-]*' "${X}/stacks/db/plan.json" || fail "a sensitive value survived redaction"
-grep -qF "stacks/db/plan.json: 23 value(s) redacted" "${X}/log" || fail "redact count: $(cat "${X}/log")"
+grep -qF "stacks/db/plan.json: 24 value(s) redacted" "${X}/log" || fail "redact count: $(cat "${X}/log")"
 r() { jq -c "$1" "${X}/stacks/db/plan.json"; }
 [ "$(r '[.resource_changes[0].change.after.instance_class, .planned_values.root_module.resources[0].values.instance_class, .planned_values.root_module.child_modules[0].resources[0].values.instance_type]')" = '["db.t3.small","db.t3.micro","t3.small"]' ] \
   || fail "pricing attributes changed"
-[ "$(r '[.configuration.provider_config.aws.expressions.region.constant_value, .variables.env.value, .planned_values.outputs.name.value, .planned_values.root_module.resources[0].values.tags.owner, .resource_changes[0].change.after.list[0]]')" = '["us-east-1","prod","db","team","ok"]' ] \
+[ "$(r '[.configuration.provider_config.aws.expressions.region.constant_value, .planned_values.outputs.name.value, .planned_values.root_module.resources[0].values.tags.owner, .resource_changes[0].change.after.list[0]]')" = '["us-east-1","db","team","ok"]' ] \
   || fail "non-sensitive values changed: $(r '[.configuration.provider_config.aws.expressions.region, .variables.env, .planned_values.outputs.name]')"
 [ "$(r '.configuration.root_module.resources[0].expressions.instance_class.references')" = '["var.env"]' ] || fail "references dropped"
+[ "$(r '.variables.env.value')" = null ] || fail "a variable value survived"
 [ "$(r '[has("resource_drift"), (.resource_changes[0].change | has("generated_config"))]')" = '[false,false]' ] || fail "resource_drift or generated_config kept"
 python3 -I "${REDACT}" "${X}" > "${X}/log2"
 grep -qF "stacks/db/plan.json: 0 value(s) redacted" "${X}/log2" || fail "a second pass is a no-op"
