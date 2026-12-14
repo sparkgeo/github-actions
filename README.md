@@ -4,7 +4,7 @@
 
 Reusable GitHub Actions composite actions and CI workflow for the Sparkgeo organisation.
 
-All action references in this repo are pinned to full commit SHAs. See [CONTRIBUTING.md](CONTRIBUTING.md) for authoring standards and how to add new actions.
+All action references in this repo are pinned to full commit SHAs, and the `ci.yml` jobs listed in [docs/egress-allowlist.md](docs/egress-allowlist.md) run with runner egress blocked except for a per-job allowlist. See [CONTRIBUTING.md](CONTRIBUTING.md) for authoring standards and how to add new actions.
 
 Every reusable workflow takes a required `actions-ref` input: the commit its composite actions load from. Pin it to the same SHA as the workflow. Anything but a 40-character commit SHA (an empty value, a branch, a tag) fails the run before any code loads: a branch or tag can move under the caller's pin (#282, #311).
 
@@ -2316,7 +2316,7 @@ python3 -I .github/actions/threat-feeds/normalize.py --feed kev \
 
 **KEV and advisory trigger.** The [`kev-trigger`](.github/actions/kev-trigger/action.yml) composite matches new KEV entries and CISA advisories against a product list and writes, per match, the validation-trigger issue to open (#187). With `sboms-dir` it also matches new KEV entries against the components of each repo's latest-release SBOMs (#324). It runs from a private repo only, because the product list and the matches map exploited CVEs to running products: copy [`docs/examples/kev-trigger.yml`](docs/examples/kev-trigger.yml). See [`docs/threat-feeds.md`](docs/threat-feeds.md) "Signals".
 
-The mirror job's upstream hosts are listed in a comment at its harden-runner step in [`threat-feeds-mirror.yml`](.github/workflows/threat-feeds-mirror.yml); no other job may reach them. The per-job allowlist document arrives with #83 (#139). Feed terms of use and attribution, the expiry policy rationale, the per-feed quality log and the MISP graduation criteria are in [`docs/threat-feeds.md`](docs/threat-feeds.md).
+The mirror job's upstream hosts are listed in a comment at its harden-runner step in [`threat-feeds-mirror.yml`](.github/workflows/threat-feeds-mirror.yml); no other job may reach them. The per-job allowlists for the `ci.yml` jobs in block mode are in [`docs/egress-allowlist.md`](docs/egress-allowlist.md). Feed terms of use and attribution, the expiry policy rationale, the per-feed quality log and the MISP graduation criteria are in [`docs/threat-feeds.md`](docs/threat-feeds.md).
 
 ### IOC Check (threat feeds)
 

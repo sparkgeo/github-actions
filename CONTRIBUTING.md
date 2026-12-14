@@ -59,9 +59,14 @@ Every PR that adds or modifies a workflow or composite action must satisfy all o
 [ ] External threat intelligence (IOC lists, exploit scores, exploited-CVE catalogues)
     is read from the daily mirror through the threat-feeds composite, never fetched
     live from the feed host. Only the mirror job may reach those hosts
-    (docs/threat-feeds.md). This is a review rule today: harden-runner audits but
-    does not block egress until #83 (#139). Per-package lookups (deps.dev, OSV)
-    are queries, not feeds, and their hosts belong to the job that queries them.
+    (docs/threat-feeds.md). This is a review rule today: harden-runner blocks
+    egress only in the ci.yml jobs listed in docs/egress-allowlist.md (#83).
+    Per-package lookups (deps.dev, OSV) are queries, not feeds, and their hosts
+    belong to the job that queries them.
+
+[ ] A ci.yml job in egress-policy: block that needs a new outbound host adds it
+    to that job's allowed-endpoints AND to docs/egress-allowlist.md in the same
+    PR. Prefer disabling a tool's telemetry over allowlisting its telemetry host.
 ```
 
 ## Local setup

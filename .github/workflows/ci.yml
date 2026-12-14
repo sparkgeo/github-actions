@@ -25,14 +25,30 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Harden the runner (Audit all outbound calls)
+      - name: Harden the runner (block all egress except the allowlist)
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
-          egress-policy: audit
+          egress-policy: block
+          # docs/egress-allowlist.md: update there and here in the same PR (#83).
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            ghcr.io:443
+            pkg-containers.githubusercontent.com:443
 
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
+
+      # Block mode is silent when the harden-runner agent is not installed
+      # (StepSecurity TLS status off on Blacksmith), so prove it is in force.
+      - name: Egress outside the allowlist is blocked
+        run: |
+          if curl -sS --max-time 10 -o /dev/null https://example.com; then
+            echo "::error title=harden-runner::example.com was reachable, so egress block is not in force (docs/egress-allowlist.md)"
+            exit 1
+          fi
+          echo "example.com blocked as expected"
 
       - uses: ./.github/actions/github-actionlint
 
@@ -164,10 +180,14 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Harden the runner (Audit all outbound calls)
+      - name: Harden the runner (block all egress except the allowlist)
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
-          egress-policy: audit
+          egress-policy: block
+          # docs/egress-allowlist.md: update there and here in the same PR (#83).
+          allowed-endpoints: >
+            github.com:443
+            release-assets.githubusercontent.com:443
 
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
@@ -384,10 +404,14 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Harden the runner (Audit all outbound calls)
+      - name: Harden the runner (block all egress except the allowlist)
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
-          egress-policy: audit
+          egress-policy: block
+          # docs/egress-allowlist.md: update there and here in the same PR (#83).
+          allowed-endpoints: >
+            github.com:443
+            release-assets.githubusercontent.com:443
 
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
@@ -5163,10 +5187,18 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Harden the runner (Audit all outbound calls)
+      - name: Harden the runner (block all egress except the allowlist)
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
-          egress-policy: audit
+          egress-policy: block
+          # docs/egress-allowlist.md: update there and here in the same PR (#83).
+          allowed-endpoints: >
+            github.com:443
+            pypi.org:443
+            files.pythonhosted.org:443
+            proxy.golang.org:443
+            sum.golang.org:443
+            storage.googleapis.com:443
 
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
@@ -5189,10 +5221,14 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Harden the runner (Audit all outbound calls)
+      - name: Harden the runner (block all egress except the allowlist)
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
-          egress-policy: audit
+          egress-policy: block
+          # docs/egress-allowlist.md: update there and here in the same PR (#83).
+          allowed-endpoints: >
+            github.com:443
+            release-assets.githubusercontent.com:443
 
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
@@ -5320,10 +5356,15 @@ jobs:
       contents: read
       security-events: write  # SARIF upload to the Security tab
     steps:
-      - name: Harden the runner (Audit all outbound calls)
+      - name: Harden the runner (block all egress except the allowlist)
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
-          egress-policy: audit
+          egress-policy: block
+          # docs/egress-allowlist.md: update there and here in the same PR (#83).
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            release-assets.githubusercontent.com:443
 
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
@@ -5951,10 +5992,16 @@ jobs:
       contents: read
       security-events: write
     steps:
-      - name: Harden the runner (Audit all outbound calls)
+      - name: Harden the runner (block all egress except the allowlist)
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
-          egress-policy: audit
+          egress-policy: block
+          # docs/egress-allowlist.md: update there and here in the same PR (#83).
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            ghcr.io:443
+            pkg-containers.githubusercontent.com:443
 
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
@@ -5974,10 +6021,20 @@ jobs:
       actions: read
       security-events: write
     steps:
-      - name: Harden the runner (Audit all outbound calls)
+      - name: Harden the runner (block all egress except the allowlist)
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
-          egress-policy: audit
+          egress-policy: block
+          # docs/egress-allowlist.md: update there and here in the same PR (#83).
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            api.deps.dev:443
+            api.osv.dev:443
+            www.bestpractices.dev:443
+            oss-fuzz-build-logs.storage.googleapis.com:443
+            ghcr.io:443
+            pkg-containers.githubusercontent.com:443
 
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
@@ -5998,10 +6055,14 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - name: Harden the runner (Audit all outbound calls)
+      - name: Harden the runner (block all egress except the allowlist)
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
-          egress-policy: audit
+          egress-policy: block
+          # docs/egress-allowlist.md: update there and here in the same PR (#83).
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
 
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
@@ -6129,10 +6190,15 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Harden the runner (Audit all outbound calls)
+      - name: Harden the runner (block all egress except the allowlist)
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
-          egress-policy: audit
+          egress-policy: block
+          # docs/egress-allowlist.md: update there and here in the same PR (#83).
+          allowed-endpoints: >
+            github.com:443
+            get.opentofu.org:443
+            release-assets.githubusercontent.com:443
 
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
@@ -6140,6 +6206,12 @@ jobs:
           fetch-depth: 0  # terramate --changed requires full git history
 
       - uses: ./.github/actions/terramate-opentofu-setup
+        env:
+          # Telemetry hosts (analytics.terramate.io, checkpoint-api.mineiros.io)
+          # are not on the allowlist; tell both CLIs not to call them.
+          CHECKPOINT_DISABLE: "1"
+          TM_DISABLE_CHECKPOINT: "1"
+          TM_DISABLE_TELEMETRY: "1"
 
   # Verify the storage optimizer composite action runs without error.
   # Runs on push to main (demonstration) and workflow_dispatch (on-demand).
@@ -6150,10 +6222,13 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Harden the runner (Audit all outbound calls)
+      - name: Harden the runner (block all egress except the allowlist)
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
-          egress-policy: audit
+          egress-policy: block
+          # docs/egress-allowlist.md: update there and here in the same PR (#83).
+          allowed-endpoints: >
+            github.com:443
 
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
