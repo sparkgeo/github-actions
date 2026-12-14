@@ -202,7 +202,7 @@ Repositories that call `dr-check-tofu.yml` pick a tier in [`docs/dr-checklist.md
 | Workflow authoring standards | #25 | This checklist; `actionlint`/`zizmor` gate |
 | Supply chain hardening | #26 | SHA pinning policy; org allowlist; dependency locking |
 | OIDC & secret federation | #27 | No static credentials; OIDC for cloud auth; environment-scoped secrets |
-| Runner egress control | #28 | `harden-runner` audit → block; self-hosted runner isolation policy |
+| Runner egress control | #28, #83 | `harden-runner` audit → block, per-job allowlists and the self-hosted runner policy in [docs/egress-allowlist.md](docs/egress-allowlist.md) |
 | Governance & observability | #29 | Org rulesets; audit log → SIEM; OpenSSF Scorecard |
 
 ## Findings and SLAs

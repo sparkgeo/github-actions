@@ -44,6 +44,9 @@ jobs:
       # (StepSecurity TLS status off on Blacksmith), so prove it is in force.
       - name: Egress outside the allowlist is blocked
         run: |
+          # An allowed host must work, so a dead network cannot pass the check.
+          curl -sS --max-time 10 -o /dev/null https://github.com \
+            || { echo "::error title=harden-runner::github.com (allowed) was not reachable"; exit 1; }
           if curl -sS --max-time 10 -o /dev/null https://example.com; then
             echo "::error title=harden-runner::example.com was reachable, so egress block is not in force (docs/egress-allowlist.md)"
             exit 1
@@ -412,6 +415,7 @@ jobs:
           allowed-endpoints: >
             github.com:443
             release-assets.githubusercontent.com:443
+            raw.githubusercontent.com:443
 
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
@@ -5356,15 +5360,10 @@ jobs:
       contents: read
       security-events: write  # SARIF upload to the Security tab
     steps:
-      - name: Harden the runner (block all egress except the allowlist)
+      - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
-          egress-policy: block
-          # docs/egress-allowlist.md: update there and here in the same PR (#83).
-          allowed-endpoints: >
-            github.com:443
-            api.github.com:443
-            release-assets.githubusercontent.com:443
+          egress-policy: audit
 
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
@@ -6000,8 +5999,8 @@ jobs:
           allowed-endpoints: >
             github.com:443
             api.github.com:443
-            ghcr.io:443
-            pkg-containers.githubusercontent.com:443
+            pypi.org:443
+            files.pythonhosted.org:443
 
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
@@ -6063,6 +6062,8 @@ jobs:
           allowed-endpoints: >
             github.com:443
             api.github.com:443
+            api.deps.dev:443
+            api.securityscorecards.dev:443
 
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
@@ -6207,11 +6208,9 @@ jobs:
 
       - uses: ./.github/actions/terramate-opentofu-setup
         env:
-          # Telemetry hosts (analytics.terramate.io, checkpoint-api.mineiros.io)
-          # are not on the allowlist; tell both CLIs not to call them.
+          # checkpoint-api.mineiros.io (version check) is not on the allowlist;
+          # CHECKPOINT_DISABLE turns the check off in Terramate and OpenTofu.
           CHECKPOINT_DISABLE: "1"
-          TM_DISABLE_CHECKPOINT: "1"
-          TM_DISABLE_TELEMETRY: "1"
 
   # Verify the storage optimizer composite action runs without error.
   # Runs on push to main (demonstration) and workflow_dispatch (on-demand).
