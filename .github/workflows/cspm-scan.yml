@@ -234,14 +234,14 @@ jobs:
 
       - name: Upload compliance SARIF
         if: ${{ !cancelled() && steps.sarif.outcome == 'success' && inputs.sarif-upload && steps.visibility.outputs.private == 'true' }}
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3  # v4.39.6
         with:
           sarif_file: ${{ runner.temp }}/cspm/${{ inputs.report-name }}-compliance.sarif
           category: ${{ inputs.report-name }}-compliance
 
       - name: Upload AI services SARIF
         if: ${{ !cancelled() && steps.sarif.outcome == 'success' && inputs.sarif-upload && steps.visibility.outputs.private == 'true' && steps.sarif.outputs.ai-ocsf != '' }}
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3  # v4.39.6
         with:
           sarif_file: ${{ runner.temp }}/cspm/${{ inputs.report-name }}-ai-services.sarif
           category: ${{ inputs.report-name }}-ai-services
