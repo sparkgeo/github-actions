@@ -1,4 +1,6 @@
-# Spike for #306: does Bullfrog or field-cage filter egress on Blacksmith?
+# Spike for #306: does field-cage filter egress on Blacksmith?
+# Bullfrog v0.11.1 was dropped after run 50421788276: on x64 its apt install
+# fails (no package lists), on arm64 its agent panics in GetDNSServer.
 # Throwaway: run on the spike PR, results go to #306, this file is not merged.
 name: Egress Spike
 
@@ -31,72 +33,14 @@ env:
     auth.docker.io
     production.cloudflare.docker.com
     *.blacksmith.sh
+    *.r2.cloudflarestorage.com
+  # Blacksmith host services (git mirror, Docker registry mirror, cache, logs)
+  # and an address the runner calls on port 80; seen in field-cage audit logs.
+  ALLOWED_IPS: |
+    192.168.127.0/24
+    10.123.45.67
 
 jobs:
-  bullfrog:
-    name: Bullfrog ${{ matrix.mode }} (${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [audit, block]
-        arch: [x64, arm64]
-        include:
-          - arch: x64
-            runner: blacksmith-2vcpu-ubuntu-2404
-          - arch: arm64
-            runner: blacksmith-2vcpu-ubuntu-2404-arm
-    env:
-      TOOL: bullfrog
-      RUNNER_LABEL: ${{ matrix.runner }}
-    steps:
-      - name: Bullfrog egress filter
-        uses: bullfrogsec/bullfrog@7dee337d4575320b6d8cbe9a56d48d2fb765963a  # v0.11.1
-        with:
-          egress-policy: ${{ matrix.mode }}
-          allowed-domains: ${{ env.ALLOWED_DOMAINS }}
-
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
-        with:
-          persist-credentials: false
-
-      - name: Cache save (Blacksmith cache)
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: tests/egress-spike
-          key: egress-spike-${{ github.run_id }}-${{ github.run_attempt }}-bullfrog-${{ matrix.mode }}-${{ matrix.arch }}
-
-      - name: Cache restore (Blacksmith cache)
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: tests/egress-spike
-          key: egress-spike-${{ github.run_id }}-${{ github.run_attempt }}-bullfrog-${{ matrix.mode }}-${{ matrix.arch }}
-          fail-on-cache-miss: true
-
-      - name: Probes
-        run: bash tests/egress-spike/probe.sh "${MODE}"
-        env:
-          MODE: ${{ matrix.mode }}
-
-      - name: Can root switch the filter off?
-        if: always()
-        run: |
-          # Recorded, not asserted. Bullfrog documents that root can bypass it.
-          sudo nft flush ruleset || true
-          sudo iptables -F OUTPUT || true
-          if curl -sS --max-time 20 -o /dev/null https://example.com; then r="reachable"; else r="still blocked"; fi
-          echo "after flushing nftables/iptables as root, example.com is ${r}"
-          echo "| root flushes nftables/iptables, then example.com | ${r} |" >> "${GITHUB_STEP_SUMMARY}"
-
-      - name: Upload Bullfrog logs
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        with:
-          name: bullfrog-${{ matrix.mode }}-${{ matrix.arch }}
-          path: ${{ runner.temp }}/agent-logs
-          if-no-files-found: warn
-
   field-cage:
     name: field-cage ${{ matrix.mode }} (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
@@ -134,7 +78,9 @@ jobs:
           policy="${RUNNER_TEMP}/field-cage-policy.yml"
           {
             echo "allowlist:"
-            while IFS= read -r d; do [ -n "${d}" ] && printf "  - '%s'\n" "${d}"; done <<< "${ALLOWED_DOMAINS}"
+            while IFS= read -r d; do [ -n "${d}" ] && printf "  - '%s'\n" "${d}"; done <<< "${ALLOWED_DOMAINS}${ALLOWED_IPS}"
+            # The VM's own address (steps resolve the hostname and call themselves).
+            ip -4 -o addr show scope global | awk '{split($4, a, "/"); printf "  - \x27%s\x27\n", a[1]}'
           } > "${policy}"
           log="${RUNNER_TEMP}/field-cage.log"
           # The log stays owned by the runner user, so later steps can read it.
@@ -143,6 +89,7 @@ jobs:
           sleep 3
           pgrep -x field-cage > /dev/null || { cat "${log}"; echo "::error::field-cage exited at start"; exit 1; }
           echo "FC_LOG=${log}" >> "${GITHUB_ENV}"
+          cat "${policy}"
 
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
