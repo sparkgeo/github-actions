@@ -81,6 +81,7 @@ test('parseLog reads verdict lines', () => {
 test('summarize groups denials, skips port 0 and escapes table cells', () => {
   const { text, destinations } = lib.summarize(lib.parseLog(LOG), 'audit');
   assert.equal(destinations, 4);
+  assert.equal(lib.summarize(lib.parseLog(LOG), 'audit').nonNtp, 3);
   assert.match(text, /would refuse/);
   assert.match(text, /\| `suspicious\.example\.com` \| 443 \| 2 \| `curl` `python3` \|/);
   assert.match(text, /\| `93\.184\.216\.34` \| 80 \| 1 \|/);

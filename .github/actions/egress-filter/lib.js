@@ -133,7 +133,7 @@ function summarize(records, mode, limit = 100) {
   const lines = [`### Egress filter (${mode})`, ''];
   if (!rows.length) {
     lines.push('No connections outside the allowlist.');
-    return { text: lines.join('\n') + '\n', destinations: 0 };
+    return { text: lines.join('\n') + '\n', destinations: 0, nonNtp: 0 };
   }
   lines.push(mode === 'block' ? 'Connections refused:' : 'Connections that block mode would refuse:', '');
   lines.push('| Destination | Port | Count | Processes |', '|---|---|---|---|');
@@ -142,7 +142,8 @@ function summarize(records, mode, limit = 100) {
   }
   if (rows.length > limit) lines.push('', `${rows.length - limit} more destinations are in the field-cage log.`);
   lines.push('', 'Names come from the DNS answers field-cage saw; an IP shared by several names shows one of them.');
-  return { text: lines.join('\n') + '\n', destinations: rows.length };
+  // NTP (port 123) is refused on every runner, so it is listed but not counted for the warning.
+  return { text: lines.join('\n') + '\n', destinations: rows.length, nonNtp: rows.filter((g) => g.port !== '123').length };
 }
 
 module.exports = { FIELD_CAGE, IMPLICIT, parseEndpoints, ownAddresses, dockerRanges, buildPolicy, parseLog, summarize };

@@ -29,7 +29,7 @@ description: |
 
   Limits:
   - A step with sudo can stop the agent, and the filter is then off for the
-    rest of the job. The post step warns when that happened.
+    rest of the job. The post step then fails a block-mode job (audit: warns).
   - Filtering is by IP: other sites on an allowed name's IP (a shared CDN, an
     Azure storage stamp) are reachable too.
   - The Actions artifact, cache and results hosts are always allowed, so a step

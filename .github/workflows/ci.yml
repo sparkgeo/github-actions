@@ -25,14 +25,32 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
-        with:
-          egress-policy: audit
-
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
+
+      - uses: ./.github/actions/egress-filter
+        with:
+          egress-policy: block
+          # docs/egress-allowlist.md: update there and here in the same PR (#83).
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            ghcr.io:443
+            pkg-containers.githubusercontent.com:443
+
+      # Prove block mode is in force in a real job, not only in the
+      # egress-filter self-tests.
+      - name: Egress outside the allowlist is blocked
+        run: |
+          # An allowed host must work, so a dead network cannot pass the check.
+          curl -sS --max-time 10 -o /dev/null https://github.com \
+            || { echo "::error title=egress-filter::github.com (allowed) was not reachable"; exit 1; }
+          if curl -sS --max-time 10 -o /dev/null https://example.com; then
+            echo "::error title=egress-filter::example.com was reachable, so egress block is not in force (docs/egress-allowlist.md)"
+            exit 1
+          fi
+          echo "example.com blocked as expected"
 
       - uses: ./.github/actions/github-actionlint
 
@@ -164,14 +182,17 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
-        with:
-          egress-policy: audit
-
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
+
+      - uses: ./.github/actions/egress-filter
+        with:
+          egress-policy: block
+          # docs/egress-allowlist.md: update there and here in the same PR (#83).
+          allowed-endpoints: >
+            github.com:443
+            release-assets.githubusercontent.com:443
 
       # tests/tagging/fixtures holds a deliberately untagged stack, so the
       # tagging pass is off here; the Tagging job dogfoods require-tags.
@@ -384,14 +405,18 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
-        with:
-          egress-policy: audit
-
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
+
+      - uses: ./.github/actions/egress-filter
+        with:
+          egress-policy: block
+          # docs/egress-allowlist.md: update there and here in the same PR (#83).
+          allowed-endpoints: >
+            github.com:443
+            release-assets.githubusercontent.com:443
+            raw.githubusercontent.com:443
 
       - uses: ./.github/actions/kubeconform
         with:
@@ -4254,18 +4279,16 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Harden the runner (block egress)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
-        with:
-          egress-policy: block
-          allowed-endpoints: >
-            github.com:443
-            pypi.org:443
-            files.pythonhosted.org:443
-
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
+
+      - uses: ./.github/actions/egress-filter
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            pypi.org:443
+            files.pythonhosted.org:443
 
       - id: example
         uses: ./.github/actions/ropa
@@ -4390,18 +4413,16 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Harden the runner (block egress)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
-        with:
-          egress-policy: block
-          allowed-endpoints: >
-            github.com:443
-            pypi.org:443
-            files.pythonhosted.org:443
-
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
+
+      - uses: ./.github/actions/egress-filter
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            pypi.org:443
+            files.pythonhosted.org:443
 
       - id: tofu
         uses: ./.github/actions/retention
@@ -4512,16 +4533,14 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Harden the runner (block egress)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
-        with:
-          egress-policy: block
-          allowed-endpoints: >
-            github.com:443
-
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
+
+      - uses: ./.github/actions/egress-filter
+        with:
+          egress-policy: block
+          # Checkout only, which runs before the filter: nothing to allow.
 
       - name: Fixtures
         run: tests/privacy-review-gate/run.sh
@@ -5163,15 +5182,24 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
-        with:
-          egress-policy: audit
-
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
           fetch-depth: 0  # full history so the PR diff range can be resolved
+
+      - uses: ./.github/actions/egress-filter
+        with:
+          egress-policy: block
+          # docs/egress-allowlist.md: update there and here in the same PR (#83).
+          allowed-endpoints: >
+            github.com:443
+            pypi.org:443
+            files.pythonhosted.org:443
+            proxy.golang.org:443
+            sum.golang.org:443
+            storage.googleapis.com:443
+            go.dev:443
+            dl.google.com:443
 
       - uses: ./.github/actions/pre-commit
 
@@ -5189,15 +5217,18 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
-        with:
-          egress-policy: audit
-
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
           fetch-depth: 0  # full history so the PR commit range can be scanned
+
+      - uses: ./.github/actions/egress-filter
+        with:
+          egress-policy: block
+          # docs/egress-allowlist.md: update there and here in the same PR (#83).
+          allowed-endpoints: >
+            github.com:443
+            release-assets.githubusercontent.com:443
 
       - uses: ./.github/actions/gitleaks
         with:
@@ -5951,14 +5982,19 @@ jobs:
       contents: read
       security-events: write
     steps:
-      - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
-        with:
-          egress-policy: audit
-
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
+
+      - uses: ./.github/actions/egress-filter
+        with:
+          egress-policy: block
+          # docs/egress-allowlist.md: update there and here in the same PR (#83).
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            pypi.org:443
+            files.pythonhosted.org:443
 
       - uses: ./.github/actions/zizmor
 
@@ -5974,14 +6010,23 @@ jobs:
       actions: read
       security-events: write
     steps:
-      - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
-        with:
-          egress-policy: audit
-
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
+
+      - uses: ./.github/actions/egress-filter
+        with:
+          egress-policy: block
+          # docs/egress-allowlist.md: update there and here in the same PR (#83).
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            api.deps.dev:443
+            api.osv.dev:443
+            www.bestpractices.dev:443
+            oss-fuzz-build-logs.storage.googleapis.com:443
+            ghcr.io:443
+            pkg-containers.githubusercontent.com:443
 
       - uses: ./.github/actions/scorecard
 
@@ -5998,14 +6043,19 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
-        with:
-          egress-policy: audit
-
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
+
+      - uses: ./.github/actions/egress-filter
+        with:
+          egress-policy: block
+          # docs/egress-allowlist.md: update there and here in the same PR (#83).
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            api.deps.dev:443
+            api.securityscorecards.dev:443
 
       - uses: ./.github/actions/dependency-review
         with:
@@ -6129,17 +6179,25 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
-        with:
-          egress-policy: audit
-
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
           fetch-depth: 0  # terramate --changed requires full git history
 
+      - uses: ./.github/actions/egress-filter
+        with:
+          egress-policy: block
+          # docs/egress-allowlist.md: update there and here in the same PR (#83).
+          allowed-endpoints: >
+            github.com:443
+            get.opentofu.org:443
+            release-assets.githubusercontent.com:443
+
       - uses: ./.github/actions/terramate-opentofu-setup
+        env:
+          # checkpoint-api.mineiros.io (version check) is not on the allowlist;
+          # CHECKPOINT_DISABLE turns the check off in Terramate and OpenTofu.
+          CHECKPOINT_DISABLE: "1"
 
   # Verify the storage optimizer composite action runs without error.
   # Runs on push to main (demonstration) and workflow_dispatch (on-demand).
@@ -6150,14 +6208,15 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
-        with:
-          egress-policy: audit
-
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
+
+      - uses: ./.github/actions/egress-filter
+        with:
+          egress-policy: block
+          # docs/egress-allowlist.md: update there and here in the same PR (#83).
+          # Checkout only, which runs before the filter: nothing to allow.
 
       - uses: ./.github/actions/storage-optimizer
 
