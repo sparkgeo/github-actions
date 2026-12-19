@@ -119,7 +119,9 @@ run verify "${IMAGE}" '^https://github\.com/nobody/'
 grep -q "^::error title=cosign::signature verification failed for ${IMAGE}" "${TMP}/log" || fail "wrong identity: error annotation"
 grep -q '^identity=$' "${TMP}/out" || fail "wrong identity: identity output should be empty"
 # Prove the identity caused the failure, not a network or registry error.
-grep -q 'none of the expected identities matched' "${TMP}/log" || fail "wrong identity: cosign mismatch message"
+# Legacy signatures and Sigstore bundles word the mismatch differently.
+grep -qE 'none of the expected identities matched|no matching CertificateIdentity found' "${TMP}/log" \
+  || { cat "${TMP}/log"; fail "wrong identity: cosign mismatch message"; }
 
 echo "== tag reference rejected"
 run verify "${IMAGE_TAG}" "${IDENTITY}"

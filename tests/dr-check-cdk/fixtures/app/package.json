@@ -5,7 +5,7 @@
   "description": "Fixture CDK app for tests/dr-check-cdk (issue #94); synthesised in CI, never deployed",
   "license": "Apache-2.0",
   "dependencies": {
-    "aws-cdk-lib": "2.278.0",
+    "aws-cdk-lib": "2.279.0",
     "cdk-nag": "3.0.2",
     "constructs": "10.8.1"
   },

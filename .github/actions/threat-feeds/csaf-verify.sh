@@ -9,13 +9,17 @@
 #     outcome (bad, unknown key, expired, revoked, error) exits 1 and prints
 #     gpg's status keywords on stderr: NO_PUBKEY on every document usually
 #     means CISA rotated its key (see CONTRIBUTING).
+#   csaf-verify.sh known-bad <document> <path>
+#     Exits 0 when csaf-known-bad.txt lists <path> with the SHA-256 of
+#     <document>'s exact bytes, and prints the listed reason (#332).
 # Fingerprint sources: https://www.cisa.gov/sites/default/files/csaf/provider-metadata.json
 # (public_openpgp_keys) and the key file published beside it
 # (https://www.cisa.gov/sites/default/files/csaf/cisacsafsigning_public.asc).
 set -euo pipefail
-# CSAF_VERIFY_FPR and CSAF_VERIFY_KEY exist for tests/threat-feeds/run.sh only.
+# CSAF_VERIFY_FPR, CSAF_VERIFY_KEY and CSAF_KNOWN_BAD exist for tests/threat-feeds/run.sh only.
 FPR="${CSAF_VERIFY_FPR:-144AED0A57BE7D4AE835D9D8CAC5AC4F74164B17}"
 KEY="${CSAF_VERIFY_KEY:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/cisa-csaf-signing-key.asc}"
+KNOWN_BAD="${CSAF_KNOWN_BAD:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/csaf-known-bad.txt}"
 
 case "${1:-}" in
   keyring)
@@ -45,5 +49,13 @@ case "${1:-}" in
     echo "gpg: $(grep -oE '^\[GNUPG:\] [A-Z_]+' <<< "${status}" | cut -d' ' -f2 | sort -u | paste -sd' ' -) (rc ${rc})" >&2
     exit 1
     ;;
-  *) echo "usage: $0 keyring <gnupg-home> | verify <gnupg-home> <document> <signature>" >&2; exit 2 ;;
+  known-bad)
+    [ "$#" -eq 3 ] || { echo "usage: $0 known-bad <document> <path>" >&2; exit 2; }
+    [ -f "${KNOWN_BAD}" ] || exit 1
+    sum="$(sha256sum < "$2" | cut -d' ' -f1)"
+    # The reason is printed as written (no field rebuild); a CRLF list still matches.
+    tr -d '\r' < "${KNOWN_BAD}" | awk -v sum="${sum}" -v path="$3" \
+      '$1 == sum && $2 == path { sub(/^[^ \t]+[ \t]+[^ \t]+[ \t]*/, ""); print; found = 1; exit } END { exit !found }' 
+    ;;
+  *) echo "usage: $0 keyring <gnupg-home> | verify <gnupg-home> <document> <signature> | known-bad <document> <path>" >&2; exit 2 ;;
 esac

@@ -1,0 +1,10 @@
+# CISA CSAF files known to fail their signature check through a CISA
+# publishing error, not tampering (#332). One line per file:
+#   <sha256 of the exact bad bytes>  <set>/<year>/<name>.json  <reason>
+# The threat-feeds mirror leaves a listed file out of the advisories feed
+# with a warning instead of failing the feed. An entry matches only those
+# bytes: once CISA republishes the file, the normal signature check applies
+# again. Add an entry only after a person has shown it is a CISA error (for
+# example, an earlier version verifies and CISA's own .sha512 does not match
+# the file either). Remove it once CISA fixes the file.
+74ec2eed9a4c32bc6637b24677d20a591f5f906922576331a825e82289267cd6  OT/2026/icsa-26-344-01.json  CISA "Housekeeping 26-12-10" re-signed other bytes; .sha512 mismatches too (cisagov/CSAF#538)
