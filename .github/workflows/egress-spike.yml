@@ -1,0 +1,191 @@
+# Spike for #306: does Bullfrog or field-cage filter egress on Blacksmith?
+# Throwaway: run on the spike PR, results go to #306, this file is not merged.
+name: Egress Spike
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/egress-spike.yml
+      - tests/egress-spike/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: egress-spike-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Shared by both tools. Not a proposed allowlist: block mode must reach these
+  # for the probes, checkout, cache and artifact upload to work.
+  ALLOWED_DOMAINS: |
+    github.com
+    api.github.com
+    codeload.github.com
+    *.githubusercontent.com
+    *.blob.core.windows.net
+    pypi.org
+    files.pythonhosted.org
+    registry-1.docker.io
+    auth.docker.io
+    production.cloudflare.docker.com
+    *.blacksmith.sh
+
+jobs:
+  bullfrog:
+    name: Bullfrog ${{ matrix.mode }} (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [audit, block]
+        arch: [x64, arm64]
+        include:
+          - arch: x64
+            runner: blacksmith-2vcpu-ubuntu-2404
+          - arch: arm64
+            runner: blacksmith-2vcpu-ubuntu-2404-arm
+    env:
+      TOOL: bullfrog
+      RUNNER_LABEL: ${{ matrix.runner }}
+    steps:
+      - name: Bullfrog egress filter
+        uses: bullfrogsec/bullfrog@7dee337d4575320b6d8cbe9a56d48d2fb765963a  # v0.11.1
+        with:
+          egress-policy: ${{ matrix.mode }}
+          allowed-domains: ${{ env.ALLOWED_DOMAINS }}
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Cache save (Blacksmith cache)
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: tests/egress-spike
+          key: egress-spike-${{ github.run_id }}-${{ github.run_attempt }}-bullfrog-${{ matrix.mode }}-${{ matrix.arch }}
+
+      - name: Cache restore (Blacksmith cache)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: tests/egress-spike
+          key: egress-spike-${{ github.run_id }}-${{ github.run_attempt }}-bullfrog-${{ matrix.mode }}-${{ matrix.arch }}
+          fail-on-cache-miss: true
+
+      - name: Probes
+        run: bash tests/egress-spike/probe.sh "${MODE}"
+        env:
+          MODE: ${{ matrix.mode }}
+
+      - name: Can root switch the filter off?
+        if: always()
+        run: |
+          # Recorded, not asserted. Bullfrog documents that root can bypass it.
+          sudo nft flush ruleset || true
+          sudo iptables -F OUTPUT || true
+          if curl -sS --max-time 20 -o /dev/null https://example.com; then r="reachable"; else r="still blocked"; fi
+          echo "after flushing nftables/iptables as root, example.com is ${r}"
+          echo "| root flushes nftables/iptables, then example.com | ${r} |" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload Bullfrog logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: bullfrog-${{ matrix.mode }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/agent-logs
+          if-no-files-found: warn
+
+  field-cage:
+    name: field-cage ${{ matrix.mode }} (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [audit, block]
+        arch: [x64, arm64]
+        include:
+          - arch: x64
+            runner: blacksmith-2vcpu-ubuntu-2404
+            asset: field-cage_linux_amd64
+            sha256: bbd3bb38d183d08f339695dfcbb55c3379d5f9cfd8d67503f07233e237b7c794
+          - arch: arm64
+            runner: blacksmith-2vcpu-ubuntu-2404-arm
+            asset: field-cage_linux_arm64
+            sha256: e61e02c4e266e5a736f3c3c44693000ce4b792e0377d665dd4ec11e939f6fac0
+    env:
+      TOOL: field-cage
+      RUNNER_LABEL: ${{ matrix.runner }}
+    steps:
+      - name: field-cage egress filter
+        env:
+          MODE: ${{ matrix.mode }}
+          ASSET: ${{ matrix.asset }}
+          SHA: ${{ matrix.sha256 }}
+        run: |
+          set -euo pipefail
+          # v0.1.7; the sha256 values come from its cosign-signed checksums.txt.
+          bin="${RUNNER_TEMP}/field-cage"
+          curl -fsSL -o "${bin}" "https://github.com/takihito/field-cage/releases/download/v0.1.7/${ASSET}"
+          echo "${SHA}  ${bin}" | sha256sum -c -
+          chmod +x "${bin}"
+          policy="${RUNNER_TEMP}/field-cage-policy.yml"
+          {
+            echo "allowlist:"
+            while IFS= read -r d; do [ -n "${d}" ] && printf "  - '%s'\n" "${d}"; done <<< "${ALLOWED_DOMAINS}"
+          } > "${policy}"
+          log="${RUNNER_TEMP}/field-cage.log"
+          # The log stays owned by the runner user, so later steps can read it.
+          # shellcheck disable=SC2024
+          sudo nohup "${bin}" --config "${policy}" --mode "${MODE}" > "${log}" 2>&1 &
+          sleep 3
+          pgrep -x field-cage > /dev/null || { cat "${log}"; echo "::error::field-cage exited at start"; exit 1; }
+          echo "FC_LOG=${log}" >> "${GITHUB_ENV}"
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Cache save (Blacksmith cache)
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: tests/egress-spike
+          key: egress-spike-${{ github.run_id }}-${{ github.run_attempt }}-field-cage-${{ matrix.mode }}-${{ matrix.arch }}
+
+      - name: Cache restore (Blacksmith cache)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: tests/egress-spike
+          key: egress-spike-${{ github.run_id }}-${{ github.run_attempt }}-field-cage-${{ matrix.mode }}-${{ matrix.arch }}
+          fail-on-cache-miss: true
+
+      - name: Probes
+        run: bash tests/egress-spike/probe.sh "${MODE}"
+        env:
+          MODE: ${{ matrix.mode }}
+
+      - name: Can root switch the filter off?
+        if: always()
+        run: |
+          # Recorded, not asserted: kill the agent as root, then try a host off the list.
+          sudo pkill -9 -x field-cage || true
+          sleep 2
+          if curl -sS --max-time 20 -o /dev/null https://example.com; then r="reachable"; else r="still blocked"; fi
+          echo "after root kills the agent, example.com is ${r}"
+          echo "| root kills the agent, then example.com | ${r} |" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: field-cage log
+        if: always()
+        run: |
+          sudo pkill -x field-cage || true
+          grep -oE 'verdict=[A-Z(a-z-)]+ .*dst=[^ ]+' "${FC_LOG}" | sed -E 's/pid=[0-9]+ +tgid=[0-9]+ +//' | sort | uniq -c | sort -rn | head -80 || cat "${FC_LOG}"
+
+      - name: Upload field-cage log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: field-cage-${{ matrix.mode }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/field-cage.log
+          if-no-files-found: warn
