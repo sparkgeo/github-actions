@@ -1,0 +1,57 @@
+name: "Egress Filter"
+description: |
+  Filters a job's outbound network connections with field-cage
+  (https://github.com/takihito/field-cage), an eBPF agent that hooks connect()
+  and sendmsg() on the root cgroup, so Docker containers are covered too.
+  Meant to replace step-security/harden-runner, which does nothing on
+  Blacksmith runners (#306).
+
+  From another repository, pin it by SHA and run it as the first step. In
+  this repository it is a local action, so it runs right after checkout:
+    - uses: ./.github/actions/egress-filter
+      with:
+        egress-policy: block
+        allowed-endpoints: >
+          github.com:443
+          pypi.org:443
+
+  audit:  logs every connection; the job summary lists the destinations that
+          block mode would refuse.
+  block:  refuses connections outside the allowlist (EPERM); the job summary
+          lists what was refused.
+
+  Always allowed (see lib.js): the Actions service hosts the runner itself uses,
+  the Blacksmith host services (192.168.127.0/24, 10.123.45.67), Docker's
+  networks (172.17.0.0/16 to 172.31.0.0/16, except a range holding the runner's own address) and the runner's own addresses. Ports in
+  allowed-endpoints are accepted so harden-runner lists carry over, but not
+  enforced: a listed host is allowed on every port. Other harden-runner inputs
+  (disable-sudo, disable-file-monitoring) do not exist here.
+
+  Limits:
+  - A step with sudo can stop the agent, and the filter is then off for the
+    rest of the job. The post step warns when that happened.
+  - Filtering is by IP: other sites on an allowed name's IP (a shared CDN, an
+    Azure storage stamp) are reachable too.
+  - The Actions artifact, cache and results hosts are always allowed, so a step
+    can upload data through them.
+  - DNS to the system resolvers is allowed, so data encoded in DNS queries is
+    not blocked.
+
+  The agent binary is downloaded from the field-cage release and checked
+  against a pinned sha256 (lib.js); CI checks those values against the
+  release's cosign-signed checksums. Linux x64 and arm64 runners with
+  passwordless sudo only.
+inputs:
+  egress-policy:
+    description: "audit or block."
+    default: "audit"
+  allowed-endpoints:
+    description: "Whitespace-separated host:port, *.host:port, IP or CIDR entries, as in harden-runner. Used in both modes (audit reports what falls outside it)."
+    default: ""
+outputs:
+  log-file:
+    description: "Path of the field-cage log (one verdict line per connection)."
+runs:
+  using: "node24"
+  main: "main.js"
+  post: "post.js"
