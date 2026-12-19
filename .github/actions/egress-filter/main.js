@@ -64,9 +64,10 @@ async function main() {
   const policy = path.join(dir, 'policy.yml');
   fs.writeFileSync(policy, lib.buildPolicy(entries));
   // A root-owned directory outside the workspace: later steps without sudo can read
-  // the log but cannot rewrite, replace or remove it.
+  // the log but cannot rewrite, replace or remove it. ">" starts it empty, so an old
+  // readiness line cannot stand in for this agent's.
   const log = '/var/log/egress-filter/field-cage.log';
-  const child = spawn('sudo', ['-n', 'sh', '-c', 'umask 022; install -d -m 755 -o root -g root "${3%/*}" && exec "$0" --config "$1" --mode "$2" >> "$3" 2>&1', bin, policy, mode, log], {
+  const child = spawn('sudo', ['-n', 'sh', '-c', 'umask 022; install -d -m 755 -o root -g root "${3%/*}" && exec "$0" --config "$1" --mode "$2" > "$3" 2>&1', bin, policy, mode, log], {
     detached: true,
     stdio: 'ignore',
   });
