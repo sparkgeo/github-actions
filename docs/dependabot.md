@@ -40,6 +40,11 @@ Copy as is; it is the same as this repo's own config.
   applies to version updates only, and directories with incompatible version
   constraints for the same action (for example `v3` in one composite and `v4`
   elsewhere) still get separate PRs.
+- The `codeql-action` group comes first, so it wins over `actions`: it puts
+  `github/codeql-action/init`, `/analyze` and `/upload-sarif` in one PR.
+  Dependabot treats them as three dependencies, and CodeQL fails a job that
+  mixes their versions ("Loaded a configuration file for version ..., but
+  running version ...").
 - `open-pull-requests-limit: 15`: each action gets its own PR, and the default
   limit of 5 open version-update PRs would hold back the rest of a week's
   bumps until earlier ones are merged or closed.
@@ -60,6 +65,9 @@ updates:
       default-days: 7
     open-pull-requests-limit: 15
     groups:
+      codeql-action:
+        patterns:
+          - "github/codeql-action*"
       actions:
         group-by: dependency-name
     commit-message:

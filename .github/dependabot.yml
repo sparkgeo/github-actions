@@ -22,6 +22,11 @@ updates:
     # updates only; incompatible constraints across directories still split).
     # Without group-by, Dependabot opens a separate PR per directory.
     groups:
+      # init, analyze and upload-sarif are separate dependency names but must
+      # move together: CodeQL fails when a job mixes their versions.
+      codeql-action:
+        patterns:
+          - "github/codeql-action*"
       actions:
         group-by: dependency-name
     commit-message:
