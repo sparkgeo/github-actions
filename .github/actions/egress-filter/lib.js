@@ -15,8 +15,8 @@ const FIELD_CAGE = {
 };
 
 // Always allowed, like harden-runner's implicit endpoints: the Actions service the
-// runner itself uses (job logs, results, artifacts, caches), the Blacksmith host and
-// Docker networks. Exact results hosts, not *.blob.core.windows.net: anyone can
+// runner itself uses (job logs, results, artifacts, caches) and the Blacksmith host
+// (dockerRanges adds Docker's networks). Exact results hosts, not *.blob.core.windows.net: anyone can
 // create an Azure storage account under that wildcard. field-cage allows by the IPs
 // these names resolve to, so other accounts on the same storage IP are reachable too.
 const IMPLICIT = [
@@ -26,9 +26,6 @@ const IMPLICIT = [
   ...Array.from({ length: 20 }, (_, i) => `productionresultssa${i}.blob.core.windows.net`),
   '192.168.127.0/24', // Blacksmith host services: git mirror, Docker registry mirror, cache, logs
   '10.123.45.67', // Blacksmith: the runner calls it on port 80
-  // Docker's default bridge and user network pools: container-to-container traffic
-  // and docker-proxy (published ports) connect to these. Private, not the internet.
-  '172.16.0.0/12',
 ];
 
 const HOST = /^(\*\.)?([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
@@ -80,6 +77,22 @@ function ownAddresses(interfaces) {
     .map((a) => a.address);
 }
 
+// Docker's default network pools, 172.17.0.0/16 to 172.31.0.0/16, for container-to-
+// container traffic and docker-proxy (published ports). Networks made later in the
+// job (compose) take the next free /16, so list the pools, not today's networks.
+// Docker skips a pool that holds a host address, and so does this: on Blacksmith
+// the VM sits in 172.31.0.0/16 (AWS VPC), which stays filtered.
+function dockerRanges(interfaces) {
+  const host = Object.entries(interfaces)
+    .filter(([name]) => !/^(docker|br-|veth)/.test(name))
+    .flatMap(([, addrs]) => addrs)
+    .filter((a) => a && a.family === 'IPv4')
+    .map((a) => a.address.split('.').slice(0, 2).join('.'));
+  return Array.from({ length: 15 }, (_, i) => `172.${17 + i}`)
+    .filter((p) => !host.includes(p))
+    .map((p) => `${p}.0.0/16`);
+}
+
 // field-cage policy YAML. Entries are validated, so single quotes need no escaping.
 function buildPolicy(entries) {
   return `allowlist:\n${entries.map((e) => `  - '${e}'`).join('\n')}\n`;
@@ -104,17 +117,12 @@ function cell(s) {
 }
 
 // Job summary for the connections outside the allowlist. Port 0 is skipped: it is a
-// UDP connect() that getaddrinfo makes to probe a route, not traffic. The host's NTP
-// client (chronyd, port 123) is folded into one line: jobs do not need time sync.
+// UDP connect() that getaddrinfo makes to probe a route, not traffic. Every other
+// destination is listed: process names are set by the process, so none is hidden.
 function summarize(records, mode, limit = 100) {
   const groups = new Map();
-  let ntp = 0;
   for (const r of records) {
     if (!r.verdict.startsWith('DENY') || r.port === '0') continue;
-    if (r.comm === 'chronyd' && r.port === '123') {
-      ntp += 1;
-      continue;
-    }
     const key = `${r.host}:${r.port}`;
     const g = groups.get(key) || { host: r.host, port: r.port, count: 0, comms: new Set() };
     g.count += 1;
@@ -123,9 +131,8 @@ function summarize(records, mode, limit = 100) {
   }
   const rows = [...groups.values()].sort((a, b) => b.count - a.count || a.host.localeCompare(b.host));
   const lines = [`### Egress filter (${mode})`, ''];
-  const note = ntp ? [`NTP (\`chronyd\`, port 123) was outside the allowlist ${ntp} times; it is not listed.`] : [];
   if (!rows.length) {
-    lines.push('No connections outside the allowlist.', ...(note.length ? ['', ...note] : []));
+    lines.push('No connections outside the allowlist.');
     return { text: lines.join('\n') + '\n', destinations: 0 };
   }
   lines.push(mode === 'block' ? 'Connections refused:' : 'Connections that block mode would refuse:', '');
@@ -134,9 +141,8 @@ function summarize(records, mode, limit = 100) {
     lines.push(`| ${cell(g.host)} | ${g.port} | ${g.count} | ${[...g.comms].sort().map(cell).join(' ')} |`);
   }
   if (rows.length > limit) lines.push('', `${rows.length - limit} more destinations are in the field-cage log.`);
-  if (note.length) lines.push('', ...note);
   lines.push('', 'Names come from the DNS answers field-cage saw; an IP shared by several names shows one of them.');
   return { text: lines.join('\n') + '\n', destinations: rows.length };
 }
 
-module.exports = { FIELD_CAGE, IMPLICIT, parseEndpoints, ownAddresses, buildPolicy, parseLog, summarize };
+module.exports = { FIELD_CAGE, IMPLICIT, parseEndpoints, ownAddresses, dockerRanges, buildPolicy, parseLog, summarize };

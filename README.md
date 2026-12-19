@@ -245,7 +245,7 @@ jobs:
           persist-credentials: false
 ```
 
-Start in `audit` mode: the job summary lists the destinations block mode would refuse (up to 100; the rest are in the `log-file` output), which is the allowlist to copy. Always allowed: the Actions service hosts the runner itself uses, the Blacksmith host services (`192.168.127.0/24`, `10.123.45.67`), Docker's networks (`172.16.0.0/12`) and the runner's own addresses. Inside this repository the action is used as `./.github/actions/egress-filter`, so it runs after checkout.
+Start in `audit` mode: the job summary lists the destinations block mode would refuse (up to 100; the rest are in the `log-file` output), which is the allowlist to copy. Always allowed: the Actions service hosts the runner itself uses, the Blacksmith host services (`192.168.127.0/24`, `10.123.45.67`), Docker's networks (`172.17.0.0/16` to `172.31.0.0/16`, except a range holding the runner's own address) and the runner's own addresses. Inside this repository the action is used as `./.github/actions/egress-filter`, so it runs after checkout.
 
 Limits:
 
