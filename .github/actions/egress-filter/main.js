@@ -1,0 +1,88 @@
+'use strict';
+// Starts the field-cage agent for the rest of the job (#306). post.js stops it.
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn, spawnSync } = require('node:child_process');
+const lib = require('./lib.js');
+
+const input = (name) => (process.env[`INPUT_${name.toUpperCase()}`] || '').trim();
+const fail = (msg) => {
+  console.log(`::error title=egress-filter::${msg}`);
+  process.exit(1);
+};
+const append = (file, line) => fs.appendFileSync(process.env[file], `${line}\n`);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const running = () => spawnSync('pgrep', ['-x', 'field-cage']).status === 0;
+
+// Runner networks drop TLS handshakes now and then, so retry the download.
+async function download(url) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(60_000) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return Buffer.from(await res.arrayBuffer());
+    } catch (e) {
+      if (attempt === 4) throw e;
+      console.log(`download attempt ${attempt} failed (${e.message}); retrying`);
+      await sleep(attempt * 5000);
+    }
+  }
+}
+
+async function main() {
+  const mode = input('egress-policy') || 'audit';
+  if (!['audit', 'block'].includes(mode)) fail(`egress-policy must be audit or block, not ${mode}`);
+  const asset = lib.FIELD_CAGE.assets[process.arch];
+  if (process.platform !== 'linux' || !asset) fail(`needs a Linux x64 or arm64 runner, not ${process.platform}/${process.arch}`);
+  if (running()) fail('a field-cage agent is already running in this job; use this action once per job, as its first step after checkout');
+
+  let entries;
+  try {
+    entries = [...lib.IMPLICIT, ...lib.ownAddresses(os.networkInterfaces()), ...lib.parseEndpoints(input('allowed-endpoints'))];
+  } catch (e) {
+    fail(e.message);
+  }
+  entries = [...new Set(entries)];
+
+  const dir = path.join(process.env.RUNNER_TEMP, 'egress-filter');
+  fs.mkdirSync(dir, { recursive: true });
+  const bin = path.join(dir, 'field-cage');
+  const url = `https://github.com/takihito/field-cage/releases/download/${lib.FIELD_CAGE.version}/${asset.name}`;
+  let body;
+  try {
+    body = await download(url);
+  } catch (e) {
+    fail(`could not download ${url}: ${e.message}`);
+  }
+  const sha = crypto.createHash('sha256').update(body).digest('hex');
+  if (sha !== asset.sha256) fail(`${asset.name} has sha256 ${sha}, expected ${asset.sha256}`);
+  fs.writeFileSync(bin, body, { mode: 0o755 });
+
+  const policy = path.join(dir, 'policy.yml');
+  fs.writeFileSync(policy, lib.buildPolicy(entries));
+  const log = path.join(dir, 'field-cage.log');
+  const out = fs.openSync(log, 'a');
+  // The log stays owned by the runner user, so post.js and later steps can read it.
+  const child = spawn('sudo', ['-n', bin, '--config', policy, '--mode', mode], { detached: true, stdio: ['ignore', out, out] });
+  child.unref();
+
+  // field-cage resolves the listed domains, then logs this line once its hooks are on.
+  for (let i = 0; i < 60 && !fs.readFileSync(log, 'utf8').includes('watching outbound connections'); i++) await sleep(250);
+  if (!running() || !fs.readFileSync(log, 'utf8').includes('watching outbound connections')) {
+    console.log(fs.readFileSync(log, 'utf8').split('\n').slice(-30).join('\n'));
+    fail('field-cage did not start (its log is above)');
+  }
+
+  append('GITHUB_STATE', 'started=true');
+  append('GITHUB_STATE', `log=${log}`);
+  append('GITHUB_STATE', `mode=${mode}`);
+  append('GITHUB_OUTPUT', `log-file=${log}`);
+  console.log(`field-cage ${lib.FIELD_CAGE.version} is filtering egress in ${mode} mode; the job summary lists what falls outside the allowlist.`);
+  console.log('::group::Allowlist (implicit entries, this runner\'s addresses, allowed-endpoints)');
+  console.log(entries.join('\n'));
+  console.log('::endgroup::');
+}
+
+main().catch((e) => fail(e.stack || e.message));

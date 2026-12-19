@@ -1,0 +1,48 @@
+name: "Egress Filter"
+description: |
+  Filters a job's outbound network connections with field-cage
+  (https://github.com/takihito/field-cage), an eBPF agent that hooks connect()
+  and sendmsg() on the root cgroup, so Docker containers are covered too.
+  Replaces step-security/harden-runner, which does nothing on Blacksmith
+  runners (#306).
+
+  Use it as the first step after checkout (a local action needs the checkout):
+    - uses: ./.github/actions/egress-filter
+      with:
+        egress-policy: block
+        allowed-endpoints: >
+          github.com:443
+          pypi.org:443
+
+  audit:  logs every connection; the job summary lists the destinations that
+          block mode would refuse.
+  block:  refuses connections outside the allowlist (EPERM); the job summary
+          lists what was refused.
+
+  Always allowed (see lib.js): the Actions service hosts the runner itself uses,
+  the Blacksmith host services (192.168.127.0/24, 10.123.45.67) and the runner's
+  own addresses. Ports in allowed-endpoints are accepted so harden-runner lists
+  carry over, but not enforced: a listed host is allowed on every port.
+
+  Limits: a step with sudo can stop the agent, and the filter is then off for
+  the rest of the job. DNS is allowed to the system resolvers only; data
+  encoded in DNS queries to them is not blocked.
+
+  The agent binary is downloaded from the field-cage release and checked
+  against a pinned sha256 (lib.js); CI checks those values against the
+  release's cosign-signed checksums. Linux x64 and arm64 runners with
+  passwordless sudo only.
+inputs:
+  egress-policy:
+    description: "audit or block."
+    default: "audit"
+  allowed-endpoints:
+    description: "Whitespace-separated host:port, *.host:port, IP or CIDR entries, as in harden-runner. Used in both modes (audit reports what falls outside it)."
+    default: ""
+outputs:
+  log-file:
+    description: "Path of the field-cage log (one verdict line per connection)."
+runs:
+  using: "node24"
+  main: "main.js"
+  post: "post.js"

@@ -5847,6 +5847,102 @@ jobs:
             *) echo "::error title=cosign::identity output '${IDENTITY}' is not the Chainguard release workflow"; exit 1 ;;
           esac
 
+  # Egress filter (#306): the action's helpers, the field-cage pin against the
+  # release's cosign-signed checksums, and the filter itself in both modes on
+  # both runner types. These jobs dogfood the filter instead of harden-runner.
+  egress-filter-unit:
+    name: Egress Filter (unit)
+    runs-on: blacksmith-2vcpu-ubuntu-2404-arm
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      # Nothing to reach: the tests run offline.
+      - uses: ./.github/actions/egress-filter
+        with:
+          egress-policy: block
+
+      - name: Unit tests
+        run: node --test tests/egress-filter/lib.test.js
+
+  egress-filter-pin:
+    name: Egress Filter (pin)
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/egress-filter
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            release-assets.githubusercontent.com:443
+            objects.githubusercontent.com:443
+            tuf-repo-cdn.sigstore.dev:443
+
+      # The same pinned cosign as .github/actions/cosign (x64 only).
+      - name: Install cosign
+        run: |
+          set -euo pipefail
+          A=.github/actions/cosign/action.yml
+          VERSION="$(awk '/^  version:/{f=1} f&&/default:/{gsub(/[" ]|default:/,""); print; exit}' "${A}")"
+          SHA="$(awk '/^  version-sha256:/{f=1} f&&/default:/{gsub(/[" ]|default:/,""); print; exit}' "${A}")"
+          curl -fsSL --retry 3 --retry-all-errors -o "${RUNNER_TEMP}/cosign" \
+            "https://github.com/sigstore/cosign/releases/download/v${VERSION}/cosign-linux-amd64"
+          echo "${SHA}  ${RUNNER_TEMP}/cosign" | sha256sum -c -
+          chmod +x "${RUNNER_TEMP}/cosign"
+
+      - name: field-cage pin matches the signed checksums
+        run: COSIGN="${RUNNER_TEMP}/cosign" bash tests/egress-filter/verify-pin.sh
+
+  egress-filter:
+    name: Egress Filter (${{ matrix.arch }}, ${{ matrix.mode }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+        mode: [audit, block]
+        include:
+          - arch: x64
+            runner: blacksmith-2vcpu-ubuntu-2404
+          - arch: arm64
+            runner: blacksmith-2vcpu-ubuntu-2404-arm
+    env:
+      IMAGE: alpine:3.18.0@sha256:02bb6f428431fbc2809c5d1b41eab5a68350194fb508869a33cb1af4444c9b11
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      # Before the filter, so the container probes do not depend on Docker Hub.
+      - name: Pull the probe image
+        run: docker pull -q "${IMAGE}"
+
+      - uses: ./.github/actions/egress-filter
+        id: egress
+        with:
+          egress-policy: ${{ matrix.mode }}
+          allowed-endpoints: pypi.org:443
+
+      - name: Probes
+        env:
+          MODE: ${{ matrix.mode }}
+          LOG: ${{ steps.egress.outputs.log-file }}
+        run: bash tests/egress-filter/probe.sh "${MODE}" "${LOG}"
+
   # Security-scan workflow and action YAML files with zizmor.
   zizmor:
     name: Zizmor
