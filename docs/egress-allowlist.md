@@ -53,6 +53,7 @@ All ports are 443.
 | Pre-commit | `github.com` | hook repositories |
 | | `pypi.org`, `files.pythonhosted.org` | `pre-commit` install and Python hook environments |
 | | `proxy.golang.org`, `sum.golang.org`, `storage.googleapis.com` | Go-based hooks (actionlint, zizmor hook environments) |
+| | `go.dev`, `dl.google.com` | Go toolchain download for Go hooks (`go.dev/dl` redirects to `dl.google.com`) |
 | Gitleaks | `github.com`, `release-assets.githubusercontent.com` | checksum-verified gitleaks binary |
 | Zizmor | `github.com`, `api.github.com` | checkout, SARIF upload |
 | | `pypi.org`, `files.pythonhosted.org` | zizmor-action installs zizmor from PyPI (hash-pinned) |
