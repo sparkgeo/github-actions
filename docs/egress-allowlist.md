@@ -3,8 +3,10 @@
 The jobs in the per-job table below run the [`egress-filter`](../.github/actions/egress-filter/action.yml)
 action (field-cage, eBPF) with `egress-policy: block`: outbound connections
 succeed only to the hosts listed for that job, and everything else is refused.
-The other `ci.yml` jobs still run `step-security/harden-runner` in
-`egress-policy: audit`, which does nothing on Blacksmith (see [Rollout](#rollout)).
+The `Egress Filter` self-test jobs also run in `block`; their hosts are in
+`ci.yml` next to the probes. The other `ci.yml` jobs still run
+`step-security/harden-runner` in `egress-policy: audit`, which does nothing on
+Blacksmith (see [Rollout](#rollout)).
 This is SecOps plan Step 35 (runner egress control), issues #83 and #306.
 
 The lists were first derived from the `domain resolved:` lines of four green
@@ -14,12 +16,19 @@ truth: `ci.yml` must match this file, and both change in one PR.
 
 **The filter starts after checkout.** In this repository `egress-filter` is a
 local action, so the checkout step runs before it, unfiltered. Every step after
-it is filtered, including Docker containers. The Actionlint job runs `Egress
-outside the allowlist is blocked`, which fails if `example.com` is reachable or
-`github.com` (allowed) is not.
+it is filtered, including Docker containers. A host needed only by checkout is
+therefore not listed. The Actionlint job runs `Egress outside the allowlist is
+blocked`, which fails if `example.com` is reachable or `github.com` (allowed) is
+not. In block mode the post step also fails the job if a step stopped the agent.
 
 **Rolling back.** If block mode breaks a job, set that job's `egress-policy` back
-to `audit` in one PR (leave `allowed-endpoints` in place), then fix the list.
+to `audit` in one PR (leave `allowed-endpoints` in place), then fix the list. If
+the agent cannot start at all (a runner image or kernel change), audit fails
+too: remove the `egress-filter` step from the affected jobs instead.
+
+**NTP is always refused.** The runner's clock service (`chronyd`, UDP 123) is
+not allowed, and jobs do not need it. The job summary lists it, but the post
+step's warning does not count it.
 
 ## Hosts allowed implicitly
 
@@ -37,15 +46,18 @@ so they are never listed per job:
 
 Action downloads happen at job setup, before the filter starts, and are not
 subject to the policy. See the action's Limits: filtering is by IP, a step with
-`sudo` can stop the agent, and DNS to the system resolvers is open.
+`sudo` can stop the agent, the Actions artifact, cache and results hosts are
+open (a step can upload data through them), and DNS to the system resolvers is
+open.
 
 ## Per-job allowlist
 
-All ports are 443.
+The ports in `ci.yml` are all 443, but `egress-filter` does not enforce ports:
+a listed host is allowed on every port.
 
 | Job | Host | Needed by |
 |---|---|---|
-| Actionlint | `github.com`, `api.github.com` | checkout, reviewdog check annotations |
+| Actionlint | `github.com`, `api.github.com` | the proof step (`github.com`), reviewdog check annotations |
 | | `ghcr.io`, `pkg-containers.githubusercontent.com` | reviewdog actionlint container image |
 | TFLint | `github.com`, `release-assets.githubusercontent.com` | checksum-verified tflint binary and plugin releases |
 | Kubeconform | `github.com`, `release-assets.githubusercontent.com` | checksum-verified kubeconform binary |
@@ -55,7 +67,7 @@ All ports are 443.
 | | `proxy.golang.org`, `sum.golang.org`, `storage.googleapis.com` | Go-based hooks (actionlint, zizmor hook environments) |
 | | `go.dev`, `dl.google.com` | Go toolchain download for Go hooks (`go.dev/dl` redirects to `dl.google.com`) |
 | Gitleaks | `github.com`, `release-assets.githubusercontent.com` | checksum-verified gitleaks binary |
-| Zizmor | `github.com`, `api.github.com` | checkout, SARIF upload |
+| Zizmor | `github.com`, `api.github.com` | SARIF upload |
 | | `pypi.org`, `files.pythonhosted.org` | zizmor-action installs zizmor from PyPI (hash-pinned) |
 | OpenSSF Scorecard | `github.com`, `api.github.com` | repository and branch-protection checks |
 | | `api.deps.dev`, `api.osv.dev`, `www.bestpractices.dev`, `oss-fuzz-build-logs.storage.googleapis.com` | Scorecard checks (Vulnerabilities, Fuzzing, CII badge) |
@@ -63,10 +75,10 @@ All ports are 443.
 | Dependency Review | `github.com`, `api.github.com` | dependency graph comparison, PR comment |
 | | `api.deps.dev`, `api.securityscorecards.dev` | source repository and OpenSSF Scorecard lookups for added dependencies |
 | Terramate + OpenTofu Setup | `github.com`, `get.opentofu.org`, `release-assets.githubusercontent.com` | OpenTofu and Terramate installers |
-| Storage Optimizer | `github.com` | checkout only |
-| RoPA Check | `github.com`, `pypi.org`, `files.pythonhosted.org` | checkout, Python dependencies |
-| Retention Check | `github.com`, `pypi.org`, `files.pythonhosted.org` | checkout, Python dependencies |
-| Privacy Review Gate | `github.com` | checkout only |
+| Storage Optimizer | none | checkout only, which runs before the filter |
+| RoPA Check | `pypi.org`, `files.pythonhosted.org` | Python dependencies |
+| Retention Check | `pypi.org`, `files.pythonhosted.org` | Python dependencies |
+| Privacy Review Gate | none | checkout only; the gate's test runs on fixtures |
 
 ### Deliberately not allowed
 

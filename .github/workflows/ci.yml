@@ -4287,7 +4287,6 @@ jobs:
         with:
           egress-policy: block
           allowed-endpoints: >
-            github.com:443
             pypi.org:443
             files.pythonhosted.org:443
 
@@ -4422,7 +4421,6 @@ jobs:
         with:
           egress-policy: block
           allowed-endpoints: >
-            github.com:443
             pypi.org:443
             files.pythonhosted.org:443
 
@@ -4542,8 +4540,7 @@ jobs:
       - uses: ./.github/actions/egress-filter
         with:
           egress-policy: block
-          allowed-endpoints: >
-            github.com:443
+          # Checkout only, which runs before the filter: nothing to allow.
 
       - name: Fixtures
         run: tests/privacy-review-gate/run.sh
@@ -6219,8 +6216,7 @@ jobs:
         with:
           egress-policy: block
           # docs/egress-allowlist.md: update there and here in the same PR (#83).
-          allowed-endpoints: >
-            github.com:443
+          # Checkout only, which runs before the filter: nothing to allow.
 
       - uses: ./.github/actions/storage-optimizer
 

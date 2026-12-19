@@ -249,7 +249,7 @@ Start in `audit` mode: the job summary lists the destinations block mode would r
 
 Limits:
 
-- A step with `sudo` can stop the agent, which turns the filter off for the rest of the job. The post step warns when that happened.
+- A step with `sudo` can stop the agent, which turns the filter off for the rest of the job. The post step then fails a block-mode job, and warns in audit mode.
 - Filtering is by IP: other sites on an allowed name's IP (a shared CDN, an Azure storage stamp) are reachable too.
 - The Actions artifact, cache and results hosts are always allowed, so a step can upload data through them.
 - DNS queries to the system resolvers are allowed, so data encoded in DNS names is not blocked.
