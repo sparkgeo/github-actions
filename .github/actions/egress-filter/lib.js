@@ -15,9 +15,10 @@ const FIELD_CAGE = {
 };
 
 // Always allowed, like harden-runner's implicit endpoints: the Actions service the
-// runner itself uses (job logs, results, artifacts, caches) and the Blacksmith host.
-// Exact results hosts, not *.blob.core.windows.net: anyone can create an Azure
-// storage account under that wildcard.
+// runner itself uses (job logs, results, artifacts, caches), the Blacksmith host and
+// Docker networks. Exact results hosts, not *.blob.core.windows.net: anyone can
+// create an Azure storage account under that wildcard. field-cage allows by the IPs
+// these names resolve to, so other accounts on the same storage IP are reachable too.
 const IMPLICIT = [
   '*.actions.githubusercontent.com',
   'codeload.github.com',
@@ -25,14 +26,24 @@ const IMPLICIT = [
   ...Array.from({ length: 20 }, (_, i) => `productionresultssa${i}.blob.core.windows.net`),
   '192.168.127.0/24', // Blacksmith host services: git mirror, Docker registry mirror, cache, logs
   '10.123.45.67', // Blacksmith: the runner calls it on port 80
+  // Docker's default bridge and user network pools: container-to-container traffic
+  // and docker-proxy (published ports) connect to these. Private, not the internet.
+  '172.16.0.0/12',
 ];
 
 const HOST = /^(\*\.)?([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
 const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(\/(\d{1,2}))?$/;
 const IPV6 = /^[0-9a-f:]*:[0-9a-f:]*(\/(\d{1,3}))?$/;
 
+// Octets without leading zeros; no CIDR wider than /8 (0.0.0.0/0 would allow everything).
 function validIPv4(m) {
-  return m.slice(1, 5).every((o) => Number(o) <= 255) && (m[6] === undefined || Number(m[6]) <= 32);
+  return m.slice(1, 5).every((o) => String(Number(o)) === o && Number(o) <= 255) && (m[6] === undefined || (Number(m[6]) >= 8 && Number(m[6]) <= 32));
+}
+
+// No CIDR wider than /16 (::/0 would allow everything).
+function validIPv6(entry) {
+  const m = entry.match(IPV6);
+  return Boolean(m) && (m[2] === undefined || (Number(m[2]) >= 16 && Number(m[2]) <= 128));
 }
 
 // Parses harden-runner's allowed-endpoints format: whitespace-separated host:port,
@@ -53,7 +64,7 @@ function parseEndpoints(text) {
       entry = host;
     }
     const v4 = entry.match(IPV4);
-    const ok = v4 ? validIPv4(v4) : colons > 1 ? IPV6.test(entry) : HOST.test(entry);
+    const ok = v4 ? validIPv4(v4) : colons > 1 ? validIPv6(entry) : HOST.test(entry);
     if (!ok) bad.push(raw);
     else if (!out.includes(entry)) out.push(entry);
   }
@@ -93,11 +104,17 @@ function cell(s) {
 }
 
 // Job summary for the connections outside the allowlist. Port 0 is skipped: it is a
-// UDP connect() that getaddrinfo makes to probe a route, not traffic.
+// UDP connect() that getaddrinfo makes to probe a route, not traffic. The host's NTP
+// client (chronyd, port 123) is folded into one line: jobs do not need time sync.
 function summarize(records, mode, limit = 100) {
   const groups = new Map();
+  let ntp = 0;
   for (const r of records) {
     if (!r.verdict.startsWith('DENY') || r.port === '0') continue;
+    if (r.comm === 'chronyd' && r.port === '123') {
+      ntp += 1;
+      continue;
+    }
     const key = `${r.host}:${r.port}`;
     const g = groups.get(key) || { host: r.host, port: r.port, count: 0, comms: new Set() };
     g.count += 1;
@@ -106,8 +123,9 @@ function summarize(records, mode, limit = 100) {
   }
   const rows = [...groups.values()].sort((a, b) => b.count - a.count || a.host.localeCompare(b.host));
   const lines = [`### Egress filter (${mode})`, ''];
+  const note = ntp ? [`NTP (\`chronyd\`, port 123) was outside the allowlist ${ntp} times; it is not listed.`] : [];
   if (!rows.length) {
-    lines.push('No connections outside the allowlist.');
+    lines.push('No connections outside the allowlist.', ...(note.length ? ['', ...note] : []));
     return { text: lines.join('\n') + '\n', destinations: 0 };
   }
   lines.push(mode === 'block' ? 'Connections refused:' : 'Connections that block mode would refuse:', '');
@@ -116,6 +134,8 @@ function summarize(records, mode, limit = 100) {
     lines.push(`| ${cell(g.host)} | ${g.port} | ${g.count} | ${[...g.comms].sort().map(cell).join(' ')} |`);
   }
   if (rows.length > limit) lines.push('', `${rows.length - limit} more destinations are in the field-cage log.`);
+  if (note.length) lines.push('', ...note);
+  lines.push('', 'Names come from the DNS answers field-cage saw; an IP shared by several names shows one of them.');
   return { text: lines.join('\n') + '\n', destinations: rows.length };
 }
 

@@ -12,12 +12,16 @@ const running = () => spawnSync('pgrep', ['-x', 'field-cage']).status === 0;
 function main() {
   if (state('started') !== 'true') return;
   const mode = state('mode');
+  if (!running()) {
+    console.log('::warning title=egress-filter::the field-cage agent was not running at the end of the job: a step stopped it, and the filter was off from then on');
+  }
   spawnSync('sudo', ['-n', 'pkill', '-x', 'field-cage']);
   const until = Date.now() + 5000;
   while (running() && Date.now() < until) spawnSync('sleep', ['0.2']);
   if (running()) {
     spawnSync('sudo', ['-n', 'pkill', '-9', '-x', 'field-cage']);
-    console.log('::warning title=egress-filter::field-cage did not stop on SIGTERM and was killed');
+    spawnSync('sleep', ['1']);
+    console.log(`::warning title=egress-filter::field-cage did not stop on SIGTERM; SIGKILL ${running() ? 'did not stop it either' : 'stopped it'}`);
   }
 
   let text = '';

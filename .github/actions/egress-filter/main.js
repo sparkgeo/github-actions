@@ -63,16 +63,21 @@ async function main() {
   const policy = path.join(dir, 'policy.yml');
   fs.writeFileSync(policy, lib.buildPolicy(entries));
   const log = path.join(dir, 'field-cage.log');
-  const out = fs.openSync(log, 'a');
-  // The log stays owned by the runner user, so post.js and later steps can read it.
-  const child = spawn('sudo', ['-n', bin, '--config', policy, '--mode', mode], { detached: true, stdio: ['ignore', out, out] });
+  // Root opens the log, so later steps without sudo can read it but not rewrite it.
+  const child = spawn('sudo', ['-n', 'sh', '-c', 'umask 022; exec "$0" --config "$1" --mode "$2" >> "$3" 2>&1', bin, policy, mode, log], {
+    detached: true,
+    stdio: 'ignore',
+  });
   child.unref();
 
-  // field-cage resolves the listed domains, then logs this line once its hooks are on.
-  for (let i = 0; i < 60 && !fs.readFileSync(log, 'utf8').includes('watching outbound connections'); i++) await sleep(250);
-  if (!running() || !fs.readFileSync(log, 'utf8').includes('watching outbound connections')) {
-    console.log(fs.readFileSync(log, 'utf8').split('\n').slice(-30).join('\n'));
-    fail('field-cage did not start (its log is above)');
+  // field-cage resolves every listed domain, then logs this line once its hooks are on.
+  const read = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '');
+  for (let i = 0; i < 240 && !read().includes('watching outbound connections'); i++) await sleep(250);
+  if (!running() || !read().includes('watching outbound connections')) {
+    // Do not leave a half-started root agent behind: post.js only stops a started one.
+    spawnSync('sudo', ['-n', 'pkill', '-x', 'field-cage']);
+    console.log(read().split('\n').slice(-30).join('\n'));
+    fail('field-cage did not start within 60 seconds (its log is above)');
   }
 
   append('GITHUB_STATE', 'started=true');
