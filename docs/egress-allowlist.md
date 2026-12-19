@@ -1,46 +1,43 @@
 # Runner egress allowlist
 
-Jobs in `ci.yml` run [`step-security/harden-runner`](https://github.com/step-security/harden-runner).
-The jobs in the per-job table below run with `egress-policy: block`: outbound
-connections succeed only to the hosts listed for that job, and everything else
-is dropped. Every other harden-runner step in `ci.yml` is still in
-`egress-policy: audit` (see [Rollout](#rollout)). This is SecOps plan Step 35
-(runner egress control), issue #83.
+The jobs in the per-job table below run the [`egress-filter`](../.github/actions/egress-filter/action.yml)
+action (field-cage, eBPF) with `egress-policy: block`: outbound connections
+succeed only to the hosts listed for that job, and everything else is refused.
+The other `ci.yml` jobs still run `step-security/harden-runner` in
+`egress-policy: audit`, which does nothing on Blacksmith (see [Rollout](#rollout)).
+This is SecOps plan Step 35 (runner egress control), issues #83 and #306.
 
 The lists were first derived from the `domain resolved:` lines of four green
 `main` runs (2026-10-07), then corrected by reading each job's composite
-action. They have not yet run with the agent enforcing them (see the next
-paragraph); the first CI run with the agent installed is the test. They are the
-source of truth: `ci.yml` must match this file, and both change in one PR.
+action and by the first CI runs under egress-filter. They are the source of
+truth: `ci.yml` must match this file, and both change in one PR.
 
-**Block mode needs the agent.** On Blacksmith runners harden-runner installs its
-agent only when StepSecurity reports TLS inspection enabled for the
-organization. When it is off, the step logs "Bravo agent installation skipped"
-and nothing is blocked, while the job still passes. The Actionlint job therefore
-runs `Egress outside the allowlist is blocked`, which fails if `example.com` is
-reachable or `github.com` (allowed) is not.
+**The filter starts after checkout.** In this repository `egress-filter` is a
+local action, so the checkout step runs before it, unfiltered. Every step after
+it is filtered, including Docker containers. The Actionlint job runs `Egress
+outside the allowlist is blocked`, which fails if `example.com` is reachable or
+`github.com` (allowed) is not.
 
 **Rolling back.** If block mode breaks a job, set that job's `egress-policy` back
-to `audit` in one PR (leave `allowed-endpoints` in place), then fix the list. If
-the agent is turned off for the organization, the Actionlint check goes red on
-every PR until it is back or the check is removed.
+to `audit` in one PR (leave `allowed-endpoints` in place), then fix the list.
 
 ## Hosts allowed implicitly
 
-The harden-runner agent ([`agent.go`](https://github.com/step-security/agent/blob/main/agent.go),
-`addImplicitEndpoints`) always allows the GitHub Actions infrastructure, so these
-are never listed per job:
+`egress-filter` always allows these ([`lib.js`](../.github/actions/egress-filter/lib.js)),
+so they are never listed per job:
 
 | Host | Purpose |
 |---|---|
-| `*.actions.githubusercontent.com` | Actions runtime, action downloads, artefacts |
+| `*.actions.githubusercontent.com` | Actions runtime, artefacts, caches |
 | `codeload.github.com` | action and release tarballs |
-| `actions-results-receiver-production.githubapp.com`, `productionresultssa*.blob.core.windows.net` | job results and logs |
-| GitHub meta-API `actions` domains | fetched at agent start |
-| `agent.api.stepsecurity.io`, `prod.app-api.stepsecurity.io` | the agent itself (telemetry off when `disable-telemetry: true`) |
+| `actions-results-receiver-production.githubapp.com`, `productionresultssa0` to `19.blob.core.windows.net` | job results and logs |
+| `192.168.127.0/24`, `10.123.45.67` | Blacksmith host services: git mirror, Docker registry mirror, cache, logs |
+| `172.17.0.0/16` to `172.31.0.0/16`, except a range holding a host address | Docker networks: containers and published ports |
+| the runner's own addresses | steps that resolve the hostname and call it |
 
-Action downloads happen at job setup, before the agent starts, and are not
-subject to the policy.
+Action downloads happen at job setup, before the filter starts, and are not
+subject to the policy. See the action's Limits: filtering is by IP, a step with
+`sudo` can stop the agent, and DNS to the system resolvers is open.
 
 ## Per-job allowlist
 
@@ -86,22 +83,24 @@ All ports are 443.
 ## Rollout
 
 The jobs above are the first stage: RoPA Check, Retention Check and Privacy
-Review Gate were already in `block`, and #139 added ten more. The other
-harden-runner steps in `ci.yml` stay in `audit` until each has an allowlist; #83 stays open until every
-job is in `block` and CI has been green for a week.
+Review Gate were already in `block`, and #139 added ten more and moved all
+thirteen to `egress-filter`. The other harden-runner steps move to
+`egress-filter` in `audit` next (#306 phase 3), then to `block` as each gets an
+allowlist; #83 stays open until every job is in `block` and CI has been green
+for a week.
 
-Job logs no longer print the hosts a job resolved. Each harden-runner step logs
-a link to its run on app.stepsecurity.io, where the "recommended policy" for
-each job lists them; that page needs a StepSecurity login.
+The `egress-filter` post step writes the job summary: the destinations outside
+the allowlist, with the processes that called them. In audit mode that list is
+the allowlist to add.
 
 Reusable workflows run in the calling repository and keep their own
-harden-runner settings; they are not covered here.
+settings; they are not covered here.
 
 ## Adding or changing a host
 
 1. Run the job once with the new step. A blocked host makes the step that needs
-   it fail; the job's StepSecurity insights page (linked from the harden-runner
-   step log) lists the blocked and allowed hosts.
+   it fail; the job summary (written by the `egress-filter` post step) lists the
+   refused hosts and the processes that called them.
 2. Add the host to the job's `allowed-endpoints` in `ci.yml` and to the table
    above with the step that needs it, in the same PR.
 3. Prefer disabling a tool's telemetry over allowlisting its telemetry host.
@@ -114,6 +113,6 @@ CI runs on Blacksmith's hosted runners; Sparkgeo has no self-hosted runners toda
 - Ephemeral: one job per VM or container, destroyed afterwards.
 - No workflow from a fork may run on it.
 - No production credentials on the runner; cloud access via OIDC only.
-- The StepSecurity agent (or the native GitHub egress firewall once GA) runs
-  with the same per-job allowlists.
+- `egress-filter` (or the native GitHub egress firewall once GA) runs with the
+  same per-job allowlists.
 - Runner lives in an isolated account or project with no route to production.
