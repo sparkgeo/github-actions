@@ -72,6 +72,7 @@ a listed host is allowed on every port.
 | OpenSSF Scorecard | `github.com`, `api.github.com` | repository and branch-protection checks |
 | | `api.deps.dev`, `api.osv.dev`, `www.bestpractices.dev`, `oss-fuzz-build-logs.storage.googleapis.com` | Scorecard checks (Vulnerabilities, Fuzzing, CII badge) |
 | | `ghcr.io`, `pkg-containers.githubusercontent.com` | scorecard container image |
+| | `index.docker.io`, `auth.docker.io`, `registry-1.docker.io` | Docker Hub image lookups by Scorecard's checks (refused 160 times in its first block-mode run on `main`) |
 | Dependency Review | `github.com`, `api.github.com` | dependency graph comparison, PR comment |
 | | `api.deps.dev`, `api.securityscorecards.dev` | source repository and OpenSSF Scorecard lookups for added dependencies |
 | Terramate + OpenTofu Setup | `github.com`, `get.opentofu.org`, `release-assets.githubusercontent.com` | OpenTofu and Terramate installers |
