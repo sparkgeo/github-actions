@@ -66,7 +66,7 @@ async function main() {
   // A root-owned directory outside the workspace: later steps without sudo can read
   // the log but cannot rewrite, replace or remove it. ">" starts it empty, so an old
   // readiness line cannot stand in for this agent's.
-  const log = '/var/log/egress-filter/field-cage.log';
+  const log = lib.LOG;
   const child = spawn('sudo', ['-n', 'sh', '-c', 'umask 022; install -d -m 755 -o root -g root "${3%/*}" && exec "$0" --config "$1" --mode "$2" > "$3" 2>&1', bin, policy, mode, log], {
     detached: true,
     stdio: 'ignore',
@@ -84,7 +84,6 @@ async function main() {
   }
 
   append('GITHUB_STATE', 'started=true');
-  append('GITHUB_STATE', `log=${log}`);
   append('GITHUB_STATE', `mode=${mode}`);
   append('GITHUB_OUTPUT', `log-file=${log}`);
   console.log(`field-cage ${lib.FIELD_CAGE.version} is filtering egress in ${mode} mode; the job summary lists what falls outside the allowlist.`);
