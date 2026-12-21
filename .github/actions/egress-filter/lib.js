@@ -28,6 +28,10 @@ const IMPLICIT = [
   '10.123.45.67', // Blacksmith: the runner calls it on port 80
 ];
 
+// Root-owned directory outside the workspace (see main.js); one fixed path, so
+// post.js never reads a path that came from state or input.
+const LOG = '/var/log/egress-filter/field-cage.log';
+
 const HOST = /^(\*\.)?([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
 const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(\/(\d{1,2}))?$/;
 const IPV6 = /^[0-9a-f:]*:[0-9a-f:]*(\/(\d{1,3}))?$/;
@@ -146,4 +150,4 @@ function summarize(records, mode, limit = 100) {
   return { text: lines.join('\n') + '\n', destinations: rows.length, nonNtp: rows.filter((g) => g.port !== '123').length };
 }
 
-module.exports = { FIELD_CAGE, IMPLICIT, parseEndpoints, ownAddresses, dockerRanges, buildPolicy, parseLog, summarize };
+module.exports = { FIELD_CAGE, IMPLICIT, LOG, parseEndpoints, ownAddresses, dockerRanges, buildPolicy, parseLog, summarize };
