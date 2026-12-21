@@ -29,7 +29,7 @@ function main() {
 
   let text = '';
   try {
-    text = fs.readFileSync(state('log'), 'utf8');
+    text = fs.readFileSync(lib.LOG, 'utf8');
   } catch (e) {
     console.log(`::warning title=egress-filter::could not read the field-cage log: ${e.message}`);
     return;
