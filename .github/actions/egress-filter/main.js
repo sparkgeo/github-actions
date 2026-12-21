@@ -75,12 +75,13 @@ async function main() {
 
   // field-cage resolves every listed domain, then logs this line once its hooks are on.
   const read = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '');
-  for (let i = 0; i < 240 && !read().includes('watching outbound connections'); i++) await sleep(250);
+  // 120 s: block mode resolves every exact domain (about 142) before it is ready.
+  for (let i = 0; i < 480 && !read().includes('watching outbound connections'); i++) await sleep(250);
   if (!running() || !read().includes('watching outbound connections')) {
     // Do not leave a half-started root agent behind: post.js only stops a started one.
     spawnSync('sudo', ['-n', 'pkill', '-x', 'field-cage']);
     console.log(read().split('\n').slice(-30).join('\n'));
-    fail('field-cage did not start within 60 seconds (its log is above)');
+    fail('field-cage did not start within 120 seconds (its log is above)');
   }
 
   append('GITHUB_STATE', 'started=true');

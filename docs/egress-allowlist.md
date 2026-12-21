@@ -39,7 +39,7 @@ so they are never listed per job:
 |---|---|
 | `*.actions.githubusercontent.com` | Actions runtime, artefacts, caches |
 | `codeload.github.com` | action and release tarballs |
-| `actions-results-receiver-production.githubapp.com`, the 140 `productionresultssa<N>.blob.core.windows.net` hosts in `api.github.com/meta` (`domains.actions`) | job results and logs |
+| `actions-results-receiver-production.githubapp.com`, the 140 `productionresultssa<N>.blob.core.windows.net` hosts in `api.github.com/meta` (`domains.actions`) | job results and logs; refresh the list with `gh api meta --jq '.domains.actions[]'` if a block-mode job is refused a new `productionresultssa<N>` host |
 | `192.168.127.0/24`, `10.123.45.67` | Blacksmith host services: git mirror, Docker registry mirror, cache, logs |
 | `172.17.0.0/16` to `172.31.0.0/16`, except a range holding a host address | Docker networks: containers and published ports |
 | the runner's own addresses | steps that resolve the hostname and call it |

@@ -50,9 +50,12 @@ test('buildPolicy writes a quoted allowlist', () => {
 
 test('IMPLICIT lists only the results hosts GitHub publishes', () => {
   // sa30 refused a Scorecard artifact upload when the list was sa0-sa19; sa20 is not in api.github.com/meta.
-  assert.ok(lib.IMPLICIT.includes('productionresultssa30.blob.core.windows.net'));
-  assert.ok(!lib.IMPLICIT.includes('productionresultssa20.blob.core.windows.net'));
-  assert.equal(lib.IMPLICIT.filter((h) => h.startsWith('productionresultssa')).length, 140);
+  const range = (a, b) => Array.from({ length: b - a }, (_, i) => a + i);
+  const want = [...range(0, 20), ...range(30, 50), ...range(100, 200)];
+  assert.deepEqual(
+    lib.IMPLICIT.filter((h) => h.startsWith('productionresultssa')),
+    want.map((n) => `productionresultssa${n}.blob.core.windows.net`),
+  );
 });
 
 test('IMPLICIT entries are themselves valid endpoints', () => {
