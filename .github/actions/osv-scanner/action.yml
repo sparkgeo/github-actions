@@ -81,7 +81,7 @@ runs:
       # hashFiles() only resolves paths inside GITHUB_WORKSPACE; the SARIF lives
       # in RUNNER_TEMP, so gate on the step output (empty when nothing was scanned).
       if: ${{ inputs.sarif-upload != 'false' && steps.scan.outputs.sarif != '' }}
-      uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3  # v4.39.6
+      uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
       with:
         sarif_file: ${{ steps.scan.outputs.sarif }}
         # One category per directory, so scanning two directories of a repo does
